@@ -355,6 +355,12 @@ export interface Settings {
   rememberLastChat?: boolean;
   showOlderModels?: boolean;
   showUsageInComposer?: boolean;
+  /** Benutzerdefinierte Reihenfolge der Anbieter in Auswahlmenüs und Einstellungen. */
+  providerOrder?: ProviderId[];
+  /** Deaktivierte Anbieter: werden in der Modellauswahl, bei Fallbacks und für neue Chats übersprungen. */
+  disabledProviders?: ProviderId[];
+  /** Ausgeblendete Modelle je Anbieter (kanonische Modell-ID oder image:<engine>). */
+  hiddenModels?: Partial<Record<ProviderId, string[]>>;
   customModels?: Partial<Record<ProviderId, string[]>>;
   llamaBinary?: string;
   ollama?: { host?: string; binary?: string; mode?: 'local' | 'api' };

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { canonicalModel } from '@shared/catalog';
+import { canonicalModel, defaultVisibleModel, enabledProviders, isProviderEnabled } from '@shared/catalog';
 import type { ChatEngine } from '@shared/contracts/threed';
 import type { ProviderId } from '@shared/types';
 import { hub } from '@/lib/api';
@@ -10,7 +10,7 @@ import { useHub } from '@/lib/store';
 import { idleRun, useThreeDRuns, type ProjectRun, type RunEntry } from '@/lib/threedRuns';
 import { imageUrl } from '@/components/MessageView';
 import { ModelAnimations, ModelTextures } from '@/components/ModelAssets';
-import { ModelButton, defaultModel } from '@/components/ModelPicker';
+import { ModelButton } from '@/components/ModelPicker';
 import { ModelViewer3D } from '@/components/ModelViewer3D';
 import { ModelWorkfiles } from '@/components/ModelWorkfiles';
 import { MenuItem, Popover, cx } from '@/components/ui';
@@ -122,12 +122,20 @@ export function ThreeDPage() {
   const [live, setLive] = useState(false);
   const [frame, setFrame] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
-  const [provider, setProvider] = useState<ProviderId>(settings.defaultProvider);
-  const [model, setModel] = useState<string | undefined>(() => settings.providerDefaults[settings.defaultProvider]?.model);
+  const [provider, setProvider] = useState<ProviderId>(() => (
+    isProviderEnabled(settings.defaultProvider, settings.disabledProviders)
+      ? settings.defaultProvider
+      : (enabledProviders(settings.providerOrder, settings.disabledProviders)[0] ?? settings.defaultProvider)
+  ));
+  const [model, setModel] = useState<string | undefined>(() => settings.providerDefaults[provider]?.model);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
 
-  const resolvedModel = model ?? defaultModel(provider, statuses[provider]);
+  const resolvedModel = model ?? defaultVisibleModel(provider, statuses[provider], {
+    customModels: settings.customModels?.[provider],
+    hiddenModels: settings.hiddenModels,
+    showOlderModels: settings.showOlderModels,
+  });
   const busy = run.running || starting;
 
   useEffect(() => {

@@ -1,5 +1,5 @@
 import { startTransition, useEffect, useMemo, useState } from 'react';
-import { PROVIDERS, PROVIDER_ORDER } from '@shared/catalog';
+import { PROVIDERS, orderedProviders } from '@shared/catalog';
 import { fmtUsd } from '@shared/pricing';
 import type { ProviderId, RateWindow, UsageReport } from '@shared/types';
 import {
@@ -185,13 +185,16 @@ export function UsageView() {
   const daily = useMemo(() => buildDailySeries(entries ?? [], rep, 14), [entries, rep]);
   const maxDayTotal = useMemo(() => Math.max(1, ...daily.map((day) => day.total)), [daily]);
 
+  const providerOrder = useHub((s) => s.data.settings.providerOrder);
+  const providers = useMemo(() => orderedProviders(providerOrder), [providerOrder]);
+
   const activeProviders = useMemo<ProviderId[]>(() => {
-    const active = PROVIDER_ORDER.filter((provider) => (
+    const active = providers.filter((provider) => (
       daily.some((day) => day.byProvider[provider] > 0)
       || (entries?.some((entry) => entry.provider === provider) ?? false)
     ));
-    return active.length ? active : ['claude', 'codex'];
-  }, [daily, entries]);
+    return active.length ? active : providers.slice(0, 2);
+  }, [daily, entries, providers]);
 
   const sumDays = (provider: ProviderId, days: number) => (
     daily.slice(-days).reduce((total, day) => total + day.byProvider[provider], 0)
@@ -221,7 +224,7 @@ export function UsageView() {
     if (!tableStats) {
       return null;
     }
-    return PROVIDER_ORDER.reduce(
+    return providers.reduce(
       (acc, provider) => {
         const row = tableStats[provider];
         acc.msgs += row.msgs;
@@ -233,13 +236,13 @@ export function UsageView() {
       },
       { msgs: 0, freshInput: 0, cachedInput: 0, output: 0, cost: 0 },
     );
-  }, [tableStats]);
+  }, [tableStats, providers]);
 
   const allTimeTotals = useMemo(() => {
     if (!allStats) {
       return null;
     }
-    return PROVIDER_ORDER.reduce(
+    return providers.reduce(
       (acc, provider) => {
         acc.msgs += allStats[provider].msgs;
         acc.cost += allStats[provider].cost;
@@ -247,7 +250,7 @@ export function UsageView() {
       },
       { msgs: 0, cost: 0 },
     );
-  }, [allStats]);
+  }, [allStats, providers]);
 
   const lim = rep?.codexLimits;
   const rangeTabs: { id: TableRange; label: string }[] = [
@@ -416,7 +419,7 @@ export function UsageView() {
                   </tr>
                 </thead>
                 <tbody>
-                  {PROVIDER_ORDER.map((provider) => {
+                  {providers.map((provider) => {
                     const row = tableStats?.[provider];
                     return (
                       <tr key={provider} className={cx('border-t border-edge', row && row.msgs === 0 && 'opacity-50')}>

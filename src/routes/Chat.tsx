@@ -1,4 +1,4 @@
-import { PROVIDER_ORDER } from '@shared/catalog';
+import { enabledProviders, isProviderEnabled } from '@shared/catalog';
 import { chatMode, CHAT_MODES } from '@shared/chat-modes';
 import { getLang, t } from '@/lib/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -70,13 +70,21 @@ export function ChatPage() {
   }, [session?.messages.length, lastLen, lastText, lastUserId]);
   useEffect(() => { stick.current = true; }, [id]);
 
-  // Neuer, leerer Chat mit nicht verfügbarem Anbieter: automatisch auf den ersten verfügbaren wechseln.
-  const providerGone = !!session && session.messages.length === 0 && statuses[session.provider]?.installed === false;
+  // Neuer, leerer Chat mit nicht verfügbarem oder deaktiviertem Anbieter: automatisch auf den ersten aktiven wechseln.
+  const disabledProviders = useHub((s) => s.data.settings.disabledProviders);
+  const providerGone = !!session && session.messages.length === 0 && (
+    statuses[session.provider]?.installed === false || !isProviderEnabled(session.provider, disabledProviders)
+  );
   useEffect(() => {
-    if (!session || !providerGone) return;
+    if (!session || !providerGone) {
+      return;
+    }
     const st = useHub.getState();
-    const next = PROVIDER_ORDER.find((p) => st.statuses[p]?.installed);
-    if (next) patchSession(session.id, { provider: next, options: { ...st.data.settings.providerDefaults[next], chatMode: chatMode(session.options) } });
+    const next = enabledProviders(st.data.settings.providerOrder, st.data.settings.disabledProviders)
+      .find((p) => st.statuses[p]?.installed);
+    if (next) {
+      patchSession(session.id, { provider: next, options: { ...st.data.settings.providerDefaults[next], chatMode: chatMode(session.options) } });
+    }
   }, [providerGone, session?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Chat mit Prozent-Limit: Werte sofort beim Öffnen/Ändern und danach alle 90 s im Hintergrund auffrischen und prüfen.

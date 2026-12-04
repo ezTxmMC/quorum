@@ -105,7 +105,7 @@ function placePopover(anchor: HTMLElement, panel: HTMLElement, preferDown: boole
   return { down, maxHeight, scroll: panel.scrollHeight > maxHeight };
 }
 
-export function Popover({ trigger, children, align = 'left', down, className }: { trigger: (open: boolean, toggle: () => void) => ReactNode; children: (close: () => void) => ReactNode; align?: 'left' | 'right'; down?: boolean; className?: string }) {
+export function Popover({ trigger, children, align = 'left', down, flush, className }: { trigger: (open: boolean, toggle: () => void) => ReactNode; children: (close: () => void) => ReactNode; align?: 'left' | 'right'; down?: boolean; flush?: boolean; className?: string }) {
   const [open, setOpen] = useState(false);
   const { mounted, state } = usePresence(open);
   const ref = useRef<HTMLDivElement>(null);
@@ -128,7 +128,7 @@ export function Popover({ trigger, children, align = 'left', down, className }: 
     <div ref={ref} className={cx('relative', className)}>
       {trigger(open, () => setOpen((o) => !o))}
       {mounted && (
-        <div ref={panel} data-state={state} style={place.scroll ? { maxHeight: place.maxHeight } : undefined} className={cx('pop absolute z-40 min-w-56 rounded-lumen border border-edge-strong bg-overlay/95 p-1 shadow-[0_18px_40px_-12px_rgba(0,0,0,0.65)] backdrop-blur-md', place.scroll && 'overflow-y-auto', place.down ? 'top-full mt-2 origin-top' : 'bottom-full mb-2 origin-bottom', align === 'right' ? 'right-0' : 'left-0')}>
+        <div ref={panel} data-state={state} style={place.scroll ? { maxHeight: place.maxHeight } : undefined} className={cx('pop absolute z-40 min-w-56 rounded-lumen border border-edge-strong bg-overlay/95 shadow-[0_18px_40px_-12px_rgba(0,0,0,0.65)] backdrop-blur-md', flush ? 'overflow-hidden p-0' : 'p-1', place.scroll && 'overflow-y-auto', place.down ? 'top-full mt-2 origin-top' : 'bottom-full mb-2 origin-bottom', align === 'right' ? 'right-0' : 'left-0')}>
           {children(() => setOpen(false))}
         </div>
       )}

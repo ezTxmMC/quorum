@@ -190,6 +190,135 @@ export const PROVIDERS: Record<ProviderId, ProviderMeta> = {
 
 export const PROVIDER_ORDER: ProviderId[] = ['claude', 'codex', 'antigravity', 'kimi', 'opencode', 'acp', 'ollama', 'local', 'api'];
 
+const KNOWN_PROVIDERS = new Set<string>(PROVIDER_ORDER);
+
+/** Normalisiert eine gespeicherte Anbieter-Reihenfolge: unbekannte Einträge fallen weg, fehlende werden hinten angehängt. */
+export function orderedProviders(order?: readonly ProviderId[]): ProviderId[] {
+  const result: ProviderId[] = [];
+  const seen = new Set<ProviderId>();
+  for (const id of order ?? []) {
+    if (!KNOWN_PROVIDERS.has(id) || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    result.push(id);
+  }
+  for (const id of PROVIDER_ORDER) {
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    result.push(id);
+  }
+  return result;
+}
+
+export function isProviderEnabled(provider: ProviderId, disabled?: readonly ProviderId[]): boolean {
+  return !disabled?.includes(provider);
+}
+
+export function enabledProviders(order?: readonly ProviderId[], disabled?: readonly ProviderId[]): ProviderId[] {
+  return orderedProviders(order).filter((id) => isProviderEnabled(id, disabled));
+}
+
+/** Verschiebt einen Anbieter an eine Zielposition in der vollständigen Reihenfolge. */
+export function reorderProvider(order: readonly ProviderId[] | undefined, provider: ProviderId, targetIndex: number): ProviderId[] {
+  const list = orderedProviders(order);
+  const fromIndex = list.indexOf(provider);
+  if (fromIndex < 0) {
+    return list;
+  }
+  const clamped = Math.max(0, Math.min(list.length - 1, targetIndex));
+  if (clamped === fromIndex) {
+    return list;
+  }
+  const next = [...list];
+  next.splice(fromIndex, 1);
+  next.splice(clamped, 0, provider);
+  return next;
+}
+
+/** Verschiebt einen Anbieter auf den Platz eines anderen Anbieters (Drag & Drop). */
+export function moveProvider(order: readonly ProviderId[] | undefined, fromProvider: ProviderId, toProvider: ProviderId): ProviderId[] {
+  if (fromProvider === toProvider) {
+    return orderedProviders(order);
+  }
+  const list = orderedProviders(order);
+  const targetIndex = list.indexOf(toProvider);
+  if (targetIndex < 0) {
+    return list;
+  }
+  return reorderProvider(list, fromProvider, targetIndex);
+}
+
+/** Schaltet einen Anbieter in der Deaktiviert-Liste um. */
+export function toggleProviderDisabled(disabled: readonly ProviderId[] | undefined, provider: ProviderId): ProviderId[] {
+  const current = (disabled ?? []).filter((id) => KNOWN_PROVIDERS.has(id));
+  if (current.includes(provider)) {
+    return current.filter((id) => id !== provider);
+  }
+  return [...current, provider];
+}
+
+export function isModelHidden(
+  provider: ProviderId,
+  modelId: string,
+  hidden?: Partial<Record<ProviderId, readonly string[]>>,
+): boolean {
+  const list = hidden?.[provider];
+  if (!list?.length) {
+    return false;
+  }
+  const canonical = canonicalModel(provider, modelId) ?? modelId;
+  return list.includes(canonical) || list.includes(modelId);
+}
+
+/** Blendet ein Modell für einen Anbieter ein oder aus (normalisiert auf die kanonische ID). */
+export function toggleHiddenModel(
+  hidden: Partial<Record<ProviderId, string[]>> | undefined,
+  provider: ProviderId,
+  modelId: string,
+): Partial<Record<ProviderId, string[]>> {
+  const canonical = canonicalModel(provider, modelId) ?? modelId;
+  const current = hidden?.[provider] ?? [];
+  const exists = current.includes(canonical) || current.includes(modelId);
+  const nextList = exists
+    ? current.filter((id) => id !== canonical && id !== modelId)
+    : [...current, canonical];
+  const next: Partial<Record<ProviderId, string[]>> = { ...hidden };
+  if (nextList.length > 0) {
+    next[provider] = nextList;
+    return next;
+  }
+  delete next[provider];
+  return next;
+}
+
+/** Standardmodell eines Anbieters, das nicht ausgeblendet ist (Rückfall auf das erste sichtbare Modell). */
+export function defaultVisibleModel(
+  provider: ProviderId,
+  status?: { installed?: boolean; models: ModelInfo[] },
+  options?: { customModels?: string[]; hiddenModels?: Partial<Record<ProviderId, string[]>>; showOlderModels?: boolean },
+): string | undefined {
+  const preferred = provider === 'claude'
+    ? 'claude-sonnet-5-5'
+    : provider === 'kimi'
+      ? (status?.models[0]?.id ?? 'kimi-code/k3.1-pro')
+      : status?.models[0]?.id;
+  if (preferred && !isModelHidden(provider, preferred, options?.hiddenModels)) {
+    return preferred;
+  }
+  const choices = modelChoices(
+    provider,
+    status ? { [provider]: { installed: status.installed ?? true, models: status.models } } : {},
+    options?.customModels,
+    false,
+  );
+  const visible = choices.filter((model) => !isModelHidden(provider, model.id, options?.hiddenModels));
+  const current = visible.find((model) => options?.showOlderModels || !model.legacy);
+  return current?.id ?? visible[0]?.id ?? preferred;
+}
+
 /** Rückfall, solange die CLI nicht installiert ist oder ihre Modellliste nicht liefert; sonst kommt die Liste aus `kimi provider list`. */
 export const KIMI_MODELS: ModelInfo[] = [
   { id: 'kimi-code/k3.1-pro', label: 'Kimi K3.1 Pro', efforts: [] },

@@ -2,7 +2,29 @@ import assert from 'node:assert/strict';
 import { applyEvent } from '../src/lib/reduce.ts';
 import { activeToolActivity, currentActivity, toolKind } from '../src/lib/toolActivity.ts';
 import { quotaMeters } from '../src/lib/usageMeters.ts';
-import { currentMode, modePatch, modesFor, modelLabel, modelEfforts, IMAGE_ENGINES, isChatModel, CLAUDE_MODELS, canonicalModel, modelChoices, selectModelOptions } from '../shared/catalog.ts';
+import {
+  CLAUDE_MODELS,
+  IMAGE_ENGINES,
+  PROVIDER_ORDER,
+  canonicalModel,
+  currentMode,
+  defaultVisibleModel,
+  enabledProviders,
+  isChatModel,
+  isModelHidden,
+  isProviderEnabled,
+  modePatch,
+  modelChoices,
+  modelEfforts,
+  modelLabel,
+  modesFor,
+  moveProvider,
+  orderedProviders,
+  reorderProvider,
+  selectModelOptions,
+  toggleHiddenModel,
+  toggleProviderDisabled,
+} from '../shared/catalog.ts';
 import { buildClaude, ClaudeParser } from '../electron/providers/claude.ts';
 import { buildCodex, CodexParser } from '../electron/providers/codex.ts';
 import { buildOpenCode } from '../electron/providers/opencode.ts';
@@ -195,5 +217,37 @@ try {
   const p = new CodexParser();
   assert.deepEqual(p.push(JSON.stringify({ type: 'error', message: 'Reconnecting... 1/5' })), []);
   assert.equal(p.push(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 5, reasoning_output_tokens: 3 } }))[0].outputTokens, 5);
+}
+// Anbieter-Reihenfolge, Deaktivieren und ausgeblendete Modelle.
+{
+  assert.deepEqual(orderedProviders(undefined), PROVIDER_ORDER);
+  assert.deepEqual(orderedProviders(['kimi', 'claude', 'kimi', 'unknown']), [
+    'kimi',
+    'claude',
+    ...PROVIDER_ORDER.filter((id) => id !== 'kimi' && id !== 'claude'),
+  ]);
+  const moved = reorderProvider(PROVIDER_ORDER, 'kimi', 0);
+  assert.equal(moved[0], 'kimi');
+  assert.equal(moved.length, PROVIDER_ORDER.length);
+  const dragged = moveProvider(moved, 'claude', 'codex');
+  assert.equal(dragged.indexOf('claude'), moved.indexOf('codex'));
+  assert.equal(isProviderEnabled('claude', undefined), true);
+  const disabled = toggleProviderDisabled(undefined, 'codex');
+  assert.deepEqual(disabled, ['codex']);
+  assert.equal(isProviderEnabled('codex', disabled), false);
+  assert(!enabledProviders(moved, disabled).includes('codex'));
+  assert.equal(enabledProviders(moved, disabled)[0], 'kimi');
+  assert.deepEqual(toggleProviderDisabled(disabled, 'codex'), []);
+
+  // Ausgeblendete Modelle werden kanonisch gespeichert (Alias -> kanonische ID).
+  const hidden = toggleHiddenModel(undefined, 'claude', 'sonnet');
+  assert.deepEqual(hidden, { claude: ['claude-sonnet-5-5'] });
+  assert.equal(isModelHidden('claude', 'claude-sonnet-5-5', hidden), true);
+  assert.equal(isModelHidden('claude', 'sonnet', hidden), true);
+  assert.equal(isModelHidden('claude', 'claude-opus-5-5', hidden), false);
+  assert.equal(defaultVisibleModel('claude', { installed: true, models: [] }, { hiddenModels: hidden }), 'claude-fable-5-2');
+  const unhidden = toggleHiddenModel(hidden, 'claude', 'claude-sonnet-5-5');
+  assert.deepEqual(unhidden, {});
+  assert.equal(defaultVisibleModel('claude', { installed: true, models: [] }, { hiddenModels: unhidden }), 'claude-sonnet-5-5');
 }
 console.log('Chat control checks passed: modes, CLI arguments, effort capabilities, model naming, image targets, activity lifecycle, Ollama tags and system prompts.');

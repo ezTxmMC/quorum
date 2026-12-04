@@ -1,5 +1,5 @@
 import { markProfileReady } from './tauri';
-import { PROVIDER_ORDER } from '@shared/catalog';
+import { enabledProviders, isProviderEnabled, orderedProviders } from '@shared/catalog';
 import { recoverChats } from '@shared/chat-host/recovery';
 import { compactionPrompt, compactionSummary, estimateTokens, handoff, planCompaction } from '@shared/chat-context';
 import { chatMode, modeOptions } from '@shared/chat-modes';
@@ -168,7 +168,15 @@ const LIMIT_RE = /usage limit|rate.?limit|limit (has been )?(reached|exceeded)|h
 /** Anbieter und Optionen eines neuen Chats: die zuletzt genutzte Auswahl gilt vor den Anbieter-Standards. */
 function startChoice(settings: Persisted['settings'], init?: Partial<ChatSession>): Pick<ChatSession, 'provider' | 'options'> {
   const last = settings.rememberLastChat === false ? undefined : settings.lastChat;
-  const provider = init?.provider ?? last?.provider ?? settings.defaultProvider;
+  const enabled = enabledProviders(settings.providerOrder, settings.disabledProviders);
+  const pickEnabled = (candidate?: ProviderId): ProviderId | undefined => (
+    candidate && isProviderEnabled(candidate, settings.disabledProviders) ? candidate : undefined
+  );
+  const provider = init?.provider
+    ?? pickEnabled(last?.provider)
+    ?? pickEnabled(settings.defaultProvider)
+    ?? enabled[0]
+    ?? orderedProviders(settings.providerOrder)[0];
   const lastMode = last ? chatMode(last.options) : 'text';
   // Die Bild-Engine gehört zum Anbieter; bei einem anderen Anbieter startet der Chat deshalb als Text.
   const carried: ProviderOptions = { ...settings.providerDefaults[provider], chatMode: lastMode === 'image' ? 'text' : lastMode };
@@ -177,7 +185,9 @@ function startChoice(settings: Persisted['settings'], init?: Partial<ChatSession
   return { provider, options: init?.options?.chatMode ? modeOptions(options, init.options.chatMode) : options };
 }
 
-const fallbackList = (s: ChatSession, settings: Persisted['settings']) => s.fallbacks ?? settings.fallbacks ?? [];
+const fallbackList = (s: ChatSession, settings: Persisted['settings']) => (
+  (s.fallbacks ?? settings.fallbacks ?? []).filter((entry) => isProviderEnabled(entry.provider, settings.disabledProviders))
+);
 
 let autoImporting = false;
 let lastRemote: Persisted | null = null;
@@ -274,7 +284,7 @@ export const useHub = create<State>((set, get) => {
       data.multiRuns = data.multiRuns.map((r) => (r.status === 'running' ? { ...r, status: 'stopped', turns: r.turns.map((t) => ({ ...t, running: false })) } : r));
       set({ data, ready: true });
       markProfileReady();
-      PROVIDER_ORDER.forEach((id) => void get().refreshStatus(id));
+      enabledProviders(data.settings.providerOrder, data.settings.disabledProviders).forEach((id) => void get().refreshStatus(id));
     },
 
     async refreshStatus(id, force) {

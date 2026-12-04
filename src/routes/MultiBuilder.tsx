@@ -212,10 +212,10 @@ export function MultiBuilder() {
             <AgentChip key={a.id} a={a} onChange={(pt) => patch(a.id, pt)} onLock={() => setLocked((l) => new Set(l).add(a.id))}
               onRemove={() => setTeam(agents.filter((x) => x.id !== a.id))} />
           ))}
-          <Popover down trigger={(open, tg) => (
+          <Popover down flush trigger={(open, tg) => (
             <button onClick={tg} className={cx('flex items-center gap-1.5 rounded-full border border-dashed border-edge-strong px-3 py-1 text-muted transition-colors hover:bg-hover hover:text-fg', open && 'bg-hover text-fg')}><Icon name="lucide:plus" size={14} /> {t('Modell')}</button>
           )}>
-            {(close) => <ModelList onPick={(p, m) => { add(p, m); close(); }} />}
+            {(close) => <ModelList onClose={close} onPick={(p, m) => { add(p, m); close(); }} />}
           </Popover>
         </div>
 

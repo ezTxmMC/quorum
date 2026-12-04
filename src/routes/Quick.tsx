@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PROVIDERS, canonicalModel, selectModelOptions } from '@shared/catalog';
+import { PROVIDERS, canonicalModel, defaultVisibleModel, enabledProviders, isProviderEnabled, selectModelOptions } from '@shared/catalog';
 import type { ProviderId, ProviderOptions } from '@shared/types';
-import { Dot, EffortButton, ModelButton, defaultModel } from '@/components/ModelPicker';
+import { Dot, EffortButton, ModelButton } from '@/components/ModelPicker';
 import { hub } from '@/lib/api';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
@@ -40,12 +40,33 @@ export function QuickPage() {
     el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
   }, [prompt]);
 
+  // Deaktivierter Anbieter im gespeicherten Entwurf -> auf den ersten aktiven Anbieter wechseln.
+  useEffect(() => {
+    if (isProviderEnabled(choice.provider, settings.disabledProviders)) {
+      return;
+    }
+    const enabled = enabledProviders(settings.providerOrder, settings.disabledProviders);
+    const next = enabled.find((id) => statuses[id]?.installed) ?? enabled[0];
+    if (!next) {
+      return;
+    }
+    setChoice((c) => ({ ...c, provider: next, options: { ...settings.providerDefaults[next] } }));
+  }, [choice.provider, settings.disabledProviders, settings.providerOrder, settings.providerDefaults, statuses]);
+
   // Standardmodell ergänzen und Projekt vorbelegen
   useEffect(() => {
-    if (choice.options.imageGen) return;
-    const m = choice.options.model ?? defaultModel(choice.provider, statuses[choice.provider]);
-    if (m && m !== choice.options.model) setChoice((c) => ({ ...c, options: { ...c.options, model: m } }));
-  }, [choice.provider, choice.options.model, choice.options.imageGen, statuses]);
+    if (choice.options.imageGen) {
+      return;
+    }
+    const nextModel = choice.options.model ?? defaultVisibleModel(choice.provider, statuses[choice.provider], {
+      customModels: settings.customModels?.[choice.provider],
+      hiddenModels: settings.hiddenModels,
+      showOlderModels: settings.showOlderModels,
+    });
+    if (nextModel && nextModel !== choice.options.model) {
+      setChoice((c) => ({ ...c, options: { ...c.options, model: nextModel } }));
+    }
+  }, [choice.provider, choice.options.model, choice.options.imageGen, statuses, settings.customModels, settings.hiddenModels, settings.showOlderModels]);
   const cwd = choice.cwd || recent0;
 
   const recents = useMemo(() => sessions.filter((s) => s.messages.length && !hidden.includes(s.cwd)).slice(0, 5), [sessions, hidden]);

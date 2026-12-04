@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { PROVIDERS, PROVIDER_ORDER, canonicalModel, isChatModel, modelChoices, modelLabel } from '@shared/catalog';
+import { PROVIDERS, canonicalModel, enabledProviders, isChatModel, isModelHidden, modelChoices, modelLabel } from '@shared/catalog';
 import type { ChatLimit, FallbackModel, ProviderId } from '@shared/types';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
@@ -113,12 +113,15 @@ function FallbackPicker({ taken, current, onPick, onClose }: FallbackPickerProps
   const needle = query.trim().toLowerCase();
   const currentModel = current ? canonicalModel(current.provider, current.model) ?? defaultModel(current.provider, statuses[current.provider]) : undefined;
 
-  const groups = PROVIDER_ORDER.filter((provider) => statuses[provider]?.installed).map((provider) => ({
-    provider,
-    models: modelChoices(provider, statuses, settings.customModels?.[provider])
-      .filter((model) => !model.image && isChatModel(model.id) && (older || !model.legacy))
-      .filter((model) => !needle || `${PROVIDERS[provider].name} ${model.id} ${modelLabel(model)}`.toLowerCase().includes(needle)),
-  })).filter((group) => group.models.length > 0);
+  const groups = enabledProviders(settings.providerOrder, settings.disabledProviders)
+    .filter((provider) => statuses[provider]?.installed)
+    .map((provider) => ({
+      provider,
+      models: modelChoices(provider, statuses, settings.customModels?.[provider])
+        .filter((model) => !model.image && isChatModel(model.id) && (older || !model.legacy) && !isModelHidden(provider, model.id, settings.hiddenModels))
+        .filter((model) => !needle || `${PROVIDERS[provider].name} ${model.id} ${modelLabel(model)}`.toLowerCase().includes(needle)),
+    }))
+    .filter((group) => group.models.length > 0);
   const shown = groups.filter((group) => filter === 'all' || group.provider === filter);
   const chipClass = (active: boolean) => cx('inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] transition-colors', active ? 'border-accent/60 bg-accent/10 text-fg' : 'border-edge text-muted hover:border-edge-strong hover:text-fg');
 

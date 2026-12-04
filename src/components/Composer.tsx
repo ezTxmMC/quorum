@@ -2,12 +2,12 @@ import { recallInput } from '@shared/input-history';
 import { SentImage, isImagePath } from './SentAttachments';
 import { getLang, t } from '@/lib/i18n';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { DIRECT_MESSAGES, PROVIDERS, isChatModel, canonicalModel, selectModelOptions, modelChoices, imageEngines } from '@shared/catalog';
+import { DIRECT_MESSAGES, PROVIDERS, isChatModel, canonicalModel, defaultVisibleModel, selectModelOptions, modelChoices, imageEngines } from '@shared/catalog';
 import type { Attachment, ChatMode, ChatSession, MessageFile } from '@shared/types';
 import { hub, uid } from '@/lib/api';
 import { Icon } from '@/lib/icons';
 import { useHub } from '@/lib/store';
-import { ModeButton, ModelButton, TuneButton, defaultModel } from './ModelPicker';
+import { ModeButton, ModelButton, TuneButton } from './ModelPicker';
 import { chatMode, switchChatMode } from '@shared/chat-modes';
 import { ChatModeButton } from './ChatModeButton';
 import { ComposerUsage } from './ComposerUsage';
@@ -69,9 +69,18 @@ function ComposerInner({ session, running, onSend, onStop, onCommand, centered }
 
   // Fehlt ein Modell, das Standardmodell eintragen, damit Anzeige und Aufruf übereinstimmen.
   useEffect(() => {
-    if (mode === 'image' || !pStatus || (session.options.model && isChatModel(session.options.model))) return;
-    const m = defaultModel(session.provider, pStatus);
-    if (m) patch(session.id, { options: { ...session.options, model: m } });
+    if (mode === 'image' || !pStatus || (session.options.model && isChatModel(session.options.model))) {
+      return;
+    }
+    const settings = useHub.getState().data.settings;
+    const nextModel = defaultVisibleModel(session.provider, pStatus, {
+      customModels: settings.customModels?.[session.provider],
+      hiddenModels: settings.hiddenModels,
+      showOlderModels: settings.showOlderModels,
+    });
+    if (nextModel) {
+      patch(session.id, { options: { ...session.options, model: nextModel } });
+    }
   }, [session.id, session.provider, session.options, pStatus, patch]);
 
   const pick = (provider: ChatSession['provider'], model: string, imageGen?: string) => {

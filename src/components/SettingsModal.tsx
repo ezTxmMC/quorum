@@ -1,8 +1,25 @@
 import { isSandboxProvider } from '@shared/sandbox';
 import { HostInstallCard } from './ProviderInstall';
 import { SandboxCard } from './ProviderSandbox';
-import { useEffect, useState } from 'react';
-import { DEFAULT_OPTIONS, PROVIDERS, PROVIDER_ORDER, TERMINAL_THEMES, defaultTerminal, withTerminalFontFallbacks } from '@shared/catalog';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  DEFAULT_OPTIONS,
+  PROVIDERS,
+  PROVIDER_ORDER,
+  TERMINAL_THEMES,
+  defaultTerminal,
+  enabledProviders,
+  isModelHidden,
+  isProviderEnabled,
+  modelChoices,
+  modelLabel,
+  moveProvider,
+  orderedProviders,
+  reorderProvider,
+  toggleHiddenModel,
+  toggleProviderDisabled,
+  withTerminalFontFallbacks,
+} from '@shared/catalog';
 import type { ProviderId, TerminalStyle, UpdateChannel } from '@shared/types';
 import { hub } from '@/lib/api';
 import { t } from '@/lib/i18n';
@@ -67,7 +84,7 @@ const SETTINGS_INDEX: { tab: string; card?: string; title: string; keywords: str
   { tab: 'chat', card: 'compaction', title: 'Kompaktieren', keywords: 'compact zusammenfassen verlauf kontext token automatisch' },
   { tab: 'chat', card: 'fallbacks', title: 'Ausweich-Modelle für alle Chats', keywords: 'fallback limit kontingent wechseln' },
   { tab: 'chat', card: 'import', title: 'Import', keywords: 'sessions importieren claude codex automatisch' },
-  { tab: 'providers', title: 'Anbieter', keywords: 'cli pfad api ollama lokal sandbox isoliert anmelden modellkatalog standardwerte berechtigungen' },
+  { tab: 'providers', title: 'Anbieter', keywords: 'cli pfad api ollama lokal sandbox isoliert anmelden modellkatalog standardwerte berechtigungen deaktivieren aktivieren reihenfolge sortieren ausblenden verstecken modelle' },
   { tab: 'terminal', card: 'shell', title: 'Shell', keywords: 'bash zsh fish shell pfad' },
   { tab: 'terminal', card: 'terminal-theme', title: 'Farbschema', keywords: 'terminal farben theme' },
   { tab: 'terminal', card: 'terminal-font', title: 'Schrift & Verhalten', keywords: 'schriftart font cursor schriftgröße zeilenhöhe scrollback nerd' },
@@ -372,7 +389,18 @@ function ChatTab() {
       <SettingsCard id="new-chats" title={t('Neue Chats')}>
         <div>
           <Label hint={t('gilt, wenn keine letzte Auswahl übernommen wird')}>{t('Standard-Anbieter')}</Label>
-          <Select value={settings.defaultProvider} onChange={(defaultProvider) => setSettings({ defaultProvider })} options={PROVIDER_ORDER.map((id) => ({ value: id, label: PROVIDERS[id].name }))} />
+          <Select
+            value={settings.defaultProvider}
+            onChange={(defaultProvider) => setSettings({ defaultProvider })}
+            options={orderedProviders(settings.providerOrder)
+              .filter((id) => isProviderEnabled(id, settings.disabledProviders) || id === settings.defaultProvider)
+              .map((id) => ({
+                value: id,
+                label: isProviderEnabled(id, settings.disabledProviders)
+                  ? PROVIDERS[id].name
+                  : `${PROVIDERS[id].name} (${t('Deaktiviert')})`,
+              }))}
+          />
         </div>
         <div className="space-y-1 border-t border-edge/70 pt-2">
           <Toggle checked={settings.rememberLastChat !== false} onChange={(rememberLastChat) => setSettings({ rememberLastChat })} label={t('Letzte Auswahl übernehmen')} hint={t('Neue Chats starten mit Anbieter, Modus, Modell, Berechtigungen und Effort des zuletzt genutzten Chats')} />
@@ -468,44 +496,222 @@ function ProviderTab({ p }: { p: ProviderId }) {
 }
 
 function ProvidersTab() {
+  const settings = useHub((s) => s.data.settings);
   const statuses = useHub((s) => s.statuses);
-  const [selected, setSelected] = useState<ProviderId>('claude');
+  const { setSettings, refreshStatus } = useHub.getState();
+
+  const providers = useMemo(() => orderedProviders(settings.providerOrder), [settings.providerOrder]);
+  const [selected, setSelected] = useState<ProviderId>(() => providers[0] ?? 'claude');
+  const [dragged, setDragged] = useState<ProviderId | null>(null);
+  const [dropTarget, setDropTarget] = useState<ProviderId | null>(null);
+
+  // Deaktivierte Anbieter werden beim App-Start übersprungen; beim Öffnen dieses Tabs holen wir fehlende Status nach.
+  useEffect(() => {
+    const currentStatuses = useHub.getState().statuses;
+    for (const id of PROVIDER_ORDER) {
+      if (currentStatuses[id] === undefined) {
+        void refreshStatus(id);
+      }
+    }
+  }, [refreshStatus]);
+
+  const activeCount = providers.filter((id) => isProviderEnabled(id, settings.disabledProviders)).length;
+  const hasCustomOrder = providers.some((id, index) => PROVIDER_ORDER[index] !== id);
+  const selectedEnabled = isProviderEnabled(selected, settings.disabledProviders);
+
+  function handleToggleProvider(id: ProviderId) {
+    const nextDisabled = toggleProviderDisabled(settings.disabledProviders, id);
+    const enabling = isProviderEnabled(id, nextDisabled);
+    const patch: Partial<typeof settings> = {
+      disabledProviders: nextDisabled.length > 0 ? nextDisabled : undefined,
+    };
+    if (!enabling && settings.defaultProvider === id) {
+      const replacement = enabledProviders(settings.providerOrder, nextDisabled)[0];
+      if (replacement) {
+        patch.defaultProvider = replacement;
+      }
+    }
+    setSettings(patch);
+    if (enabling && !statuses[id]) {
+      void refreshStatus(id);
+    }
+  }
+
+  function handleMoveStep(id: ProviderId, delta: -1 | 1) {
+    const index = providers.indexOf(id);
+    if (index < 0) {
+      return;
+    }
+    setSettings({ providerOrder: reorderProvider(providers, id, index + delta) });
+  }
+
+  function handleDrop(targetId: ProviderId) {
+    if (dragged && dragged !== targetId) {
+      setSettings({ providerOrder: moveProvider(providers, dragged, targetId) });
+    }
+    setDragged(null);
+    setDropTarget(null);
+  }
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-[17px] font-semibold tracking-tight">{t('Anbieter')}</h2>
-        <p className="mt-0.5 text-[12.5px] text-muted">{t('CLI-Pfade, API-Verbindungen, lokale Modelle und Standardwerte.')}</p>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-[17px] font-semibold tracking-tight">{t('Anbieter')}</h2>
+          <p className="mt-0.5 text-[12.5px] text-muted">{t('Aktivieren, sortieren, CLI-Pfade und sichtbare Modelle verwalten.')}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-[11.5px] tabular-nums text-subtle">
+            {activeCount} / {providers.length} {t('aktiv')}
+          </span>
+          {hasCustomOrder && (
+            <button
+              type="button"
+              className="btn btn-ghost !py-1 text-[11.5px] text-muted"
+              onClick={() => setSettings({ providerOrder: undefined })}
+            >
+              <Icon name="lucide:rotate-ccw" size={12} />
+              {t('Reihenfolge zurücksetzen')}
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {PROVIDER_ORDER.map((id) => {
+      <div className="divide-y divide-edge/60 overflow-hidden rounded-lumen-lg border border-edge bg-surface/40">
+        {providers.map((id, index) => {
           const st = statuses[id];
           const active = selected === id;
+          const enabled = isProviderEnabled(id, settings.disabledProviders);
+          const hiddenCount = settings.hiddenModels?.[id]?.length ?? 0;
+          const isDropTarget = dropTarget === id && dragged !== null && dragged !== id;
+
           return (
-            <button
+            <div
               key={id}
-              onClick={() => setSelected(id)}
+              draggable
+              onDragStart={(event) => {
+                setDragged(id);
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('text/plain', id);
+              }}
+              onDragOver={(event) => {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'move';
+                if (dropTarget !== id) {
+                  setDropTarget(id);
+                }
+              }}
+              onDragLeave={() => {
+                if (dropTarget === id) {
+                  setDropTarget(null);
+                }
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                handleDrop(id);
+              }}
+              onDragEnd={() => {
+                setDragged(null);
+                setDropTarget(null);
+              }}
               className={cx(
-                'flex items-center gap-2.5 rounded-lumen border px-3 py-2.5 text-left transition-all',
-                active ? 'border-accent/70 bg-surface shadow-xs' : 'border-edge bg-surface/40 hover:border-edge-strong hover:bg-surface',
+                'flex items-center gap-2 px-2.5 py-1.5 transition-colors',
+                active ? 'bg-active/65' : 'hover:bg-hover/60',
+                !enabled && 'opacity-60',
+                dragged === id && 'opacity-40',
+                isDropTarget && 'ring-1 ring-inset ring-accent bg-accent/10',
               )}
             >
-              <Dot id={id} size={8} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12.5px] font-medium text-fg">{PROVIDERS[id].name}</span>
-                <span className="block truncate text-[10.5px] text-subtle">{PROVIDERS[id].vendor}</span>
+              <span
+                className="grid size-6 shrink-0 cursor-grab place-items-center text-subtle active:cursor-grabbing"
+                title={t('Zum Sortieren ziehen')}
+              >
+                <Icon name="lucide:grip-vertical" size={13} />
               </span>
+
+              <button
+                type="button"
+                onClick={() => setSelected(id)}
+                className="flex min-w-0 flex-1 items-center gap-2.5 py-0.5 text-left"
+              >
+                <Dot id={id} size={8} dimmed={!enabled} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12.5px] font-medium text-fg">{PROVIDERS[id].name}</span>
+                  <span className="block truncate text-[10.5px] text-subtle">{PROVIDERS[id].vendor}</span>
+                </span>
+              </button>
+
+              {hiddenCount > 0 && (
+                <span className="hidden shrink-0 rounded-full bg-surface px-2 py-0.5 text-[10px] text-subtle sm:inline">
+                  {hiddenCount} {t('ausgeblendet')}
+                </span>
+              )}
+
               <span
                 className={cx('size-2 shrink-0 rounded-full', st === undefined ? 'bg-subtle' : st.installed ? 'bg-ok' : 'bg-bad/80')}
                 title={st?.installed ? t('verfügbar') : t('nicht verfügbar')}
               />
-            </button>
+
+              <div className="flex shrink-0 items-center">
+                <button
+                  type="button"
+                  disabled={index === 0}
+                  onClick={() => handleMoveStep(id, -1)}
+                  title={t('Nach oben')}
+                  aria-label={`${PROVIDERS[id].name}: ${t('Nach oben')}`}
+                  className="icon-btn !size-6 disabled:opacity-25"
+                >
+                  <Icon name="lucide:chevron-up" size={13} />
+                </button>
+                <button
+                  type="button"
+                  disabled={index === providers.length - 1}
+                  onClick={() => handleMoveStep(id, 1)}
+                  title={t('Nach unten')}
+                  aria-label={`${PROVIDERS[id].name}: ${t('Nach unten')}`}
+                  className="icon-btn !size-6 disabled:opacity-25"
+                >
+                  <Icon name="lucide:chevron-down" size={13} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={enabled}
+                aria-label={`${PROVIDERS[id].name}: ${enabled ? t('Deaktivieren') : t('Aktivieren')}`}
+                title={enabled ? t('Anbieter deaktivieren') : t('Anbieter aktivieren')}
+                onClick={() => handleToggleProvider(id)}
+                className={cx(
+                  'relative ml-1 h-[18px] w-8 shrink-0 rounded-full transition-colors duration-150',
+                  enabled ? 'bg-accent' : 'bg-active',
+                )}
+              >
+                <span
+                  data-on={enabled}
+                  className={cx(
+                    'toggle-knob absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow-xs',
+                    enabled ? 'left-[16px]' : 'left-[2px]',
+                  )}
+                />
+              </button>
+            </div>
           );
         })}
       </div>
 
       <div key={selected} className="fade-in rounded-lumen-lg border border-edge bg-surface/55 p-5">
+        {!selectedEnabled && (
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-lumen border border-warn/30 bg-warn/10 px-3 py-2 text-[12px] text-warn">
+            <span className="flex items-center gap-2">
+              <Icon name="lucide:eye-off" size={14} className="shrink-0" />
+              {t('Dieser Anbieter ist deaktiviert und wird in der Modellauswahl ausgeblendet.')}
+            </span>
+            <button type="button" className="btn !py-1 text-[11.5px] text-fg" onClick={() => handleToggleProvider(selected)}>
+              {t('Aktivieren')}
+            </button>
+          </div>
+        )}
         {selected === 'api' ? (
           <ApiProviderSettings />
         ) : selected === 'local' ? (
@@ -523,14 +729,26 @@ function ProvidersTab() {
 
 function ProviderCatalog({ p }: { p: ProviderId }) {
   const settings = useHub((s) => s.data.settings);
-  const status = useHub((s) => s.statuses[p]);
+  const statuses = useHub((s) => s.statuses);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [filter, setFilter] = useState('');
   const [draft, setDraft] = useState((settings.customModels?.[p] ?? []).join('\n'));
 
   useEffect(() => {
     setDraft((settings.customModels?.[p] ?? []).join('\n'));
+    setFilter('');
   }, [p, settings.customModels]);
+
+  const allModels = useMemo(
+    () => modelChoices(p, statuses, settings.customModels?.[p], true),
+    [p, statuses, settings.customModels],
+  );
+  const hiddenCount = allModels.filter((model) => isModelHidden(p, model.id, settings.hiddenModels)).length;
+  const needle = filter.trim().toLowerCase();
+  const filteredModels = needle
+    ? allModels.filter((model) => `${model.id} ${modelLabel(model)} ${model.group ?? ''}`.toLowerCase().includes(needle))
+    : allModels;
 
   const refresh = async () => {
     setBusy(true);
@@ -544,26 +762,106 @@ function ProviderCatalog({ p }: { p: ProviderId }) {
     }
   };
 
+  function handleShowAllModels() {
+    const next = { ...settings.hiddenModels };
+    delete next[p];
+    useHub.getState().setSettings({ hiddenModels: next });
+  }
+
   return (
     <section className="mt-6 space-y-3 border-t border-edge pt-5">
-      <div className="flex items-center justify-between">
-        <Label>{t('Modellkatalog')}</Label>
-        <button className="btn !py-1 text-[11.5px]" disabled={busy} onClick={() => void refresh()}>
-          <Icon name="lucide:refresh-cw" size={12} className={cx(busy && 'spin')} />
-          {t('Aktualisieren')}
-        </button>
-      </div>
-      <div className="max-h-44 overflow-auto rounded-lumen border border-edge bg-bg/50">
-        {status?.models.map((m) => (
-          <div key={m.id} className="flex items-center justify-between gap-2 border-b border-edge px-3 py-2 last:border-0">
-            <span className="min-w-0">
-              <span className="block text-[12px]">{m.label}</span>
-              <span className="block truncate font-mono text-[10px] text-subtle">{m.id}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-baseline gap-2">
+          <Label>{t('Modellkatalog')}</Label>
+          {allModels.length > 0 && (
+            <span className="text-[11px] text-subtle">
+              {allModels.length} {t('Modelle')}
+              {hiddenCount > 0 ? ` · ${hiddenCount} ${t('ausgeblendet')}` : ''}
             </span>
-            <span className="text-[10px] text-subtle">{m.efforts?.join(' · ')}</span>
-          </div>
-        ))}
-        {!status?.models.length && <p className="p-3 text-[12px] text-muted">{t('Keine Modelle verfügbar')}</p>}
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          {hiddenCount > 0 && (
+            <button type="button" className="btn btn-ghost !py-1 text-[11.5px] text-muted" onClick={handleShowAllModels}>
+              <Icon name="lucide:eye" size={12} />
+              {t('Alle einblenden')}
+            </button>
+          )}
+          <button type="button" className="btn !py-1 text-[11.5px]" disabled={busy} onClick={() => void refresh()}>
+            <Icon name="lucide:refresh-cw" size={12} className={cx(busy && 'spin')} />
+            {t('Aktualisieren')}
+          </button>
+        </div>
+      </div>
+
+      {allModels.length > 8 && (
+        <div className="flex items-center gap-2 rounded-lumen-sm border border-edge bg-input px-2.5 focus-within:border-accent/60">
+          <Icon name="lucide:search" size={13} className="shrink-0 text-subtle" />
+          <input
+            type="text"
+            aria-label={t('Modelle filtern')}
+            placeholder={t('Modelle filtern …')}
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            className="min-w-0 flex-1 bg-transparent py-1.5 text-[12px] outline-none placeholder:text-subtle"
+          />
+          {filter && (
+            <button type="button" className="icon-btn !size-5" aria-label={t('Suche leeren')} onClick={() => setFilter('')}>
+              <Icon name="lucide:x" size={12} />
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="max-h-60 overflow-auto rounded-lumen border border-edge bg-bg/50">
+        {filteredModels.map((model) => {
+          const hidden = isModelHidden(p, model.id, settings.hiddenModels);
+          const label = modelLabel(model);
+          return (
+            <div
+              key={model.id}
+              className={cx(
+                'flex items-center justify-between gap-2 border-b border-edge px-3 py-2 last:border-0',
+                hidden && 'opacity-55',
+              )}
+            >
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5 text-[12px]">
+                  <span className={cx('truncate', hidden && 'line-through')}>{label}</span>
+                  {model.image && (
+                    <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[9.5px] text-subtle">{t('Bild')}</span>
+                  )}
+                  {model.legacy && (
+                    <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[9.5px] text-subtle">{t('Älter')}</span>
+                  )}
+                  {model.group === 'Custom' && (
+                    <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[9.5px] text-subtle">{t('Eigen')}</span>
+                  )}
+                </span>
+                {model.id !== label && (
+                  <span className="block truncate font-mono text-[10px] text-subtle">{model.id}</span>
+                )}
+              </span>
+              {model.efforts && model.efforts.length > 0 && (
+                <span className="hidden shrink-0 text-[10px] text-subtle sm:inline">{model.efforts.join(' · ')}</span>
+              )}
+              <button
+                type="button"
+                title={hidden ? t('Modell einblenden') : t('Modell ausblenden')}
+                aria-label={`${label}: ${hidden ? t('Modell einblenden') : t('Modell ausblenden')}`}
+                onClick={() => useHub.getState().setSettings({ hiddenModels: toggleHiddenModel(settings.hiddenModels, p, model.id) })}
+                className={cx('icon-btn !size-7 shrink-0', hidden ? 'text-warn hover:text-fg' : 'text-subtle hover:text-fg')}
+              >
+                <Icon name={hidden ? 'lucide:eye-off' : 'lucide:eye'} size={14} />
+              </button>
+            </div>
+          );
+        })}
+        {filteredModels.length === 0 && (
+          <p className="p-3 text-[12px] text-muted">
+            {needle ? t('Keine Modelle gefunden') : t('Keine Modelle verfügbar')}
+          </p>
+        )}
       </div>
       {error && <p className="text-[12px] text-bad">{t(error)}</p>}
       {!['local', 'ollama', 'api'].includes(p) && (
@@ -572,6 +870,7 @@ function ProviderCatalog({ p }: { p: ProviderId }) {
           <textarea className="field min-h-20 resize-y font-mono text-[12px]" value={draft} onChange={(e) => setDraft(e.target.value)} />
           <p className="text-[11px] text-subtle">{t('Nur IDs eintragen, auf die dein Konto Zugriff hat. Diese Einträge sind manuell konfiguriert; die Verfügbarkeit wird nicht geprüft.')}</p>
           <button
+            type="button"
             className="btn"
             onClick={() => useHub.getState().setSettings({ customModels: { ...settings.customModels, [p]: [...new Set(draft.split('\n').map((id) => id.trim()).filter(Boolean))] } })}
           >
@@ -581,6 +880,7 @@ function ProviderCatalog({ p }: { p: ProviderId }) {
       )}
       <div>
         <button
+          type="button"
           className="btn btn-ghost text-muted"
           onClick={() => useHub.getState().setSettings({ providerDefaults: { ...settings.providerDefaults, [p]: { ...DEFAULT_OPTIONS[p] } } })}
         >
