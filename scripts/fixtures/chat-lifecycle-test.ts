@@ -61,12 +61,30 @@ test.window.close(); await settle();
 assert.equal(app.exited, false);
 assert.ok(calls.includes('error:save failure'));
 
-test = setup(); const other = new FakeWindow(2); test.coordinator.guard(other as never); answers.push(1);
+test = setup(); const other = new FakeWindow(2); test.coordinator.guard(other as never);
 test.window.close(); await settle();
 assert.equal(test.window.destroyed, true);
 assert.equal(other.destroyed, false);
 assert.equal(app.exited, false);
-assert.deepEqual(calls, ['question', 'prepare:1', 'save', 'ack']);
+assert.deepEqual(calls, ['prepare:1', 'save', 'ack'], 'closing a secondary window skips the process prompt while another window remains open');
+
+// Closing the remaining last window must prompt for active chat processes again.
+calls.length = 0;
+answers.push(1);
+other.close(); await settle();
+assert.equal(other.destroyed, true);
+assert.equal(app.exited, true);
+assert.deepEqual(calls, ['question', 'prepare:2', 'save', 'ack', 'cleanup:keep']);
+
+// Closing both windows at once: the second close still prompts so active processes are not silently dropped.
+test = setup(); const second = new FakeWindow(2); test.coordinator.guard(second as never); answers.push(0);
+test.window.close();
+second.close();
+await settle();
+assert.equal(test.window.destroyed, true);
+assert.equal(second.destroyed, false);
+assert.equal(app.exited, false);
+assert.ok(calls.includes('question'));
 
 test = setup({ active: false }); test.window.close(); await settle();
 assert.equal(app.exited, true);

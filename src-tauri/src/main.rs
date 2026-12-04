@@ -224,11 +224,26 @@ async fn dispatch(
             call(service, channel, args).await
         }
         "chat:close-window" => {
+            let remaining_windows = window
+                .app_handle()
+                .webview_windows()
+                .keys()
+                .filter(|label| label.as_str() != window.label() && label.as_str() != "quick")
+                .count();
+            if remaining_windows > 0 {
+                window.destroy().map_err(|e| e.to_string())?;
+                return Ok(Value::Null);
+            }
             let active = call(service.clone(), "chat:prepare".into(), vec![]).await?;
             if active.as_u64().unwrap_or_default() > 0 {
-                let result = AsyncMessageDialog::new().set_title("Laufende Chats")
-                    .set_description("Chats im Hintergrund weiterlaufen lassen? Bei Nein werden alle Chat-Prozesse gestoppt.")
-                    .set_buttons(MessageButtons::YesNoCancel).show().await;
+                let result = AsyncMessageDialog::new()
+                    .set_title("Laufende Chats")
+                    .set_description(
+                        "Chats im Hintergrund weiterlaufen lassen? Bei Nein werden alle Chat-Prozesse gestoppt.",
+                    )
+                    .set_buttons(MessageButtons::YesNoCancel)
+                    .show()
+                    .await;
                 if result == MessageDialogResult::Cancel {
                     return call(service, "chat:resume-starts".into(), vec![]).await;
                 }

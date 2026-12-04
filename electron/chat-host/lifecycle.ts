@@ -66,29 +66,62 @@ export class ChatLifecycle {
     });
   }
 
+  private hasRemainingWindow(closingId: number): boolean {
+    return this.options.windows().some(
+      (other) => other.id !== closingId && !this.pending.has(other.id) && !this.approved.has(other.id),
+    );
+  }
+
+  private async flushAndClose(window: BrowserWindow, stopAll = false): Promise<void> {
+    await this.prepare(window);
+    if (!this.options.save()) {
+      throw new Error('Chat-Verlauf konnte nicht gespeichert werden.');
+    }
+    await this.options.acknowledge();
+    if (stopAll) {
+      await this.options.manager.stopAll();
+    }
+    this.approved.add(window.id);
+    window.close();
+  }
+
+  private async closeWindow(window: BrowserWindow): Promise<void> {
+    // Solange ein anderes Fenster offen bleibt, laufen Chat-Prozesse einfach weiter – keine Rückfrage nötig.
+    if (this.hasRemainingWindow(window.id)) {
+      await this.flushAndClose(window);
+      return;
+    }
+    const choice = await this.choose(window);
+    if (!choice || window.isDestroyed()) {
+      this.options.setQuitting(false);
+      return;
+    }
+    if (this.options.windows().length <= 1) {
+      this.disposition = choice;
+      app.quit();
+      return;
+    }
+    await this.flushAndClose(window, choice === 'stop');
+  }
+
   guard(window: BrowserWindow): void {
     window.on('close', (event) => {
-      if (this.approved.has(window.id) || this.complete) { return; }
+      if (this.approved.has(window.id) || this.complete) {
+        return;
+      }
       event.preventDefault();
-      if (this.pending.has(window.id) || this.shuttingDown) { return; }
+      if (this.pending.has(window.id) || this.shuttingDown) {
+        return;
+      }
       this.pending.add(window.id);
-      void (async () => {
-        const choice = await this.choose(window);
-        if (!choice || window.isDestroyed()) { this.options.setQuitting(false); return; }
-        if (this.options.windows().length <= 1) {
-          this.disposition = choice;
-          app.quit();
-          return;
-        }
-        await this.prepare(window);
-        if (!this.options.save()) { throw new Error('Chat-Verlauf konnte nicht gespeichert werden.'); }
-        await this.options.acknowledge();
-        if (choice === 'stop') { await this.options.manager.stopAll(); }
-        this.approved.add(window.id);
-        window.close();
-      })().catch((error) => this.failure(error)).finally(() => this.pending.delete(window.id));
+      void this.closeWindow(window)
+        .catch((error) => this.failure(error))
+        .finally(() => this.pending.delete(window.id));
     });
-    window.on('closed', () => { this.approved.delete(window.id); this.pending.delete(window.id); });
+    window.on('closed', () => {
+      this.approved.delete(window.id);
+      this.pending.delete(window.id);
+    });
   }
 
   cancelled(windowId: number): void {
