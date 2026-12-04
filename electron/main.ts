@@ -38,7 +38,7 @@ import { registerWorkflowIpc } from './workflows/ipc';
 import { register3dIpc } from './3d/ipc';
 import { cancelAllChatModeling } from './3d/chat-model';
 import { scheduler } from './runtimes/scheduler';
-import { dataDir, flushSaveSync, load, onSaved, save, waitForSave, setDataDirResolver } from './store';
+import { dataDir, flushSaveSync, load, onSaved, readHardwareAcceleration, save, setDataDirResolver, syncHardwareAcceleration, waitForSave } from './store';
 import { HELP, isTerminalMode, parseArgs, type CliArgs } from '../cli/args';
 import { execFile, spawn } from 'node:child_process';
 import { createTerminal, killAllTerminals, killTerminal, killTerminalsOf, listShells, resizeTerminal, writeTerminal } from './terminal';
@@ -54,6 +54,7 @@ const isMac = process.platform === 'darwin';
 const binaries = () => effectiveBinaries(data.settings);
 const sendTo = (wc: WebContents, channel: string, payload: unknown) => { if (!wc.isDestroyed()) wc.send(channel, payload); };
 let quickWin: BrowserWindow | null = null;
+let quickSyncDirty = false;
 let tray: Tray | null = null;
 let quitting = false;
 let pendingQuick: unknown = null;
@@ -109,6 +110,27 @@ function createWindow(hash = '') {
     chatLifecycle?.cancelled(w.id);
     quitting = false;
   });
+  wc.on('render-process-gone', (_event, details) => {
+    if (quitting || w.isDestroyed() || details.reason === 'clean-exit') {
+      return;
+    }
+    const answer = dialog.showMessageBoxSync(w, {
+      type: 'error',
+      buttons: [tr('Neu laden', 'Reload'), tr('Fenster schließen', 'Close window')],
+      defaultId: 0,
+      cancelId: 1,
+      title: tr('Oberfläche unerwartet beendet', 'Renderer exited unexpectedly'),
+      message: tr('Der Grafik- oder Anzeigeprozess wurde beendet. Soll das Fenster neu geladen werden?', 'The display process stopped unexpectedly. Reload this window?'),
+      detail: `${details.reason} (exit ${details.exitCode})`,
+    });
+    if (answer === 0 && !w.isDestroyed()) {
+      w.reload();
+      return;
+    }
+    if (!w.isDestroyed()) {
+      w.destroy();
+    }
+  });
   chatLifecycle?.guard(w);
   w.on('closed', () => {
     chatHosts?.detach(wc.id);
@@ -142,6 +164,10 @@ function toggleQuick() {
   if (!quickWin || quickWin.isDestroyed()) createQuickWindow();
   const w = quickWin!;
   if (w.isVisible()) { w.hide(); return; }
+  if (quickSyncDirty && data) {
+    quickSyncDirty = false;
+    sendTo(w.webContents, 'store:sync', data);
+  }
   const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const { x, y, width, height } = disp.workArea;
   w.setPosition(Math.round(x + (width - 720) / 2), Math.round(y + height * 0.18));
@@ -307,13 +333,31 @@ function trayVisible(): Promise<boolean> {
 }
 
 let recentInbox: { entry: InboxEntry; at: number }[] = [];
+/** Synchronisiert geänderte Profildaten an andere normale Fenster; das versteckte Schnell-Prompt-Fenster wird erst beim Öffnen nachgezogen. */
+function broadcastSync(snapshot: Persisted, skipSender?: WebContents) {
+  for (const w of allWindows()) {
+    if (w.webContents !== skipSender) {
+      sendTo(w.webContents, 'store:sync', snapshot);
+    }
+  }
+  if (!quickWin || quickWin.isDestroyed() || quickWin.webContents === skipSender) {
+    return;
+  }
+  if (quickWin.isVisible()) {
+    quickSyncDirty = false;
+    sendTo(quickWin.webContents, 'store:sync', snapshot);
+    return;
+  }
+  quickSyncDirty = true;
+}
+
 /** Posteingang der Kommandozeile in die Chats übernehmen und allen Fenstern melden. */
 function ingestInbox() {
   const entries = drainInbox();
   if (!entries.length || !data) return;
   for (const entry of entries) { data = applyInbox(data, entry); recentInbox.push({ entry, at: Date.now() }); }
   save(data);
-  for (const w of BrowserWindow.getAllWindows()) sendTo(w.webContents, 'store:sync', data);
+  broadcastSync(data);
 }
 
 let chatHosts: ChatHostManager;
@@ -383,11 +427,12 @@ function registerIpc() {
     const changed = merged !== d;
     d = merged;
     data = d; save(d);
+    syncHardwareAcceleration(data.settings.hardwareAcceleration);
     scheduler.configure(data.settings.localRuntime);
     registerHotkey();
     refreshTrayMenu();
-    // Andere Fenster bekommen den neuen Stand (gleiche Daten in allen Fenstern); bei Ergänzungen auch das speichernde.
-    for (const w of BrowserWindow.getAllWindows()) if (changed || w.webContents !== e.sender) sendTo(w.webContents, 'store:sync', d);
+    // Andere Fenster bekommen den neuen Stand; das versteckte Schnell-Prompt-Fenster bekommt keine großen IPC-Klone im Hintergrund.
+    broadcastSync(d, changed ? undefined : e.sender);
     await waitForSave();
   });
   ipcMain.handle('app:isPrimary', (e) => BrowserWindow.fromWebContents(e.sender)?.id === primaryId);
@@ -562,6 +607,18 @@ if (process.platform === 'linux') app.commandLine.appendSwitch('no-sandbox');
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', join(app.getPath('appData'), 'ai-hub'));
 app.setName('Quorum');
 setDataDirResolver(() => app.getPath('userData'));
+// Hardwarebeschleunigung vor app.whenReady() konfigurieren (liest nur die winzige gpu.json).
+if (!readHardwareAcceleration(app.getPath('userData')) || app.commandLine.hasSwitch('disable-gpu')) {
+  app.disableHardwareAcceleration();
+} else {
+  app.commandLine.appendSwitch('enable-gpu-rasterization');
+  app.commandLine.appendSwitch('enable-zero-copy');
+  app.commandLine.appendSwitch('ignore-gpu-blocklist');
+  app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization');
+  if (process.platform === 'linux' && !app.commandLine.hasSwitch('ozone-platform') && !app.commandLine.hasSwitch('ozone-platform-hint')) {
+    app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+  }
+}
 // Linux: Taskleiste/Dock ordnen das Fenster über den Namen der .desktop-Datei zu (passt zu `desktopName` in package.json).
 if (process.platform === 'linux') app.setDesktopName('quorum.desktop');
 
@@ -599,6 +656,7 @@ app.whenReady().then(() => {
   if (!gotLock) return;
   handleImageScheme();
   data = load();
+  syncHardwareAcceleration(data.settings.hardwareAcceleration);
   // Neustart: angedockte Panels (Terminal, Ordner, Agenten & Aufgaben, Änderungen) starten geschlossen.
   if (data.settings.dock?.panels) for (const p of Object.values(data.settings.dock.panels)) p.visible = false;
   registerIpc();

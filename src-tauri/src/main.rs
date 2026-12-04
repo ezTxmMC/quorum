@@ -258,7 +258,48 @@ async fn dispatch(
     }
 }
 
+fn read_hardware_acceleration() -> bool {
+    let Ok(dir) = data_directory() else {
+        return true;
+    };
+    let Ok(content) = std::fs::read_to_string(dir.join("gpu.json")) else {
+        return true;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&content) else {
+        return true;
+    };
+    parsed["hardwareAcceleration"].as_bool().unwrap_or(true)
+}
+
+/// Konfiguriert die WebView-Hardwarebeschleunigung einmalig vor dem Start von Tauri (noch einthreadig).
+fn configure_hardware_acceleration() {
+    let enabled = read_hardware_acceleration();
+    #[cfg(target_os = "linux")]
+    if !enabled {
+        // SAFETY: Wird am Prozessanfang vor dem Erzeugen von Threads oder WebKitGTK aufgerufen.
+        unsafe {
+            std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        let flags = if enabled {
+            "--enable-gpu-rasterization --enable-zero-copy"
+        } else {
+            "--disable-gpu --disable-gpu-compositing"
+        };
+        // SAFETY: Wird am Prozessanfang vor dem Erzeugen von Threads oder WebView2 aufgerufen.
+        unsafe {
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", flags);
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let _ = enabled;
+}
+
 fn main() {
+    configure_hardware_acceleration();
     tauri::Builder::default()
         .setup(|app| {
             let assets = if cfg!(debug_assertions) {

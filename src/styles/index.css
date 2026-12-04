@@ -196,6 +196,9 @@ button.island-float:hover { border-color: color-mix(in srgb, var(--c-accent) 50%
 }
 }
 
+/* Lange Chats: Off-screen-Nachrichten überspringen Layout und Paint, solange sie außerhalb des sichtbaren Bereichs liegen. */
+.msg-item { content-visibility: auto; contain-intrinsic-size: auto 120px; }
+
 /* Ein-/Ausblenden für Popover, Modals, Panels */
 .pop[data-state='open'] { animation: pop-in 0.2s var(--ease-out) both; }
 .pop[data-state='closed'] { animation: pop-out 0.14s var(--ease-in) both; pointer-events: none; }

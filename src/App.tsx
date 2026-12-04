@@ -8,6 +8,7 @@ import { IdeSidebar, ThreeDSidebar } from '@/components/ModeSidebars';
 import { Sidebar } from '@/components/Sidebar';
 import { TopBar } from '@/components/TopBar';
 import { ChatTabs } from '@/components/ChatTabs';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { cx } from '@/components/ui';
 import type { PanelId } from '@shared/types';
 import { hub } from '@/lib/api';
@@ -151,7 +152,11 @@ export default function App() {
       </div>
     );
   }
-  return <RouterProvider key={language} router={router} />;
+  return (
+    <ErrorBoundary resetKey={language}>
+      <RouterProvider key={language} router={router} />
+    </ErrorBoundary>
+  );
 }
 
 function Shell() {
@@ -343,12 +348,12 @@ function Shell() {
           />
         )}
 
-        {/* Sanfter Backdrop beim schwebenden Drawer */}
+        {/* Sanfter Backdrop beim schwebenden Drawer: Blur erst anwenden, wenn der Drawer wirklich offen ist. */}
         {!pinned && (
           <div
             className={cx(
-              'absolute inset-0 z-30 bg-black/30 backdrop-blur-[1.5px] transition-opacity duration-200',
-              hoverOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
+              'absolute inset-0 z-30 bg-black/30 transition-opacity duration-200',
+              hoverOpen ? 'pointer-events-auto opacity-100 backdrop-blur-[1.5px]' : 'pointer-events-none opacity-0',
             )}
             onMouseDown={cancelAndClose}
           />
@@ -385,7 +390,7 @@ function Shell() {
         )}
 
         <SettingsModal />
-        <Dock><main className="page-root island absolute inset-0 flex min-w-0 flex-col"><ChatTabs /><div className="flex min-h-0 flex-1 flex-col"><Outlet /></div></main></Dock>
+        <Dock><main className="page-root island absolute inset-0 flex min-w-0 flex-col"><ChatTabs /><div className="flex min-h-0 flex-1 flex-col"><ErrorBoundary resetKey={location.pathname}><Outlet /></ErrorBoundary></div></main></Dock>
       </div>
       <ProcessStatus />
     </div>

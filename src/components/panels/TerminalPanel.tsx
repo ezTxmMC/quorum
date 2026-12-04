@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FitAddon } from '@xterm/addon-fit';
+import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal, type ITerminalOptions } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { TERMINAL_THEMES, withTerminalFontFallbacks } from '@shared/catalog';
@@ -52,12 +53,40 @@ function TerminalView({ cwd, shell, active, onExit }: { cwd: string; shell?: str
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current);
+    let webgl: WebglAddon | null = null;
+    if (useHub.getState().data.settings.hardwareAcceleration !== false) {
+      try {
+        const addon = new WebglAddon();
+        addon.onContextLoss(() => {
+          addon.dispose();
+          if (webgl === addon) {
+            webgl = null;
+          }
+        });
+        term.loadAddon(addon);
+        webgl = addon;
+      } catch {
+        // Fallback auf den DOM-Renderer, wenn WebGL nicht verfügbar ist.
+      }
+    }
     let mode: 'pty' | 'pipe' = 'pty';
     let line = '';
     let ready = false;
+    let lastCols = 0;
+    let lastRows = 0;
+    let fitRaf = 0;
 
     const safeFit = () => { try { fit.fit(); } catch { /* Panel versteckt */ } };
-    termRef.current = { term, fit: () => { safeFit(); if (ready) void hub.termResize(id, term.cols, term.rows); } };
+    const syncSize = () => {
+      safeFit();
+      if (!ready || (term.cols === lastCols && term.rows === lastRows)) {
+        return;
+      }
+      lastCols = term.cols;
+      lastRows = term.rows;
+      void hub.termResize(id, term.cols, term.rows);
+    };
+    termRef.current = { term, fit: syncSize };
     safeFit();
     let disposed = false;
     void document.fonts?.ready.then(() => {
@@ -67,7 +96,12 @@ function TerminalView({ cwd, shell, active, onExit }: { cwd: string; shell?: str
       term.clearTextureAtlas();
       termRef.current?.fit();
     });
-    void hub.termCreate(id, cwdRef.current, term.cols || 80, term.rows || 24, undefined, shellRef.current).then((r) => { mode = r.mode === 'pipe' ? 'pipe' : 'pty'; ready = true; });
+    void hub.termCreate(id, cwdRef.current, term.cols || 80, term.rows || 24, undefined, shellRef.current).then((r) => {
+      mode = r.mode === 'pipe' ? 'pipe' : 'pty';
+      ready = true;
+      lastCols = term.cols;
+      lastRows = term.rows;
+    });
 
     const offData = hub.onTermData((p) => { if (p.id === id) term.write(p.data); });
     const offExit = hub.onTermExit((p) => { if (p.id === id) { term.write(`\r\n\x1b[2m[${t('Prozess beendet')}]\x1b[0m\r\n`); exitRef.current(p.code); } });
@@ -89,9 +123,31 @@ function TerminalView({ cwd, shell, active, onExit }: { cwd: string; shell?: str
         else if (ch >= ' ') { line += ch; term.write(ch); }
       }
     });
-    const ro = new ResizeObserver(() => { if (host.current?.offsetWidth) termRef.current?.fit(); });
+    const ro = new ResizeObserver(() => {
+      if (!host.current?.offsetWidth || fitRaf) {
+        return;
+      }
+      fitRaf = requestAnimationFrame(() => {
+        fitRaf = 0;
+        if (!disposed) {
+          termRef.current?.fit();
+        }
+      });
+    });
     ro.observe(host.current);
-    return () => { disposed = true; ro.disconnect(); offData(); offExit(); void hub.termKill(id); term.dispose(); termRef.current = null; };
+    return () => {
+      disposed = true;
+      if (fitRaf) {
+        cancelAnimationFrame(fitRaf);
+      }
+      ro.disconnect();
+      offData();
+      offExit();
+      void hub.termKill(id);
+      webgl?.dispose();
+      term.dispose();
+      termRef.current = null;
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Stiländerungen aus den Einstellungen live übernehmen.

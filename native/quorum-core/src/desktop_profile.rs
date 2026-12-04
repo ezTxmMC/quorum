@@ -30,6 +30,8 @@ impl DesktopProfile {
         connection
             .execute_batch(
                 "PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA temp_store=MEMORY;
             CREATE TABLE IF NOT EXISTS desktop_profile (
                 id INTEGER PRIMARY KEY CHECK(id = 1), document TEXT NOT NULL
             );",

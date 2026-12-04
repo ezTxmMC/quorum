@@ -4,7 +4,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { ChatHostManager } from '../electron/chat-host/manager';
-import { dataDir, load, defaults } from '../electron/store';
+import { dataDir, defaults, load, syncHardwareAcceleration } from '../electron/store';
 import { providerStatus, resolveBinary, execCli } from '../electron/providers/detect';
 import { adoptUserPath } from '../electron/user-path';
 import { terminalCommand } from '../electron/providers/sandbox';
@@ -92,11 +92,13 @@ const routes = {
   'store:adopt': (next: Partial<Persisted>) => {
     if (next?.settings) {
       data = { ...data, settings: next.settings };
+      syncHardwareAcceleration(next.settings.hardwareAcceleration);
     }
   },
   'store:ack': async (next: Partial<Persisted> & { completed?: { chatId: string; messageId: string; runId: string }[] }) => {
     if (next?.settings) {
       data = { ...data, settings: next.settings };
+      syncHardwareAcceleration(next.settings.hardwareAcceleration);
     }
     if (Array.isArray(next?.completed)) {
       const synthetic: Persisted = {

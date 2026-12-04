@@ -22,6 +22,7 @@ import {
 } from '@shared/catalog';
 import type { ProviderId, TerminalStyle, UpdateChannel } from '@shared/types';
 import { hub } from '@/lib/api';
+import { detectGpuStatus } from '@/lib/gpu';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
 import { useHub } from '@/lib/store';
@@ -77,6 +78,7 @@ const SHORTCUTS = [
 /** Suchindex der Einstellungen: Begriffe je Karte, damit die Suche direkt zur richtigen Stelle springt. */
 const SETTINGS_INDEX: { tab: string; card?: string; title: string; keywords: string }[] = [
   { tab: 'general', card: 'appearance', title: 'Darstellung', keywords: 'theme dunkel hell sprache language akzentfarbe farbe design' },
+  { tab: 'general', card: 'graphics', title: 'Leistung & Grafik', keywords: 'hardwarebeschleunigung gpu webgl grafik performance beschleunigung rendering' },
   { tab: 'general', card: 'workspace', title: 'Workspace', keywords: 'projektordner ordner hotkey schnell-prompt tray seitenleiste sidebar anheften' },
   { tab: 'general', card: 'shortcuts', title: 'Tastenkürzel', keywords: 'shortcuts tasten kürzel keyboard strg' },
   { tab: 'general', card: 'hidden-projects', title: 'Ausgeblendete Projekte', keywords: 'projekte wiederherstellen ausgeblendet' },
@@ -252,6 +254,10 @@ function GeneralTab() {
   const settings = useHub((s) => s.data.settings);
   const hidden = useHub((s) => s.data.hidden);
   const { setSettings, restoreProject } = useHub.getState();
+  const gpu = useMemo(() => detectGpuStatus(), []);
+  const [initialHwAccel] = useState(() => settings.hardwareAcceleration !== false);
+  const hwAccel = settings.hardwareAcceleration !== false;
+  const hwRestartNeeded = hwAccel !== initialHwAccel;
 
   return (
     <div className="space-y-5">
@@ -317,6 +323,29 @@ function GeneralTab() {
             ))}
           </div>
         </div>
+      </SettingsCard>
+
+      <SettingsCard id="graphics" title={t('Leistung & Grafik')}>
+        <Toggle
+          checked={hwAccel}
+          onChange={(hardwareAcceleration) => setSettings({ hardwareAcceleration })}
+          label={t('Hardwarebeschleunigung (GPU)')}
+          hint={t('Nutzt die Grafikkarte für Oberfläche, 3D-Ansicht und Terminal. Bei Grafikfehlern deaktivieren.')}
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lumen-sm border border-edge bg-bg/50 px-3 py-2 text-[11.5px]">
+          <span className="flex items-center gap-2 text-muted">
+            <Icon name="lucide:cpu" size={13} className={gpu.webgl && !gpu.software ? 'text-ok' : 'text-warn'} />
+            <span>{gpu.webgl && !gpu.software ? t('GPU-Beschleunigung aktiv') : t('Software-Rendering aktiv')}</span>
+          </span>
+          {gpu.renderer && (
+            <span className="max-w-full truncate font-mono text-[10.5px] text-subtle" title={gpu.renderer}>
+              {gpu.renderer}
+            </span>
+          )}
+        </div>
+        {hwRestartNeeded && (
+          <p className="text-[11.5px] text-warn">{t('Änderungen an der Hardwarebeschleunigung werden nach einem Neustart von Quorum vollständig aktiv.')}</p>
+        )}
       </SettingsCard>
 
       <SettingsCard id="workspace" title={t('Workspace')}>

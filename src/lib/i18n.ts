@@ -924,6 +924,15 @@ export const en: Record<string, string> = {
   "Eigen": "Custom",
   "Modelle filtern": "Filter models",
   "Modelle filtern …": "Filter models …",
+  "Leistung & Grafik": "Performance & graphics",
+  "Hardwarebeschleunigung (GPU)": "Hardware acceleration (GPU)",
+  "Nutzt die Grafikkarte für Oberfläche, 3D-Ansicht und Terminal. Bei Grafikfehlern deaktivieren.": "Uses your GPU for the interface, 3D viewport and terminal. Disable if you see rendering glitches.",
+  "GPU-Beschleunigung aktiv": "GPU acceleration active",
+  "Software-Rendering aktiv": "Software rendering active",
+  "Änderungen an der Hardwarebeschleunigung werden nach einem Neustart von Quorum vollständig aktiv.": "Hardware acceleration changes take full effect after restarting Quorum.",
+  "Ansicht konnte nicht dargestellt werden": "Unable to render view",
+  "Ein unerwarteter Fehler ist aufgetreten. Deine Chats und Einstellungen bleiben erhalten.": "An unexpected error occurred. Your chats and settings remain intact.",
+  "Oberfläche neu laden": "Reload interface",
 };
 
 /** Übersetzt einen deutschen Text; unbekannte Texte bleiben unverändert. */

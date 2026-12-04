@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { defaults, save, waitForSave, flushSaveSync, setDataDirResolver, onSaved } from '../electron/store.ts';
+import { defaults, save, waitForSave, flushSaveSync, setDataDirResolver, onSaved, readHardwareAcceleration, syncHardwareAcceleration } from '../electron/store.ts';
 const root = await mkdtemp(join(tmpdir(), 'quorum-chat-save-'));
 setDataDirResolver(() => root);
 const acknowledged = [];
@@ -22,8 +22,19 @@ try {
   assert.equal(acknowledged.length, previousCount, 'failed saves cannot acknowledge a journal');
   assert.equal(flushSaveSync(first), false, 'close coordinator can keep the window open on disk errors');
   setDataDirResolver(() => root);
-  save(second); await waitForSave();
+  save(second);
+  // Sync-Flush während eines laufenden asynchronen Schreibvorgangs darf nie vom älteren Stand überschrieben werden.
   assert.equal(flushSaveSync(first), true);
+  await waitForSave();
   assert.equal(JSON.parse(await readFile(join(root, 'hub.json'), 'utf8')).settings.defaultCwd, 'first');
+  const leftover = (await readdir(root)).filter((name) => name.endsWith('.tmp'));
+  assert.deepEqual(leftover, [], 'no stale temp files left behind');
+
+  // GPU-Sidecar-Präferenz: Standard ist an, Wechsel wird persistiert.
+  assert.equal(readHardwareAcceleration(root), true);
+  syncHardwareAcceleration(false, root);
+  assert.equal(readHardwareAcceleration(root), false);
+  syncHardwareAcceleration(true, root);
+  assert.equal(readHardwareAcceleration(root), true);
   console.log('Chat persistence: serialized async writes, durable close flush, failure reporting and journal acknowledgements passed.');
 } finally { unsubscribe(); await rm(root, { recursive: true, force: true }); }

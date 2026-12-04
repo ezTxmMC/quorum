@@ -20,6 +20,40 @@ export const dataDir = () => {
   return d;
 };
 const file = () => join(dataDir(), 'hub.json');
+const gpuPrefFile = (dir?: string) => join(dir ?? dataDir(), 'gpu.json');
+
+let lastGpuPreference: boolean | undefined;
+
+/** Liest die GPU-Einstellung aus der kleinen Sidecar-Datei, ohne vor dem App-Start die große hub.json zu parsen. */
+export function readHardwareAcceleration(dir?: string): boolean {
+  try {
+    const target = gpuPrefFile(dir);
+    if (!existsSync(target)) {
+      return true;
+    }
+    const parsed = JSON.parse(readFileSync(target, 'utf8')) as { hardwareAcceleration?: unknown };
+    return parsed.hardwareAcceleration !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** Schreibt die GPU-Einstellung nur bei Änderung in die kleine Sidecar-Datei für den nächsten App-Start. */
+export function syncHardwareAcceleration(enabled: boolean | undefined, dir?: string): void {
+  const normalized = enabled !== false;
+  if (lastGpuPreference === normalized && !dir) {
+    return;
+  }
+  try {
+    const target = gpuPrefFile(dir);
+    if (!dir) {
+      lastGpuPreference = normalized;
+    }
+    writeFileSync(target, JSON.stringify({ hardwareAcceleration: normalized }));
+  } catch {
+    // Keine Schreibrechte: der Lauf bleibt unbeeinträchtigt.
+  }
+}
 
 export function defaults(): Persisted {
   return {
@@ -27,6 +61,7 @@ export function defaults(): Persisted {
     settings: {
       theme: 'dark',
       language: /^de/i.test(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale) ? 'de' : 'en',
+      hardwareAcceleration: true,
       sidebarPinned: true,
       quickHotkey: 'CommandOrControl+Shift+Space',
       dock: defaultDock(),
@@ -67,6 +102,7 @@ export function load(): Persisted {
 // Speichern läuft asynchron und fasst schnelle Folgeaufrufe zusammen – der Hauptprozess wird dadurch nicht blockiert.
 let pending: Persisted | null = null;
 let writing = false;
+let writeSeq = 0;
 /** Zählt synchrone Schreibvorgänge, damit ein noch laufendes asynchrones Speichern seinen älteren Stand verwirft. */
 let syncGeneration = 0;
 let lastSync: Persisted | null = null;
@@ -79,26 +115,36 @@ async function flushSave(): Promise<void> {
     const d = pending;
     pending = null;
     const generation = syncGeneration;
+    let tmp = '';
     try {
-      const tmp = file() + '.tmp';
+      const target = file();
+      tmp = `${target}.${process.pid}.${++writeSeq}.tmp`;
       await fsp.writeFile(tmp, JSON.stringify(d));
       // Hat inzwischen ein synchrones Speichern (Beenden) einen neueren Stand geschrieben, darf dieser ältere ihn nicht ersetzen.
       if (generation !== syncGeneration) {
         await fsp.rm(tmp, { force: true });
         continue;
       }
-      await fsp.rename(tmp, file());
+      await fsp.rename(tmp, target);
       if (generation !== syncGeneration && lastSync) {
         flushSaveSync(lastSync);
         continue;
       }
       lastSaveError = undefined;
       notifySaved(d);
-    } catch (error) { lastSaveError = error; }
+    } catch (error) {
+      lastSaveError = error;
+      if (tmp) {
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+      }
+    }
   }
   writing = false;
   for (const waiter of saveWaiters.splice(0)) {
-    if (lastSaveError) { waiter.reject(lastSaveError); continue; }
+    if (lastSaveError) {
+      waiter.reject(lastSaveError);
+      continue;
+    }
     waiter.resolve();
   }
 }
@@ -133,6 +179,7 @@ export function flushSaveSync(latest?: Persisted): boolean {
     const tmp = file() + '.sync.tmp';
     writeFileSync(tmp, JSON.stringify(d));
     renameSync(tmp, file());
+    lastSaveError = undefined;
     notifySaved(d);
     return true;
   } catch { return false; }

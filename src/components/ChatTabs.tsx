@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useMatch, useNavigate } from 'react-router-dom';
 import type { ChatSession } from '@shared/types';
 import { neighbourTab, useChatTabs } from '@/lib/chatTabs';
@@ -43,6 +43,15 @@ export function ChatTabs() {
     previous.current = activeId;
   }, [activeId]);
 
+  const closeTab = useCallback((id: string) => {
+    const next = id === activeId ? neighbourTab(tabIds, id) : undefined;
+    previous.current = next ?? previous.current;
+    useChatTabs.getState().close(id);
+    if (next) {
+      navigate(`/chat/${next}`);
+    }
+  }, [activeId, tabIds, navigate]);
+
   // Strg+Tab wechselt zum nächsten Tab, Strg+Umschalt+Tab zum vorigen, Strg+W schließt den aktiven Tab.
   useEffect(() => {
     if (!activeId || tabIds.length < 2) {
@@ -66,16 +75,7 @@ export function ChatTabs() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
-
-  const closeTab = (id: string) => {
-    const next = id === activeId ? neighbourTab(tabIds, id) : undefined;
-    previous.current = next ?? previous.current;
-    useChatTabs.getState().close(id);
-    if (next) {
-      navigate(`/chat/${next}`);
-    }
-  };
+  }, [activeId, tabIds, navigate, closeTab]);
 
   const newTab = () => {
     const id = useHub.getState().newSession();

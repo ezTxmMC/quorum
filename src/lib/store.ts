@@ -129,7 +129,7 @@ interface State {
 const emptyData = (): Persisted => ({
   version: 1,
   settings: {
-    theme: 'dark', language: navigator.language.startsWith('de') ? 'de' : 'en', autoImport: true, sidebarPinned: true, quickHotkey: 'CommandOrControl+Shift+Space', dock: defaultDock(), terminal: defaultTerminal(), accent: '#7c8cff', defaultProvider: 'claude', defaultCwd: '', binaries: {},
+    theme: 'dark', language: navigator.language.startsWith('de') ? 'de' : 'en', hardwareAcceleration: true, autoImport: true, sidebarPinned: true, quickHotkey: 'CommandOrControl+Shift+Space', dock: defaultDock(), terminal: defaultTerminal(), accent: '#7c8cff', defaultProvider: 'claude', defaultCwd: '', binaries: {},
     providerDefaults: { claude: { ...DEFAULT_OPTIONS.claude }, codex: { ...DEFAULT_OPTIONS.codex }, antigravity: { ...DEFAULT_OPTIONS.antigravity }, kimi: { ...DEFAULT_OPTIONS.kimi }, opencode: {}, ollama: {}, local: {}, api: {}, acp: { permission: 'readonly' } },
     updateChannel: 'release', autoCheckUpdate: true,
     threed: { preferredTool: 'blockbench', defaultExportFormat: 'glb', autoExport: true },
@@ -992,6 +992,10 @@ export function wirePersistence(): () => void {
   });
   return () => {
     unsub();
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
     window.removeEventListener('beforeunload', flushNow);
     window.removeEventListener('pagehide', flushNow);
     document.removeEventListener('visibilitychange', onVis);

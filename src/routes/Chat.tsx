@@ -18,11 +18,17 @@ import type { ChatSession } from '@shared/types';
 
 const ALIASES: Record<string, ProviderId> = { claude: 'claude', codex: 'codex', gpt: 'codex', agy: 'antigravity', gemini: 'antigravity', antigravity: 'antigravity', kimi: 'kimi', opencode: 'opencode' };
 
+const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((value, index) => value === b[index]);
+
 export function ChatPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const session = useHub((s) => s.data.sessions.find((x) => x.id === id));
-  const runs = useHub((s) => s.runs);
+  // Nur Läufe dieses Chats abonnieren, damit Streaming in anderen Tabs diese Ansicht nicht neu rendert.
+  const activeMessageIds = useHubEq(
+    (s) => Object.values(s.runs).filter((route) => route.sessionId === id).map((route) => route.messageId),
+    sameIds,
+  );
   const statuses = useHub((s) => s.statuses);
   const optionsOpen = useHub((s) => s.chatOptionsOpen);
   const { send, submit, cancel, patchSession, newSession } = useHub.getState();
@@ -39,7 +45,7 @@ export function ChatPage() {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
-  const activeMessages = new Set(Object.values(runs).filter((r) => r.sessionId === id).map((r) => r.messageId));
+  const activeMessages = new Set(activeMessageIds);
   const running = activeMessages.size > 0;
   const lastLen = session?.messages.at(-1)?.blocks.length ?? 0;
   const lb = session?.messages.at(-1)?.blocks.at(-1);
@@ -176,7 +182,14 @@ export function ChatPage() {
         ) : (
           <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
             <div className="mx-auto max-w-5xl xl:max-w-6xl space-y-6 px-4 py-6">
-              {session.messages.map((m) => <MessageView key={m.id} onOpenModel={onOpenModel} m={m} fresh={freshIds.has(m.id)} live={activeMessages.has(m.id)} onStop={onStopRun} />)}
+              {session.messages.map((m) => {
+                const live = activeMessages.has(m.id);
+                return (
+                  <div key={m.id} className={live ? undefined : 'msg-item'}>
+                    <MessageView onOpenModel={onOpenModel} m={m} fresh={freshIds.has(m.id)} live={live} onStop={onStopRun} />
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

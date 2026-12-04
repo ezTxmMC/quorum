@@ -128,7 +128,10 @@ export function Sidebar({ pinned, onClose }: { pinned?: boolean; onClose?: () =>
     }
     return results;
   }, [searchSessions, hidden, query]);
-  const sessions = (searching ? searchSessions : allSessions).filter((s) => s.messages.length > 0 && !hidden.includes(s.cwd) && (!searching || matches.has(s.id)));
+  const sessions = useMemo(
+    () => (searching ? searchSessions : allSessions).filter((s) => s.messages.length > 0 && !hidden.includes(s.cwd) && (!searching || matches.has(s.id))),
+    [searching, searchSessions, allSessions, hidden, matches],
+  );
   const [removing, setRemoving] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => {
@@ -155,8 +158,14 @@ export function Sidebar({ pinned, onClose }: { pinned?: boolean; onClose?: () =>
   const { addProject, removeProject, moveProject, moveSession, openSettings } = useHub.getState();
 
   // Angeheftete Chats stehen in einem eigenen Abschnitt ganz oben; die Suche zeigt alle Treffer an ihrem gewohnten Platz.
-  const pinnedSessions = searching ? [] : sessions.filter((s) => s.pinned).sort((a, b) => compareSessions(a, b, sortBy, sortOrder));
-  const listed = pinnedSessions.length > 0 ? sessions.filter((s) => !s.pinned) : sessions;
+  const pinnedSessions = useMemo(
+    () => (searching ? [] : sessions.filter((s) => s.pinned).sort((a, b) => compareSessions(a, b, sortBy, sortOrder))),
+    [searching, sessions, sortBy, sortOrder],
+  );
+  const listed = useMemo(
+    () => (pinnedSessions.length > 0 ? sessions.filter((s) => !s.pinned) : sessions),
+    [pinnedSessions.length, sessions],
+  );
 
   const groups: ChatGroup[] = useMemo(() => {
     if (groupBy === 'none') {
@@ -166,8 +175,19 @@ export function Sidebar({ pinned, onClose }: { pinned?: boolean; onClose?: () =>
 
     if (groupBy === 'project') {
       const map = new Map<string, ChatSession[]>();
-      if (!searching) for (const p of projects) map.set(p, []);
-      for (const s of listed) map.set(s.cwd, [...(map.get(s.cwd) ?? []), s]);
+      if (!searching) {
+        for (const project of projects) {
+          map.set(project, []);
+        }
+      }
+      for (const session of listed) {
+        const list = map.get(session.cwd);
+        if (list) {
+          list.push(session);
+        } else {
+          map.set(session.cwd, [session]);
+        }
+      }
       const latest = (l: ChatSession[]) => (l.length ? Math.max(...l.map((x) => x.updatedAt)) : 0);
       return [...map.entries()]
         .map(([cwd, list]) => ({
@@ -209,8 +229,13 @@ export function Sidebar({ pinned, onClose }: { pinned?: boolean; onClose?: () =>
 
     if (groupBy === 'provider') {
       const map = new Map<ProviderId, ChatSession[]>();
-      for (const s of listed) {
-        map.set(s.provider, [...(map.get(s.provider) ?? []), s]);
+      for (const session of listed) {
+        const list = map.get(session.provider);
+        if (list) {
+          list.push(session);
+        } else {
+          map.set(session.provider, [session]);
+        }
       }
       return [...map.entries()]
         .map(([provider, list]) => ({
@@ -232,9 +257,14 @@ export function Sidebar({ pinned, onClose }: { pinned?: boolean; onClose?: () =>
 
     if (groupBy === 'mode') {
       const map = new Map<ChatMode, ChatSession[]>();
-      for (const s of listed) {
-        const m = chatMode(s.options);
-        map.set(m, [...(map.get(m) ?? []), s]);
+      for (const session of listed) {
+        const mode = chatMode(session.options);
+        const list = map.get(mode);
+        if (list) {
+          list.push(session);
+        } else {
+          map.set(mode, [session]);
+        }
       }
       return [...map.entries()]
         .map(([mode, list]) => {

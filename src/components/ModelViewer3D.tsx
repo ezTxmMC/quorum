@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { BbCube, BbFace, BbGroup, BbModel } from '@shared/bbmodel';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
+import { useHub } from '@/lib/store';
 import { cx } from './ui';
 
 const DEFAULT_COLOR = '#b4b4b4';
@@ -23,6 +24,13 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const resetCamRef = useRef<(() => void) | null>(null);
+  const scheduleRenderRef = useRef<(() => void) | null>(null);
+  const gridRef = useRef<THREE.GridHelper | null>(null);
+  const materialsRef = useRef<THREE.MeshStandardMaterial[]>([]);
+  const autoRotateRef = useRef(false);
+  const showGridRef = useRef(true);
+  const wireframeRef = useRef(false);
+  const hardwareAcceleration = useHub((s) => s.data.settings.hardwareAcceleration !== false);
 
   const [mouseMode, setMouseMode] = useState<'orbit' | 'pan'>('orbit');
   const [viewMode, setViewMode] = useState<'3d' | 'image'>('3d');
@@ -30,38 +38,72 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
   const [showGrid, setShowGrid] = useState(true);
   const [wireframe, setWireframe] = useState(false);
 
+  autoRotateRef.current = autoRotate;
+  showGridRef.current = showGrid;
+  wireframeRef.current = wireframe;
+
   // Sync mouseMode to controls
   useEffect(() => {
     const controls = controlsRef.current;
-    if (!controls) return;
+    if (!controls) {
+      return;
+    }
     if (mouseMode === 'orbit') {
       controls.mouseButtons = {
         LEFT: THREE.MOUSE.ROTATE,
         MIDDLE: THREE.MOUSE.DOLLY,
         RIGHT: THREE.MOUSE.PAN,
       };
-    } else {
-      controls.mouseButtons = {
-        LEFT: THREE.MOUSE.PAN,
-        MIDDLE: THREE.MOUSE.DOLLY,
-        RIGHT: THREE.MOUSE.ROTATE,
-      };
+      return;
     }
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.PAN,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.ROTATE,
+    };
   }, [mouseMode]);
 
-  // Sync autoRotate to controls
+  // Sync autoRotate without rebuilding the WebGL context
   useEffect(() => {
-    if (controlsRef.current) {
-      controlsRef.current.autoRotate = autoRotate;
-      controlsRef.current.autoRotateSpeed = 2.0;
+    if (!controlsRef.current) {
+      return;
+    }
+    controlsRef.current.autoRotate = autoRotate;
+    controlsRef.current.autoRotateSpeed = 2.0;
+    if (autoRotate) {
+      scheduleRenderRef.current?.();
     }
   }, [autoRotate]);
 
+  // Toggle grid visibility in-place instead of recreating the WebGLRenderer
   useEffect(() => {
-    if (viewMode !== '3d') return;
+    if (!gridRef.current) {
+      return;
+    }
+    gridRef.current.visible = showGrid;
+    scheduleRenderRef.current?.();
+  }, [showGrid]);
+
+  // Toggle wireframe in-place instead of recreating geometries and WebGL context
+  useEffect(() => {
+    if (!materialsRef.current.length) {
+      return;
+    }
+    for (const material of materialsRef.current) {
+      material.wireframe = wireframe;
+    }
+    scheduleRenderRef.current?.();
+  }, [wireframe]);
+
+  useEffect(() => {
+    if (viewMode !== '3d') {
+      return;
+    }
     const container = containerRef.current;
     const canvas = canvasRef.current;
-    if (!container || !canvas) return;
+    if (!container || !canvas) {
+      return;
+    }
 
     const width = container.clientWidth || 380;
     const height = container.clientHeight || 300;
@@ -69,9 +111,9 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
     // Renderer
     const renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: hardwareAcceleration,
       alpha: true,
-      powerPreference: 'high-performance',
+      powerPreference: hardwareAcceleration ? 'high-performance' : 'low-power',
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height, false);
@@ -121,6 +163,7 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
 
     // Textures cache
     const textures: (THREE.Texture | null)[] = [];
+    let scheduleRender = () => {};
     (model.textures || []).forEach((tInfo, idx) => {
       if (tInfo?.source && tInfo.source.startsWith('data:image/')) {
         const img = new Image();
@@ -128,6 +171,7 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
         const tex = new THREE.Texture(img);
         img.onload = () => {
           tex.needsUpdate = true;
+          scheduleRender();
         };
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.magFilter = THREE.NearestFilter;
@@ -182,6 +226,7 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
 
     // Track created materials and geometries to dispose cleanly
     const disposables: { dispose: () => void }[] = [];
+    const standardMaterials: THREE.MeshStandardMaterial[] = [];
 
     // Create cubes
     const elements: BbCube[] = (model.elements || []).filter((e) => e && (e.type === 'cube' || !e.type));
@@ -220,9 +265,10 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
             map: tex,
             roughness: cube.material?.roughness ?? 0.8,
             metalness: cube.material?.metalness ?? 0.0,
-            wireframe,
+            wireframe: wireframeRef.current,
           });
           mats.push(mat);
+          standardMaterials.push(mat);
           disposables.push(mat);
 
           // Update UV for face i (vertices i*4 to i*4+3)
@@ -246,9 +292,10 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
             color: new THREE.Color(colorHex),
             roughness: cube.material?.roughness ?? 0.8,
             metalness: cube.material?.metalness ?? 0.0,
-            wireframe,
+            wireframe: wireframeRef.current,
           });
           mats.push(mat);
+          standardMaterials.push(mat);
           disposables.push(mat);
         }
       }
@@ -289,33 +336,93 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
     const maxDim = Math.max(size.x, size.y, size.z, 6);
     const dist = maxDim * 1.7;
 
+    materialsRef.current = standardMaterials;
+
     const setupCamera = () => {
       camera.position.set(center.x + dist * 0.85, center.y + dist * 0.7, center.z + dist * 0.95);
       controls.target.copy(center);
       camera.lookAt(center);
       controls.update();
+      scheduleRender();
     };
     setupCamera();
     resetCamRef.current = setupCamera;
 
-    // Ground Grid Helper
-    let gridHelper: THREE.GridHelper | null = null;
-    if (showGrid) {
-      const gridSize = Math.max(16, Math.ceil(maxDim * 1.6 / 8) * 8);
-      gridHelper = new THREE.GridHelper(gridSize, 16, 0x64748b, 0x334155);
-      gridHelper.position.set(center.x, box.isEmpty() ? 0 : box.min.y, center.z);
-      scene.add(gridHelper);
-      disposables.push(gridHelper.geometry, gridHelper.material as THREE.Material);
-    }
+    // Ground Grid Helper (always attached, toggled via .visible to avoid WebGL context rebuilds)
+    const gridSize = Math.max(16, Math.ceil(maxDim * 1.6 / 8) * 8);
+    const gridHelper = new THREE.GridHelper(gridSize, 16, 0x64748b, 0x334155);
+    gridHelper.position.set(center.x, box.isEmpty() ? 0 : box.min.y, center.z);
+    gridHelper.visible = showGridRef.current;
+    scene.add(gridHelper);
+    gridRef.current = gridHelper;
+    disposables.push(gridHelper.geometry, gridHelper.material as THREE.Material);
 
-    // Animation Loop
-    let animId: number;
-    const animate = () => {
-      animId = requestAnimationFrame(animate);
-      controls.update();
+    // On-demand rendering: vermeidet dauerhafte 60-FPS-GPU-Last im Leerlauf und hält Damping + Auto-Rotate flüssig.
+    let animId = 0;
+    let disposed = false;
+    let interacting = false;
+    let dampingFrames = 0;
+
+    const renderFrame = () => {
+      animId = 0;
+      if (disposed || document.visibilityState === 'hidden') {
+        return;
+      }
+      const changed = controls.update();
       renderer.render(scene, camera);
+      if (autoRotateRef.current || interacting || changed || dampingFrames > 0) {
+        if (dampingFrames > 0) {
+          dampingFrames -= 1;
+        }
+        animId = requestAnimationFrame(renderFrame);
+      }
     };
-    animate();
+
+    scheduleRender = () => {
+      if (disposed || animId || document.visibilityState === 'hidden') {
+        return;
+      }
+      animId = requestAnimationFrame(renderFrame);
+    };
+    scheduleRenderRef.current = scheduleRender;
+
+    const onControlStart = () => {
+      interacting = true;
+      scheduleRender();
+    };
+    const onControlEnd = () => {
+      interacting = false;
+      dampingFrames = 45;
+      scheduleRender();
+    };
+    const onControlChange = () => {
+      scheduleRender();
+    };
+    controls.addEventListener('start', onControlStart);
+    controls.addEventListener('end', onControlEnd);
+    controls.addEventListener('change', onControlChange);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        scheduleRender();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      if (animId) {
+        cancelAnimationFrame(animId);
+        animId = 0;
+      }
+    };
+    const onContextRestored = () => {
+      scheduleRender();
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+
+    scheduleRender();
 
     // Resize handling
     const resizeObserver = new ResizeObserver((entries) => {
@@ -326,20 +433,33 @@ export const ModelViewer3D = memo(function ModelViewer3D({ model, renderUrl, cla
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
           renderer.setSize(w, h, false);
+          scheduleRender();
         }
       }
     });
     resizeObserver.observe(container);
 
     return () => {
-      cancelAnimationFrame(animId);
+      disposed = true;
+      if (animId) {
+        cancelAnimationFrame(animId);
+      }
+      scheduleRenderRef.current = null;
+      gridRef.current = null;
+      materialsRef.current = [];
+      controls.removeEventListener('start', onControlStart);
+      controls.removeEventListener('end', onControlEnd);
+      controls.removeEventListener('change', onControlChange);
+      document.removeEventListener('visibilitychange', onVisibility);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
       resizeObserver.disconnect();
       controls.dispose();
       renderer.dispose();
       disposables.forEach((d) => d.dispose());
       textures.forEach((t) => t?.dispose());
     };
-  }, [model, viewMode, showGrid, wireframe]);
+  }, [model, viewMode, hardwareAcceleration]);
 
   const cubeCount = model.elements?.length ?? 0;
 

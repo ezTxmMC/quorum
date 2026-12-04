@@ -372,6 +372,8 @@ export interface Settings {
   dock: DockState;
   theme: 'dark' | 'light';
   language: 'de' | 'en';
+  /** GPU-/Hardwarebeschleunigung für Oberfläche, 3D-Ansicht und Terminal (Standard: an, wirkt ab Neustart). */
+  hardwareAcceleration?: boolean;
   autoImport: boolean;
   accent: string;
   defaultProvider: ProviderId;

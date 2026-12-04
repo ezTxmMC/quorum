@@ -5,7 +5,7 @@ import { Logo } from './Logo';
 import { hub } from '@/lib/api';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
-import { useHub } from '@/lib/store';
+import { useHub, useHubEq } from '@/lib/store';
 import { PANELS } from './Dock';
 import { Popover, ShortPath, cx } from './ui';
 
@@ -112,25 +112,42 @@ function WindowControls() {
   );
 }
 
+interface HeaderSession {
+  title: string;
+  cwd: string;
+  hasMessages: boolean;
+}
+
+const sameHeaderSession = (a: HeaderSession | null, b: HeaderSession | null) => (
+  a === b || (a !== null && b !== null && a.title === b.title && a.cwd === b.cwd && a.hasMessages === b.hasMessages)
+);
+
 /** Kompakte Chat-Kopfzeile: nur Titel und optionaler Projektordner bei leerem Chat. */
 function ChatHeader({ id }: { id: string }) {
-  const session = useHub((s) => s.data.sessions.find((x) => x.id === id));
+  const session = useHubEq((state) => {
+    const found = state.data.sessions.find((entry) => entry.id === id);
+    if (!found) {
+      return null;
+    }
+    return { title: found.title, cwd: found.cwd, hasMessages: found.messages.length > 0 };
+  }, sameHeaderSession);
   if (!session) {
     return <div className="flex-1" />;
   }
   const pickProject = async () => {
-    const d = await hub.pickFolder();
-    if (d) {
-      useHub.getState().patchSession(id, { cwd: d, providerSessions: {} });
-      useHub.getState().addProject(d);
+    const dir = await hub.pickFolder();
+    if (!dir) {
+      return;
     }
+    useHub.getState().patchSession(id, { cwd: dir, providerSessions: {} });
+    useHub.getState().addProject(dir);
   };
   return (
     <div className="mx-3 flex min-w-0 flex-1 items-center justify-center gap-2">
-      {session.messages.length > 0 && (
+      {session.hasMessages && (
         <span className="truncate text-[12px] font-medium text-muted">{session.title}</span>
       )}
-      {session.messages.length === 0 && session.cwd && (
+      {!session.hasMessages && session.cwd && (
         <button className="no-drag btn btn-ghost !px-2 !py-0.5 text-[11.5px] text-subtle hover:text-fg" onClick={pickProject} title={session.cwd}>
           <Icon name="lucide:folder" size={13} />
           <ShortPath path={session.cwd} />
