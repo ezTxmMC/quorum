@@ -6,10 +6,8 @@ on:
       - master
       - main
     tags:
-      - '1.0.0-dev.*'
-      - '1.0.0-beta.*'
-      - '1.0.0-release.*'
-      - 'v1.0.0-*'
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+      - '[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch:
     inputs:
       channel:
@@ -84,11 +82,13 @@ jobs:
           fi
 
           if [ "$CHANNEL" = "dev" ]; then
-            TITLE="Quorum Dev (${TAG#1.0.0-dev.})"
+            TITLE="Quorum Dev (${TAG#*-dev.})"
           elif [ "$CHANNEL" = "beta" ]; then
-            TITLE="Quorum Beta ${TAG#1.0.0-beta.}"
+            TITLE="Quorum Beta (${TAG#v})"
+          elif [[ "$TAG" =~ -release\. ]]; then
+            TITLE="Quorum Release ${TAG#*-release.}"
           else
-            TITLE="Quorum Release ${TAG#1.0.0-release.}"
+            TITLE="Quorum ${TAG}"
           fi
 
           echo "tag=$TAG" >> $GITHUB_OUTPUT
@@ -142,7 +142,7 @@ jobs:
 
       - name: Update package.json version
         run: |
-          npm version "${{ needs.meta.outputs.tag }}" --no-git-tag-version
+          npm version "${{ needs.meta.outputs.tag }}" --no-git-tag-version --allow-same-version
 
       - name: Install Dependencies
         run: |

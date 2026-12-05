@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import type { UpdateAsset, UpdateChannel, UpdateInfo, UpdateProgress, UpdateState } from '../shared/types';
+import { isNewerVersion, parseReleaseTag } from '../shared/updater-version';
 import { dataDir } from './store';
 
 const GITHUB_REPO = 'ezTxmMC/quorum';
@@ -35,58 +36,7 @@ function emitProgress(p: UpdateProgress) {
   }
 }
 
-export function parseTag(tag: string): { base: string; channel: UpdateChannel; id: string | number } | null {
-  const clean = tag.trim().replace(/^v/, '');
-  const mDev = /^(\d+\.\d+\.\d+)-dev\.([0-9a-fA-F]+)$/.exec(clean);
-  if (mDev) return { base: mDev[1], channel: 'dev', id: mDev[2].toLowerCase() };
-  const mBeta = /^(\d+\.\d+\.\d+)-beta\.(\d+)$/.exec(clean);
-  if (mBeta) return { base: mBeta[1], channel: 'beta', id: parseInt(mBeta[2], 10) };
-  const mRel = /^(\d+\.\d+\.\d+)-release\.(\d+)$/.exec(clean);
-  if (mRel) return { base: mRel[1], channel: 'release', id: parseInt(mRel[2], 10) };
-  const mSem = /^(\d+\.\d+\.\d+)/.exec(clean);
-  if (mSem) return { base: mSem[1], channel: 'release', id: 0 };
-  return null;
-}
-
-function isNewer(remoteTag: string, curVer: string, targetChannel: UpdateChannel): boolean {
-  const remote = parseTag(remoteTag);
-  const cur = parseTag(curVer);
-  if (!remote) return false;
-  // Wenn aktuelle Version nicht geparst werden kann (z.B. dev build "1.0.0"), ist ein Release verfügbar
-  if (!cur) return true;
-
-  // Gleicher Kanal: nur echte Fortschritte zählen (identischer Tag ist kein Update).
-  if (remote.channel === cur.channel) return remote.channel === 'dev' ? String(remote.id) !== String(cur.id) : (remote.id as number) > (cur.id as number);
-
-  // Wenn wir auf dev-Kanal sind
-  if (targetChannel === 'dev') {
-    if (remote.channel === 'dev' && cur.channel === 'dev') {
-      return String(remote.id) !== String(cur.id);
-    }
-    return true;
-  }
-
-  // Wenn wir auf beta-Kanal sind
-  if (targetChannel === 'beta') {
-    if (remote.channel === 'release') return true;
-    if (remote.channel === 'beta') {
-      if (cur.channel !== 'beta') return true;
-      return (remote.id as number) > (cur.id as number);
-    }
-    return false;
-  }
-
-  // Release-Kanal
-  if (targetChannel === 'release') {
-    if (remote.channel === 'release') {
-      if (cur.channel !== 'release') return true;
-      return (remote.id as number) > (cur.id as number);
-    }
-    return false;
-  }
-
-  return false;
-}
+export const parseTag = parseReleaseTag;
 
 interface RawAsset {
   name: string;
@@ -179,7 +129,12 @@ export async function checkUpdate(channel: UpdateChannel = 'release'): Promise<U
       return false;
     });
 
-    if (!matching.length) {
+    // Nur Releases anbieten, für die ein passendes Paket für dieses Betriebssystem bereitsteht.
+    const installable = matching.map((release) => ({ release, asset: pickAsset(release.assets ?? []) }))
+      .filter((entry): entry is { release: RawRelease; asset: UpdateAsset } => Boolean(entry.asset));
+    const chosen = installable[0];
+
+    if (!chosen) {
       state = {
         ...state,
         status: 'up-to-date',
@@ -189,8 +144,8 @@ export async function checkUpdate(channel: UpdateChannel = 'release'): Promise<U
       return state;
     }
 
-    const latest = matching[0];
-    const asset = pickAsset(latest.assets ?? []);
+    const latest = chosen.release;
+    const asset = chosen.asset;
     const p = parseTag(latest.tag_name);
     const releaseChannel = p?.channel ?? 'release';
 
@@ -204,7 +159,7 @@ export async function checkUpdate(channel: UpdateChannel = 'release'): Promise<U
       asset,
     };
 
-    const hasNewer = isNewer(latest.tag_name, state.currentVersion, channel);
+    const hasNewer = isNewerVersion(latest.tag_name, state.currentVersion, channel);
 
     if (hasNewer) {
       state = {

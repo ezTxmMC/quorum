@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { ChatHostManager } from '../electron/chat-host/manager';
 import { dataDir, defaults, load, syncHardwareAcceleration } from '../electron/store';
-import { providerStatus, resolveBinary, execCli } from '../electron/providers/detect';
+import { execCli, providerStatus, resolveAntigravityOptions, resolveBinary } from '../electron/providers/detect';
 import { adoptUserPath } from '../electron/user-path';
 import { terminalCommand } from '../electron/providers/sandbox';
 import { installSandbox, removeSandbox, sandboxStatus } from '../electron/providers/sandbox-install';
@@ -78,6 +78,9 @@ async function launch(request: RunRequest) {
     const connection = data.settings.apiConnections?.find((c) => c.enabled && request.options.model?.startsWith(c.id + '::'));
     const key = connection && await keyFor(connection.id);
     if (connection && key) apiKeys[connection.id] = key;
+  }
+  if (request.provider === 'antigravity') {
+    request = { ...request, options: resolveAntigravityOptions(request.options) };
   }
   await host.launch(request, { dataRoot: root, pythonRoot: join(assets, 'python'), settings: data.settings, apiKeys });
   event('chat:changed');

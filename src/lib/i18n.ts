@@ -933,6 +933,12 @@ export const en: Record<string, string> = {
   "Ansicht konnte nicht dargestellt werden": "Unable to render view",
   "Ein unerwarteter Fehler ist aufgetreten. Deine Chats und Einstellungen bleiben erhalten.": "An unexpected error occurred. Your chats and settings remain intact.",
   "Oberfläche neu laden": "Reload interface",
+  "Ansicht wird geladen …": "Loading view …",
+  "Lade Quorum …": "Loading Quorum …",
+  "Editor wird geladen …": "Loading editor …",
+  "↑ / ↓: frühere Eingaben im leeren Feld durchgehen": "↑ / ↓: browse previous inputs when the field is empty",
+  "Datei bearbeiten": "Edit file",
+  "Datenträger mit Buffer vergleichen": "Compare disk with buffer",
 };
 
 /** Übersetzt einen deutschen Text; unbekannte Texte bleiben unverändert. */

@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { t } from '@/lib/i18n';
 import { useHub } from '@/lib/store';
 import { monaco, monacoLanguage } from './monaco';
 import type { EditorDocument } from '@shared/ide/types';
@@ -29,6 +30,7 @@ export const MonacoPane = forwardRef<MonacoPaneHandle, Props>(function MonacoPan
   const views = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>());
   /** Zuletzt übernommener Text je Datei: Monaco vereinheitlicht Zeilenenden, ein Vergleich mit dem Modell schlüge sonst dauerhaft fehl. */
   const applied = useRef(new Map<string, string>());
+  const syncing = useRef(false);
   const activePath = useRef('');
   const callbacks = useRef(props);
   callbacks.current = props;
@@ -52,7 +54,7 @@ export const MonacoPane = forwardRef<MonacoPaneHandle, Props>(function MonacoPan
     if (!container.current) { return; }
     const instance = monaco.editor.create(container.current, {
       model: null, automaticLayout: true, fontSize: 13, lineHeight: 22, minimap: { enabled: false },
-      scrollBeyondLastLine: false, tabSize: 2, insertSpaces: true, ariaLabel: 'Datei bearbeiten',
+      scrollBeyondLastLine: false, tabSize: 2, insertSpaces: true, ariaLabel: t('Datei bearbeiten'),
       fixedOverflowWidgets: true, padding: { top: 10 },
     });
     editor.current = instance;
@@ -97,7 +99,15 @@ export const MonacoPane = forwardRef<MonacoPaneHandle, Props>(function MonacoPan
       if (existing) {
         if (applied.current.get(document.path) !== document.text) {
           applied.current.set(document.path, document.text);
-          if (existing.getValue(undefined, true) !== document.text) { existing.setValue(document.text); }
+          if (existing.getValue(undefined, true) !== document.text) {
+            // Programmatisches Nachladen darf keinen falschen „Geändert“-Zustand durch EOL-Normalisierung auslösen.
+            syncing.current = true;
+            try {
+              existing.setValue(document.text);
+            } finally {
+              syncing.current = false;
+            }
+          }
         }
         continue;
       }
@@ -105,6 +115,9 @@ export const MonacoPane = forwardRef<MonacoPaneHandle, Props>(function MonacoPan
       models.current.set(document.path, model);
       applied.current.set(document.path, document.text);
       model.onDidChangeContent(() => {
+        if (syncing.current) {
+          return;
+        }
         callbacks.current.onChange(document.path, model.getValue(undefined, true), model.getVersionId());
       });
       callbacks.current.onModel(document.path, model);
@@ -124,7 +137,7 @@ export const MonacoPane = forwardRef<MonacoPaneHandle, Props>(function MonacoPan
     const original = monaco.editor.createModel(props.diskText, modified.getLanguageId());
     const instance = monaco.editor.createDiffEditor(diffContainer.current, {
       automaticLayout: true, readOnly: true, originalEditable: false, minimap: { enabled: false },
-      renderSideBySide: true, fontSize: 13, ariaLabel: 'Datenträger mit Buffer vergleichen',
+      renderSideBySide: true, fontSize: 13, ariaLabel: t('Datenträger mit Buffer vergleichen'),
     });
     diffEditor.current = instance;
     instance.setModel({ original, modified });

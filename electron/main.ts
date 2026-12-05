@@ -26,7 +26,7 @@ import { handleImageScheme, registerImageScheme } from './images-scheme';
 import { listImportable, loadImportable } from './importer';
 import { startMulti, stopMulti, stopMultiTurn } from './orchestrator';
 import { Worker } from 'node:worker_threads';
-import { execCli, providerStatus, resolveBinary } from './providers/detect';
+import { execCli, providerStatus, resolveAntigravityOptions, resolveBinary } from './providers/detect';
 import { adoptUserPath } from './user-path';
 import { terminalCommand } from './providers/sandbox';
 import { installSandbox, removeSandbox, sandboxStatus } from './providers/sandbox-install';
@@ -450,6 +450,9 @@ function registerIpc() {
         const key = await apiKey(connection.id);
         if (key) { apiKeys[connection.id] = key; }
       }
+    }
+    if (req.provider === 'antigravity') {
+      req = { ...req, options: resolveAntigravityOptions(req.options) };
     }
     await chatHosts.launch(req, { dataRoot: dataDir(),
       pythonRoot: app.isPackaged ? join(process.resourcesPath, 'python') : join(here, '../python'),

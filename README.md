@@ -30,7 +30,7 @@ Each package must be built on its own platform, because the native chat host is 
 ## Kimi
 
 - **Kimi AI (K3 / K3.1 API)**. In **Settings → API**, select **Kimi AI**, enter a Moonshot API key and save. Choose **API → Kimi AI** with `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3` or `kimi-k3-256k` in a chat. Use the connection test to discover additional models available to your account. Tauri keeps keys for the current session. [Moonshot models](https://platform.kimi.ai/)
-- **Kimi Code (CLI & ACP)**. Install and authenticate the Kimi Code CLI (`kimi`), then choose **Kimi Code** directly in the model picker (supports `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3`, `--thinking` / `--no-thinking`, `--yolo` / `--auto` and session resume) or **ACP-Agenten → Kimi Code** (`kimi acp`). [Kimi Code command reference](https://moonshotai.github.io/kimi-code/en/reference/kimi-command.html)
+- **Kimi Code (CLI & ACP)**. Install and authenticate the Kimi Code CLI (`kimi`, npm `@moonshot-ai/kimi-code`), then choose **Kimi Code** directly in the model picker (models are loaded dynamically via `kimi provider list`, with session resume and MCP support) or **ACP-Agenten → Kimi Code** (`kimi acp`). [Kimi Code command reference](https://moonshotai.github.io/kimi-code/en/reference/kimi-command.html)
 
 ## Plans and IDE
 

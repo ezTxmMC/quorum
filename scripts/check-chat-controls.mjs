@@ -30,6 +30,8 @@ import { buildCodex, CodexParser } from '../electron/providers/codex.ts';
 import { buildOpenCode } from '../electron/providers/opencode.ts';
 import { runOllama, ollamaStatus } from '../electron/providers/ollama.ts';
 import { buildAntigravity } from '../electron/providers/antigravity.ts';
+import { parseAgyModels } from '../shared/antigravity-models.ts';
+import { compareSemverBase, isNewerVersion, parseReleaseTag } from '../shared/updater-version.ts';
 
 const req = (provider, options) => ({ runId: 'check', provider, cwd: '/tmp', prompt: 'Hello', options });
 const quotaFixture = [
@@ -249,5 +251,44 @@ try {
   const unhidden = toggleHiddenModel(hidden, 'claude', 'claude-sonnet-5-5');
   assert.deepEqual(unhidden, {});
   assert.equal(defaultVisibleModel('claude', { installed: true, models: [] }, { hiddenModels: unhidden }), 'claude-sonnet-5-5');
+}
+// Antigravity: xhigh-Varianten werden mit den übrigen Effort-Stufen gruppiert und aufsteigend sortiert.
+{
+  const parsed = parseAgyModels([
+    '\r⠋ Fetching...\rgemini-4-neon-high\tGemini 4 Neon (High)',
+    'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+    'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
+    'gemini-4-neon-low\tGemini 4 Neon (Low)',
+    'gemini-4-carbon-high\tGemini 4 Carbon (High)',
+    'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
+    'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+  ].join('\n'));
+  const neon = parsed.find((m) => m.id === 'gemini-4-neon');
+  assert(neon, 'gemini-4-neon must be grouped');
+  assert.equal(neon.label, 'Gemini 4 Neon');
+  assert.deepEqual(neon.efforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(neon.effortModels.xhigh, 'gemini-4-neon-xhigh');
+  assert.equal(neon.effortModels.high, 'gemini-4-neon-high');
+  const carbon = parsed.find((m) => m.id === 'gemini-4-carbon');
+  assert.deepEqual(carbon.efforts, ['low', 'high']);
+  assert.equal(parsed.find((m) => m.id === 'gemini-pro-orchestrator-neon')?.label, 'Orchestrator (Neon)');
+}
+// Updater SemVer- und Kanalvergleich für 1.0.0 und Folgeversionen.
+{
+  assert.deepEqual(parseReleaseTag('v1.0.0'), { base: '1.0.0', channel: 'release', id: 0 });
+  assert.deepEqual(parseReleaseTag('1.0.0-release.2'), { base: '1.0.0', channel: 'release', id: 2 });
+  assert.equal(compareSemverBase('1.0.1', '1.0.0') > 0, true);
+  assert.equal(compareSemverBase('1.10.0', '1.2.0') > 0, true);
+  assert.equal(isNewerVersion('v1.0.0', '1.0.0', 'release'), false);
+  assert.equal(isNewerVersion('v1.0.1', '1.0.0', 'release'), true);
+  assert.equal(isNewerVersion('1.0.0-release.1', '1.0.0', 'release'), true);
+  assert.equal(isNewerVersion('v1.0.0', '1.0.0-dev.1faa5830', 'release'), true);
+  assert.equal(isNewerVersion('v1.0.0', '1.0.0-beta.4', 'release'), true);
+  assert.equal(isNewerVersion('1.0.0-beta.2', '1.0.0', 'beta'), false);
+  assert.equal(isNewerVersion('1.0.1-beta.1', '1.0.0', 'beta'), true);
+  assert.equal(isNewerVersion('1.0.0-beta.5', '1.0.0-beta.4', 'beta'), true);
+  assert.equal(isNewerVersion('1.0.0-dev.aaaaaaaa', '1.0.0-dev.bbbbbbbb', 'dev'), true);
+  assert.equal(isNewerVersion('1.0.0-dev.aaaaaaaa', '1.0.0-dev.aaaaaaaa', 'dev'), false);
+  assert.equal(isNewerVersion('0.9.9', '1.0.0', 'release'), false);
 }
 console.log('Chat control checks passed: modes, CLI arguments, effort capabilities, model naming, image targets, activity lifecycle, Ollama tags and system prompts.');

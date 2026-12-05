@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PROVIDERS, CLAUDE_MODELS, KIMI_MODELS, modelLabel, isChatModel } from '../../shared/catalog';
 import { ollamaStatus } from './ollama';
+import { parseAgyModels } from '../../shared/antigravity-models';
 import { parseKimiModels } from '../../shared/kimi-models';
 import { sandboxHome, sandboxLaunch } from './sandbox';
 import { listModels } from '../models/registry';
@@ -64,20 +65,7 @@ async function codexModels(bin: string): Promise<ModelInfo[]> {
 
 async function agyModels(bin: string): Promise<ModelInfo[]> {
   const r = await execCli(bin, ['models'], undefined, 40000);
-  // Zeilen wie "gemini-4-argon-high<TAB>Gemini 4 Argon (High)": Effort steckt in der ID -> zu einem Modell gruppieren.
-  const groups = new Map<string, ModelInfo>();
-  for (const l of r.stdout.split('\n')) {
-    if (!l.includes('\t')) continue;
-    const [id, label] = l.trim().split('\t');
-    const m = /^(.*)-(low|medium|high)$/.exec(id);
-    const lm = /^(.*) \((Low|Medium|High)\)$/.exec(label);
-    if (!m || !lm) { groups.set(id, { id, label }); continue; }
-    const g: ModelInfo = groups.get(m[1]) ?? { id: m[1], label: lm[1], efforts: [], effortModels: {} };
-    g.efforts = [...new Set([...(g.efforts ?? []), m[2]])];
-    g.effortModels = { ...g.effortModels, [m[2]]: id };
-    groups.set(m[1], g);
-  }
-  return [...groups.values()];
+  return parseAgyModels(r.stdout);
 }
 
 /** Modell-Aliase, wie sie in der Kimi-Konfiguration des Nutzers stehen; leer, wenn die CLI sie nicht liefert. */
@@ -97,6 +85,27 @@ const cache = new Map<ProviderId, ProviderStatus>();
 /** UI discovery has already resolved grouped model variants; never delay a run to rediscover them. */
 export function detectedModel(provider: ProviderId, id: string): ModelInfo | undefined {
   return cache.get(provider)?.models.find((m) => m.id === id);
+}
+
+/**
+ * Löst gruppierte Antigravity-Basismodelle + Effort auf die konkrete CLI-Varianten-ID auf (z. B. `gemini-4-neon` + `xhigh` -> `gemini-4-neon-xhigh`).
+ * Muss im Haupt-/Service-Prozess vor dem Start eines separaten Chat-Workers laufen, weil der Worker keinen eigenen Discovery-Cache besitzt.
+ */
+export function resolveAntigravityOptions(options: import('../../shared/types').ProviderOptions): import('../../shared/types').ProviderOptions {
+  if (!options.model) {
+    return options;
+  }
+  const model = detectedModel('antigravity', options.model);
+  const variants = model?.effortModels;
+  if (!variants) {
+    return options;
+  }
+  const effort = options.effort ?? (variants.medium ? 'medium' : model?.efforts?.[0]);
+  const variant = effort ? variants[effort] : undefined;
+  if (!variant) {
+    return options;
+  }
+  return { ...options, model: variant, effort: undefined };
 }
 
 /** Lokale Modelle: alle Registry-Einträge mit Text-Fähigkeit, die eine Runtime laden kann. Ohne Cache (ändert sich laufend). */

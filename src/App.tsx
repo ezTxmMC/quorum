@@ -26,7 +26,7 @@ const ThreeDPage = lazy(() => import('@/routes/ThreeD').then((module) => ({ defa
 const QuickPage = lazy(() => import('@/routes/Quick').then((module) => ({ default: module.QuickPage })));
 
 function RouteFallback() {
-  return <div className="p-4 text-[12.5px] text-muted">Ansicht wird geladen …</div>;
+  return <div className="p-4 text-[12.5px] text-muted">{t('Ansicht wird geladen …')}</div>;
 }
 
 
@@ -148,7 +148,7 @@ export default function App() {
   if (!ready) {
     return (
       <div className="flex h-full items-center justify-center bg-bg text-[13px] text-muted">
-        Lade Quorum …
+        {t('Lade Quorum …')}
       </div>
     );
   }
@@ -416,7 +416,7 @@ const router = createHashRouter([
       { path: '/chat/:id', element: <ChatPage /> },
       { path: '/multi', element: <Suspense fallback={<RouteFallback />}><MultiBuilder /></Suspense> },
       { path: '/multi/:id', element: <Suspense fallback={<RouteFallback />}><MultiRunPage /></Suspense> },
-      { path: '/plan', element: <Suspense fallback={<div className="p-4 text-muted">Editor wird geladen…</div>}><PlanWorkspace /></Suspense> },
+      { path: '/plan', element: <Suspense fallback={<div className="p-4 text-muted">{t('Editor wird geladen …')}</div>}><PlanWorkspace /></Suspense> },
       { path: '/tools', element: <Suspense fallback={<RouteFallback />}><ToolsPage /></Suspense> },
       { path: '/models', element: <Suspense fallback={<RouteFallback />}><ModelsPage /></Suspense> },
       { path: '/workflows', element: <Suspense fallback={<RouteFallback />}><WorkflowsPage /></Suspense> },

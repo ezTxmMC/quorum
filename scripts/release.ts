@@ -23,7 +23,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const rootDir = join(__dirname, '..');
 
-const BASE_VERSION = '1.0.0';
+function readBaseVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8')) as { version?: string };
+    const base = pkg.version?.split('-')[0];
+    if (base && /^\d+\.\d+\.\d+$/.test(base)) {
+      return base;
+    }
+  } catch {
+    /* fallback below */
+  }
+  return '1.0.0';
+}
+
+const BASE_VERSION = readBaseVersion();
 
 function run(cmd: string): string {
   try {

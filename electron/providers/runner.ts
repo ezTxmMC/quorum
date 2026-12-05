@@ -10,7 +10,7 @@ import { buildClaude, ClaudeParser } from './claude';
 import { buildCodex, CodexParser } from './codex';
 import { buildAntigravity, AntigravityParser } from './antigravity';
 import { buildKimi, KimiParser } from './kimi';
-import { detectedModel, resolveBinary } from './detect';
+import { resolveAntigravityOptions, resolveBinary } from './detect';
 import { sandboxLaunch } from './sandbox';
 import { cancelAllOllama, cancelOllama, runOllama } from './ollama';
 import { buildOpenCode, OpenCodeParser } from './opencode';
@@ -77,13 +77,7 @@ export async function runCli(
   if (req.provider === 'ollama') return runOllama(req, emit);
   if (req.provider === 'local') return runLocalText(req, emit);
   if (req.provider === 'antigravity' && req.options.model) {
-    const model = detectedModel('antigravity', req.options.model);
-    const variants = model?.effortModels;
-    if (variants) {
-      const effort = req.options.effort ?? (variants.medium ? 'medium' : model?.efforts?.[0]);
-      const variant = effort ? variants[effort] : undefined;
-      if (variant) req = { ...req, options: { ...req.options, model: variant, effort: undefined } };
-    }
+    req = { ...req, options: resolveAntigravityOptions(req.options) };
   }
   const bin = resolveBinary(req.provider, binaries);
   if (!bin) {

@@ -276,8 +276,20 @@ export const useHub = create<State>((set, get) => {
       data.settings.terminal = { ...defaultTerminal(), ...data.settings.terminal };
       data.settings.autoImport ??= true;
       // Migration: Antigravity-Modus "accept-edits" lehnt Shell-Befehle headless ab -> neuer Standard.
-      const mig = (o: { permission?: string }) => { if (o.permission === 'accept-edits') o.permission = 'allow-commands'; };
+      // Außerdem werden alte "-xhigh"-Modell-IDs auf Basismodell + Effort "xhigh" umgestellt.
+      const mig = (o: { permission?: string; model?: string; effort?: string }) => {
+        if (o.permission === 'accept-edits') {
+          o.permission = 'allow-commands';
+        }
+        if (o.model && /-xhigh$/i.test(o.model) && !o.effort) {
+          o.model = o.model.replace(/-xhigh$/i, '');
+          o.effort = 'xhigh';
+        }
+      };
       mig(data.settings.providerDefaults.antigravity);
+      if (data.settings.lastChat?.provider === 'antigravity') {
+        mig(data.settings.lastChat.options);
+      }
       data.sessions.forEach((s) => { if (s.provider === 'antigravity') mig(s.options); });
       // Beim Start hängende "laufende" Zustände bereinigen.
       data.sessions = data.sessions.filter((x) => x.messages.length > 0);
