@@ -1,4 +1,8 @@
-use crate::{client::RemoteEngine, protocol::ConnectRequest, ui::MOBILE_HTML};
+use crate::{
+    client::RemoteEngine,
+    protocol::{AppSettings, ConnectRequest},
+    ui::MOBILE_HTML,
+};
 use serde_json::{Value, json};
 use std::{
     io,
@@ -247,6 +251,54 @@ async fn handle_http(mut stream: TcpStream, engine: Arc<RemoteEngine>, secret: A
             engine.disconnect().await;
             write_json(&mut stream, "200 OK", &json!({ "ok": true })).await;
         }
+        ("POST", "/api/profile/clear") => {
+            engine.clear_profile().await;
+            write_json(&mut stream, "200 OK", &json!({ "ok": true })).await;
+        }
+        ("POST", "/api/settings") => match serde_json::from_slice::<AppSettings>(&req.body) {
+            Ok(parsed) => {
+                engine.update_settings(parsed).await;
+                write_json(&mut stream, "200 OK", &json!({ "ok": true })).await;
+            }
+            Err(error) => {
+                write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": error.to_string() }),
+                )
+                .await;
+            }
+        },
+        ("POST", "/api/update/check") => {
+            let channel = serde_json::from_slice::<Value>(&req.body)
+                .ok()
+                .and_then(|v| v["channel"].as_str().map(str::to_owned));
+            let state = engine.check_updates(channel).await;
+            write_json(
+                &mut stream,
+                "200 OK",
+                &json!({ "ok": true, "update": state }),
+            )
+            .await;
+        }
+        ("POST", "/api/update/download") => match engine.download_update().await {
+            Ok(file_name) => {
+                write_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({ "ok": true, "fileName": file_name }),
+                )
+                .await
+            }
+            Err(error) => {
+                write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": error }),
+                )
+                .await
+            }
+        },
         ("POST", "/api/select") => {
             let session_id = serde_json::from_slice::<Value>(&req.body)
                 .ok()

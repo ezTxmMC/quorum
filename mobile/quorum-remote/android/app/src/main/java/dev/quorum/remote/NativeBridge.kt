@@ -6,5 +6,5 @@ object NativeBridge {
     }
 
     @JvmStatic
-    external fun start(dataDir: String): String
+    external fun start(dataDir: String, appVersion: String, versionCode: Int): String
 }

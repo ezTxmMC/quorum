@@ -1,16 +1,20 @@
-use quorum_remote::{bridge::start_bridge, client::RemoteEngine};
+use quorum_remote::start_embedded;
 use std::path::PathBuf;
 
-#[tokio::main]
-async fn main() {
-    let dir = std::env::var("QUORUM_REMOTE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir().join("quorum-remote"));
-    let engine = RemoteEngine::new(&dir);
-    let handle = start_bridge(engine.clone())
-        .await
-        .expect("Quorum Remote Bridge konnte nicht starten");
-    engine.auto_connect().await;
-    println!("Quorum Remote läuft unter {}", handle.url());
-    let _ = tokio::signal::ctrl_c().await;
+fn main() {
+    let dir = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".config/quorum-remote"))
+        .unwrap_or_else(|| PathBuf::from("/tmp/quorum-remote"));
+    match start_embedded(dir, env!("CARGO_PKG_VERSION").to_owned(), 1) {
+        Ok(url) => {
+            println!("Quorum Remote läuft lokal unter: {url}");
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+        Err(error) => {
+            eprintln!("Fehler beim Starten von Quorum Remote: {error}");
+            std::process::exit(1);
+        }
+    }
 }

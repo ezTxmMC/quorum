@@ -1,9 +1,10 @@
 use crate::{
     protocol::{
-        ConnectRequest, ConnectionMode, ConnectionStatus, EngineSnapshot, SavedProfile,
-        build_direct_ws_url, normalize_code, normalize_relay_url,
+        AppSettings, ConnectRequest, ConnectionMode, ConnectionStatus, EngineSnapshot,
+        SavedProfile, UpdateState, build_direct_ws_url, normalize_code, normalize_relay_url,
     },
     storage::ProfileStore,
+    updater,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     sync::{RwLock, broadcast, mpsc},
@@ -25,12 +26,16 @@ struct InnerState {
     status: ConnectionStatus,
     profile: Option<SavedProfile>,
     remote: Option<Value>,
+    settings: AppSettings,
+    update: UpdateState,
     outbound: Option<mpsc::UnboundedSender<Value>>,
     active_task: Option<JoinHandle<()>>,
 }
 
 pub struct RemoteEngine {
     store: ProfileStore,
+    app_version: String,
+    version_code: i32,
     state: RwLock<InnerState>,
     updates: broadcast::Sender<String>,
     generation: AtomicU64,
@@ -38,18 +43,27 @@ pub struct RemoteEngine {
 
 impl RemoteEngine {
     pub fn new(data_dir: &Path) -> Arc<Self> {
-        // Install rustls's ring provider once so wss:// relay connections have TLS crypto on Android without aws-lc cmake/nasm toolchains.
+        Self::new_with_version(data_dir, "1.0.0".to_owned(), 1)
+    }
+
+    pub fn new_with_version(data_dir: &Path, app_version: String, version_code: i32) -> Arc<Self> {
+        // Install rustls's ring provider once so wss:// relay connections and HTTPS updates have TLS crypto on Android without aws-lc cmake/nasm toolchains.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let store = ProfileStore::new(data_dir);
         let profile = store.load();
+        let settings = store.load_settings(&app_version);
         let (updates, _) = broadcast::channel(64);
         Arc::new(Self {
             store,
+            app_version,
+            version_code,
             state: RwLock::new(InnerState {
                 status: ConnectionStatus::Disconnected,
                 profile,
                 remote: None,
+                settings,
+                update: UpdateState::Idle,
                 outbound: None,
                 active_task: None,
             }),
@@ -68,6 +82,151 @@ impl RemoteEngine {
             status: guard.status.clone(),
             profile: guard.profile.clone(),
             remote: guard.remote.clone(),
+            settings: guard.settings.clone(),
+            app_version: self.app_version.clone(),
+            version_code: self.version_code,
+            update: guard.update.clone(),
+        }
+    }
+
+    pub async fn update_settings(&self, next: AppSettings) {
+        self.store.save_settings(&next);
+        {
+            let mut guard = self.state.write().await;
+            guard.settings = next;
+        }
+        self.notify().await;
+    }
+
+    pub async fn clear_profile(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.store.clear_profile();
+        {
+            let mut guard = self.state.write().await;
+            if let Some(handle) = guard.active_task.take() {
+                handle.abort();
+            }
+            guard.outbound = None;
+            guard.remote = None;
+            guard.profile = None;
+            guard.status = ConnectionStatus::Disconnected;
+        }
+        self.notify().await;
+    }
+
+    pub async fn check_updates(self: &Arc<Self>, channel_override: Option<String>) -> UpdateState {
+        let channel = {
+            let mut guard = self.state.write().await;
+            if matches!(guard.update, UpdateState::Downloading { .. }) {
+                return guard.update.clone();
+            }
+            let ch = channel_override.unwrap_or_else(|| guard.settings.update_channel.clone());
+            guard.update = UpdateState::Checking;
+            ch
+        };
+        self.notify().await;
+
+        let next = match updater::check_for_update(&self.app_version, &channel).await {
+            Ok(Some(release)) => UpdateState::Available { release },
+            Ok(None) => UpdateState::UpToDate {
+                checked_at: now_unix_ms(),
+            },
+            Err(message) => UpdateState::Error { message },
+        };
+
+        {
+            let mut guard = self.state.write().await;
+            guard.update = next.clone();
+        }
+        self.notify().await;
+        next
+    }
+
+    pub async fn download_update(self: &Arc<Self>) -> Result<String, String> {
+        let release = {
+            let guard = self.state.read().await;
+            match &guard.update {
+                UpdateState::Available { release } => release.clone(),
+                UpdateState::Ready { file_name, .. } => return Ok(file_name.clone()),
+                UpdateState::Downloading { .. } => {
+                    return Err("Download läuft bereits.".to_owned());
+                }
+                _ => return Err("Kein Update zum Herunterladen verfügbar.".to_owned()),
+            }
+        };
+
+        {
+            let mut guard = self.state.write().await;
+            guard.update = UpdateState::Downloading {
+                release: release.clone(),
+                downloaded_bytes: 0,
+                total_bytes: release.asset_size,
+                percent: 0,
+            };
+        }
+        self.notify().await;
+
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<(u64, u64)>();
+        let engine_progress = Arc::clone(self);
+        let release_progress = release.clone();
+        let progress_task = tokio::spawn(async move {
+            let mut last_sent = Instant::now() - Duration::from_secs(1);
+            let mut last_pct = 255u8;
+            while let Some((done, total)) = progress_rx.recv().await {
+                let pct = done
+                    .saturating_mul(100)
+                    .checked_div(total)
+                    .unwrap_or(0)
+                    .min(100) as u8;
+                if pct != last_pct
+                    && (last_sent.elapsed() >= Duration::from_millis(120) || pct == 100)
+                {
+                    last_sent = Instant::now();
+                    last_pct = pct;
+                    {
+                        let mut guard = engine_progress.state.write().await;
+                        guard.update = UpdateState::Downloading {
+                            release: release_progress.clone(),
+                            downloaded_bytes: done,
+                            total_bytes: total,
+                            percent: pct,
+                        };
+                    }
+                    engine_progress.notify().await;
+                }
+            }
+        });
+
+        let result =
+            updater::download_update_apk(self.store.data_dir(), &release, |done, total| {
+                let _ = progress_tx.send((done, total));
+            })
+            .await;
+        drop(progress_tx);
+        let _ = progress_task.await;
+
+        match result {
+            Ok(file_name) => {
+                {
+                    let mut guard = self.state.write().await;
+                    guard.update = UpdateState::Ready {
+                        release,
+                        file_name: file_name.clone(),
+                    };
+                }
+                self.notify().await;
+                Ok(file_name)
+            }
+            Err(message) => {
+                {
+                    let mut guard = self.state.write().await;
+                    guard.update = UpdateState::Error {
+                        message: message.clone(),
+                    };
+                }
+                self.notify().await;
+                Err(message)
+            }
         }
     }
 
@@ -517,6 +676,13 @@ impl RemoteEngine {
             let _ = self.updates.send(text);
         }
     }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 enum LoopOutcome {
