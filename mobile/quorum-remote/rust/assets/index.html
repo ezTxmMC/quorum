@@ -396,7 +396,7 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
-      scroll-behavior: smooth;
+      overflow-anchor: auto;
     }
     .empty-chat {
       margin: auto;
@@ -1475,7 +1475,34 @@
         modelTabProvider: null,
         dismissedUpdateTag: null,
         collapsed: new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]')),
-        lastMsgSig: '',
+        openDetails: new Set(),
+        pendingScrollSessionId: null,
+        forceScrollBottomNext: false,
+        isNearBottom: true,
+        shellMounted: false,
+        cache: {
+          topbar: '',
+          update: '',
+          mainMode: '',
+          connectHtml: '',
+          bannerHtml: '',
+          messagesSessionId: null,
+          messagesEmptyKey: '',
+          msgItems: [],
+          composerBeam: '',
+          composerQueue: '',
+          composerControls: '',
+          composerActions: '',
+          composerPlaceholder: '',
+          sidebarMounted: false,
+          sidebarListHtml: '',
+          sidebarFooterHtml: '',
+          sidebarSearchCount: '',
+          sheetOpen: false,
+          sheetIdentity: '',
+          sheetTitle: '',
+          sheetBodyHtml: '',
+        },
       };
 
       let toastTimer = null;
@@ -1703,9 +1730,12 @@
 
       async function selectSession(sessionId) {
         ui.drawerOpen = false;
+        if (sessionId !== ui.cache.messagesSessionId) {
+          ui.pendingScrollSessionId = sessionId;
+        }
+        render();
         const res = await api('/api/select', { sessionId });
         if (!res.ok) showToast(res.error || 'Chat konnte nicht gewechselt werden');
-        render();
       }
 
       async function submitMessage(mode = 'direct') {
@@ -1713,10 +1743,12 @@
         const s = activeSession();
         if (!text || !s) return;
         ui.draft = '';
+        ui.forceScrollBottomNext = true;
         render();
         const res = await sendCommand({ type: 'send_message', sessionId: s.id, text, mode });
         if (!res.ok) {
           ui.draft = text;
+          ui.forceScrollBottomNext = false;
           render();
         }
       }
@@ -1829,7 +1861,57 @@
         </div>`;
       }
 
-      function renderSidebar() {
+      function updateSidebar(isConnected) {
+        const slot = document.getElementById('slot-sidebar');
+        if (!slot) return;
+        if (!isConnected) {
+          if (ui.cache.sidebarMounted) {
+            slot.innerHTML = '';
+            ui.cache.sidebarMounted = false;
+            ui.cache.sidebarListHtml = '';
+            ui.cache.sidebarFooterHtml = '';
+            ui.cache.sidebarSearchCount = '';
+          }
+          return;
+        }
+
+        if (!ui.cache.sidebarMounted) {
+          slot.innerHTML = `
+            <div id="sb-scrim" class="scrim" data-action="close-drawer"></div>
+            <aside id="sb-drawer" class="sidebar-drawer">
+              <div class="sb-top">
+                <button class="sb-new-btn" data-action="new-session">${icon('plus', 15)}<span>Neuer Chat</span></button>
+                <button class="icon-btn" data-action="close-drawer" aria-label="Schließen">${icon('x', 16)}</button>
+              </div>
+              <div class="sb-search-wrap">
+                <div class="sb-search">
+                  <span style="color:var(--c-text-subtle);display:inline-flex">${icon('search', 13)}</span>
+                  <input id="sb-search-input" type="text" placeholder="Suchen …" autocomplete="off" />
+                  <button id="sb-search-clear" class="icon-btn xs" data-action="clear-search" style="display:none">${icon('x', 12)}</button>
+                </div>
+                <div id="sb-search-count" class="sb-search-count" style="display:none"></div>
+              </div>
+              <div id="sb-list" class="sb-list"></div>
+              <div id="sb-footer" class="sb-footer"></div>
+            </aside>
+          `;
+          ui.cache.sidebarMounted = true;
+        }
+
+        const scrim = document.getElementById('sb-scrim');
+        const drawer = document.getElementById('sb-drawer');
+        scrim.classList.toggle('open', ui.drawerOpen);
+        drawer.classList.toggle('open', ui.drawerOpen);
+
+        const searchInput = document.getElementById('sb-search-input');
+        if (searchInput && searchInput.value !== ui.search) {
+          searchInput.value = ui.search;
+        }
+        const searchClear = document.getElementById('sb-search-clear');
+        if (searchClear) {
+          searchClear.style.display = ui.search ? '' : 'none';
+        }
+
         const status = ui.snap?.status || { phase: 'disconnected' };
         const remote = ui.snap?.remote;
         const sessions = remote?.sessions || [];
@@ -1837,6 +1919,16 @@
         const activeId = active?.id || '';
         const settings = ui.snap?.settings || {};
         const data = buildSidebarGroups(sessions, settings);
+
+        const countText = data.searching ? `${data.totalCount} Chats gefunden` : '';
+        if (countText !== ui.cache.sidebarSearchCount) {
+          const countEl = document.getElementById('sb-search-count');
+          if (countEl) {
+            countEl.textContent = countText;
+            countEl.style.display = countText ? '' : 'none';
+          }
+          ui.cache.sidebarSearchCount = countText;
+        }
 
         const pinnedOpen = !ui.collapsed.has('section:pinned');
         const chatsOpen = data.searching || !ui.collapsed.has('section:chats');
@@ -1916,35 +2008,32 @@
           }
         }
 
-        return `
-          <div class="scrim ${ui.drawerOpen ? 'open' : ''}" data-action="close-drawer"></div>
-          <aside class="sidebar-drawer ${ui.drawerOpen ? 'open' : ''}">
-            <div class="sb-top">
-              <button class="sb-new-btn" data-action="new-session">${icon('plus', 15)}<span>Neuer Chat</span></button>
-              <button class="icon-btn" data-action="close-drawer" aria-label="Schließen">${icon('x', 16)}</button>
-            </div>
-            <div class="sb-search-wrap">
-              <div class="sb-search">
-                <span style="color:var(--c-text-subtle);display:inline-flex">${icon('search', 13)}</span>
-                <input id="sb-search-input" type="text" placeholder="Suchen …" value="${esc(ui.search)}" autocomplete="off" />
-                ${ui.search ? `<button class="icon-btn xs" data-action="clear-search">${icon('x', 12)}</button>` : ''}
-              </div>
-              ${data.searching ? `<div class="sb-search-count">${data.totalCount} Chats gefunden</div>` : ''}
-            </div>
-            <div class="sb-list">${bodyHtml}</div>
-            <div class="sb-footer">
-              <button class="sb-conn-btn" data-open-settings="connection">
-                <span class="status-dot ${statusDotClass}"></span>
-                <span class="sb-conn-name">${esc(connTitle)}</span>
-                <span class="sb-conn-tag">${esc(connTag)}</span>
-              </button>
-              <button class="icon-btn" data-open-settings="app" title="Einstellungen">
-                ${icon('settings', 16)}
-                ${hasUpdate ? '<span class="badge-dot"></span>' : ''}
-              </button>
-            </div>
-          </aside>
+        if (bodyHtml !== ui.cache.sidebarListHtml) {
+          const sbList = document.getElementById('sb-list');
+          if (sbList) {
+            const prevScroll = sbList.scrollTop;
+            sbList.innerHTML = bodyHtml;
+            sbList.scrollTop = prevScroll;
+          }
+          ui.cache.sidebarListHtml = bodyHtml;
+        }
+
+        const footerHtml = `
+          <button class="sb-conn-btn" data-open-settings="connection">
+            <span class="status-dot ${statusDotClass}"></span>
+            <span class="sb-conn-name">${esc(connTitle)}</span>
+            <span class="sb-conn-tag">${esc(connTag)}</span>
+          </button>
+          <button class="icon-btn" data-open-settings="app" title="Einstellungen">
+            ${icon('settings', 16)}
+            ${hasUpdate ? '<span class="badge-dot"></span>' : ''}
+          </button>
         `;
+        if (footerHtml !== ui.cache.sidebarFooterHtml) {
+          const sbFooter = document.getElementById('sb-footer');
+          if (sbFooter) sbFooter.innerHTML = footerHtml;
+          ui.cache.sidebarFooterHtml = footerHtml;
+        }
       }
 
       function renderConnectView() {
@@ -2015,7 +2104,7 @@
         </div>`;
       }
 
-      function renderMessage(m) {
+      function renderMessage(m, msgKey) {
         if (m.compaction) {
           return `<div class="compaction-pill">Verlauf kompaktiert · ${m.compaction.messages} Nachrichten (${compactNum(m.compaction.tokensBefore)} → ${compactNum(m.compaction.tokensAfter)} tok)</div>`;
         }
@@ -2026,15 +2115,17 @@
         }
 
         const parts = [];
-        for (const b of blocks) {
+        for (let idx = 0; idx < blocks.length; idx++) {
+          const b = blocks[idx];
+          const detailKey = `${msgKey}:${idx}:${b.kind}`;
           if (b.kind === 'text' && b.text) {
             parts.push(renderMarkdown(b.text));
           } else if (b.kind === 'thinking' && b.text) {
-            parts.push(`<details class="block-card"><summary>${icon('sparkles', 12)}<span>Gedankengang</span></summary><div class="block-card-body">${esc(b.text)}</div></details>`);
+            parts.push(`<details class="block-card" data-detail-key="${esc(detailKey)}"><summary>${icon('sparkles', 12)}<span>Gedankengang</span></summary><div class="block-card-body">${esc(b.text)}</div></details>`);
           } else if (b.kind === 'tool') {
             const stateIcon = b.status === 'running' ? icon('refresh', 12, 'spin') : b.status === 'error' ? icon('x', 12) : icon('check', 12);
             const body = [b.input, b.output].filter(Boolean).join('\n\n');
-            parts.push(`<details class="block-card"><summary>${stateIcon}<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.name || 'Werkzeug')}${b.summary ? ` · ${esc(b.summary)}` : ''}</span></summary>${body ? `<div class="block-card-body">${esc(body)}</div>` : ''}</details>`);
+            parts.push(`<details class="block-card" data-detail-key="${esc(detailKey)}"><summary>${stateIcon}<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.name || 'Werkzeug')}${b.summary ? ` · ${esc(b.summary)}` : ''}</span></summary>${body ? `<div class="block-card-body">${esc(body)}</div>` : ''}</details>`);
           } else if (b.kind === 'image' && b.src) {
             parts.push(`<img src="${esc(b.src)}" alt="" style="max-width:100%;border-radius:10px;margin:6px 0;border:1px solid var(--c-border)" />`);
           }
@@ -2060,6 +2151,19 @@
         </div>`;
       }
 
+      function createMessageNode(html) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = html.trim();
+        const node = tpl.content.firstElementChild;
+        if (!node) return null;
+        for (const det of node.querySelectorAll('details[data-detail-key]')) {
+          if (ui.openDetails.has(det.dataset.detailKey)) {
+            det.open = true;
+          }
+        }
+        return node;
+      }
+
       function renderUsageTrigger(session) {
         const { own } = currentProviderLimits(session.provider);
         const tokens = sessionTokenTotal();
@@ -2082,20 +2186,197 @@
         </button>`;
       }
 
-      function renderChatView() {
-        const session = activeSession();
-        const detail = ui.snap?.remote?.selectedDetail;
-        if (!session) {
-          return `<div class="messages">
-            <div class="empty-chat">
-              ${quorumLogoSvg(44)}
-              <h2>Bereit für deinen nächsten Chat</h2>
-              <p>Starte einen neuen Chat oder wähle eine bestehende Sitzung aus der Sidebar.</p>
-              <button class="btn btn-primary" data-action="new-session">${icon('plus', 15)}<span>Neuer Chat</span></button>
-            </div>
-          </div>`;
+      function patchMessages(msgEl, session, provMeta, detail) {
+        const detailMatches = detail?.id === session.id;
+        const sessionChanged = ui.cache.messagesSessionId !== session.id;
+        if (sessionChanged) {
+          ui.cache.messagesSessionId = session.id;
+          ui.pendingScrollSessionId = session.id;
+          ui.cache.msgItems = [];
+          ui.cache.messagesEmptyKey = '';
+          msgEl.innerHTML = '';
         }
 
+        if (!detailMatches) {
+          return;
+        }
+
+        const messages = detail.messages || [];
+        const autoScroll = ui.snap?.settings?.autoScroll !== false;
+        const wasAtBottom = (msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight) < 64;
+        const prevScrollTop = msgEl.scrollTop;
+
+        if (messages.length === 0) {
+          const emptyHtml = `<div class="empty-chat">
+            ${quorumLogoSvg(40)}
+            <h2>${esc(session.title || 'Neuer Chat')}</h2>
+            <p>${esc(provMeta?.name || session.provider)} · ${esc(session.modelLabel || session.model || 'Standardmodell')}${session.cwd ? `<br/>${esc(projectNameOf(session.cwd))}` : ''}</p>
+          </div>`;
+          if (emptyHtml !== ui.cache.messagesEmptyKey) {
+            msgEl.innerHTML = emptyHtml;
+            ui.cache.messagesEmptyKey = emptyHtml;
+          }
+          ui.cache.msgItems = [];
+          ui.pendingScrollSessionId = null;
+          ui.forceScrollBottomNext = false;
+          ui.isNearBottom = true;
+          return;
+        }
+
+        let didChange = false;
+        if (ui.cache.messagesEmptyKey !== '') {
+          msgEl.innerHTML = '';
+          ui.cache.messagesEmptyKey = '';
+          ui.cache.msgItems = [];
+          didChange = true;
+        }
+
+        for (let i = 0; i < messages.length; i++) {
+          const m = messages[i];
+          const msgId = m.id || `${session.id}:${i}`;
+          const html = renderMessage(m, msgId);
+          const prev = ui.cache.msgItems[i];
+          const existingNode = msgEl.children[i];
+          if (prev && prev.id === msgId && prev.html === html && existingNode) {
+            continue;
+          }
+          const node = createMessageNode(html);
+          if (!node) continue;
+          if (existingNode) {
+            msgEl.replaceChild(node, existingNode);
+          } else {
+            msgEl.appendChild(node);
+          }
+          ui.cache.msgItems[i] = { id: msgId, html };
+          didChange = true;
+        }
+
+        while (msgEl.children.length > messages.length) {
+          msgEl.lastElementChild.remove();
+          didChange = true;
+        }
+        ui.cache.msgItems.length = messages.length;
+
+        if (ui.pendingScrollSessionId === session.id) {
+          ui.pendingScrollSessionId = null;
+          ui.forceScrollBottomNext = false;
+          msgEl.scrollTop = msgEl.scrollHeight;
+          ui.isNearBottom = true;
+          return;
+        }
+
+        if (ui.forceScrollBottomNext) {
+          ui.forceScrollBottomNext = false;
+          if (autoScroll) {
+            msgEl.scrollTop = msgEl.scrollHeight;
+            ui.isNearBottom = true;
+          }
+          return;
+        }
+
+        if (!didChange) {
+          return;
+        }
+
+        if (autoScroll && wasAtBottom) {
+          msgEl.scrollTop = msgEl.scrollHeight;
+          ui.isNearBottom = true;
+        } else {
+          msgEl.scrollTop = prevScrollTop;
+        }
+      }
+
+      function updateMain(isConnected) {
+        const mainEl = document.getElementById('slot-main');
+        if (!mainEl) return;
+
+        if (!isConnected) {
+          const html = renderConnectView();
+          if (ui.cache.mainMode !== 'connect') {
+            mainEl.innerHTML = html;
+            ui.cache.mainMode = 'connect';
+            ui.cache.connectHtml = html;
+            ui.cache.messagesSessionId = null;
+            ui.cache.msgItems = [];
+            ui.cache.messagesEmptyKey = '';
+            return;
+          }
+          if (html === ui.cache.connectHtml) return;
+          const prevScrollEl = mainEl.querySelector('.connect-scroll');
+          const prevScroll = prevScrollEl ? prevScrollEl.scrollTop : 0;
+          const focusedId = document.activeElement?.id || null;
+          const selStart = document.activeElement?.selectionStart;
+          const selEnd = document.activeElement?.selectionEnd;
+          mainEl.innerHTML = html;
+          ui.cache.connectHtml = html;
+          const nextScrollEl = mainEl.querySelector('.connect-scroll');
+          if (nextScrollEl) nextScrollEl.scrollTop = prevScroll;
+          if (focusedId) {
+            const el = document.getElementById(focusedId);
+            if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+              el.focus({ preventScroll: true });
+              if (typeof selStart === 'number' && typeof selEnd === 'number') {
+                try { el.setSelectionRange(selStart, selEnd); } catch {}
+              }
+            }
+          }
+          return;
+        }
+
+        const session = activeSession();
+        if (!session) {
+          if (ui.cache.mainMode !== 'no-session') {
+            mainEl.innerHTML = `<div class="messages">
+              <div class="empty-chat">
+                ${quorumLogoSvg(44)}
+                <h2>Bereit für deinen nächsten Chat</h2>
+                <p>Starte einen neuen Chat oder wähle eine bestehende Sitzung aus der Sidebar.</p>
+                <button class="btn btn-primary" data-action="new-session">${icon('plus', 15)}<span>Neuer Chat</span></button>
+              </div>
+            </div>`;
+            ui.cache.mainMode = 'no-session';
+            ui.cache.messagesSessionId = null;
+            ui.cache.msgItems = [];
+            ui.cache.messagesEmptyKey = '';
+          }
+          return;
+        }
+
+        if (ui.cache.mainMode !== 'chat') {
+          mainEl.innerHTML = `
+            <div id="chat-banner" style="flex-shrink:0"></div>
+            <div id="messages-list" class="messages"></div>
+            <div class="composer-wrap">
+              <div class="composer-shell">
+                <div id="composer-beam"></div>
+                <div id="composer-queue"></div>
+                <textarea id="composer-ta" class="composer-ta" rows="1"></textarea>
+                <div id="composer-controls" class="composer-controls"></div>
+                <div id="composer-actions" class="composer-actions"></div>
+              </div>
+            </div>
+          `;
+          ui.cache.mainMode = 'chat';
+          ui.cache.bannerHtml = '';
+          ui.cache.messagesSessionId = null;
+          ui.cache.messagesEmptyKey = '';
+          ui.cache.msgItems = [];
+          ui.cache.composerBeam = '';
+          ui.cache.composerQueue = '';
+          ui.cache.composerControls = '';
+          ui.cache.composerActions = '';
+          ui.cache.composerPlaceholder = '';
+          ui.isNearBottom = true;
+
+          const msgEl = document.getElementById('messages-list');
+          if (msgEl) {
+            msgEl.addEventListener('scroll', () => {
+              ui.isNearBottom = (msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight) < 64;
+            }, { passive: true });
+          }
+        }
+
+        const detail = ui.snap?.remote?.selectedDetail;
         const provMeta = activeProviderMeta(session);
         const provColor = PROVIDER_COLORS[session.provider] || '#7c8cff';
         const mInfo = modeInfo(session.chatMode);
@@ -2114,14 +2395,23 @@
               <button class="icon-btn xs" data-action="dismiss-banner">${icon('x', 13)}</button>
             </div>`
           : '';
+        if (bannerHtml !== ui.cache.bannerHtml) {
+          const bannerEl = document.getElementById('chat-banner');
+          if (bannerEl) bannerEl.innerHTML = bannerHtml;
+          ui.cache.bannerHtml = bannerHtml;
+        }
 
-        const msgsHtml = messages.length > 0
-          ? messages.map(renderMessage).join('')
-          : `<div class="empty-chat">
-              ${quorumLogoSvg(40)}
-              <h2>${esc(session.title || 'Neuer Chat')}</h2>
-              <p>${esc(provMeta?.name || session.provider)} · ${esc(session.modelLabel || session.model || 'Standardmodell')}${session.cwd ? `<br/>${esc(projectNameOf(session.cwd))}` : ''}</p>
-            </div>`;
+        const msgEl = document.getElementById('messages-list');
+        if (msgEl) {
+          patchMessages(msgEl, session, provMeta, detail);
+        }
+
+        const beamHtml = session.running ? '<span class="run-beam"></span>' : '';
+        if (beamHtml !== ui.cache.composerBeam) {
+          const beamEl = document.getElementById('composer-beam');
+          if (beamEl) beamEl.innerHTML = beamHtml;
+          ui.cache.composerBeam = beamHtml;
+        }
 
         const queueHtml = queued.length > 0
           ? `<div class="queue-box">
@@ -2133,52 +2423,71 @@
               </div>`).join('')}
             </div>`
           : '';
+        if (queueHtml !== ui.cache.composerQueue) {
+          const queueEl = document.getElementById('composer-queue');
+          if (queueEl) queueEl.innerHTML = queueHtml;
+          ui.cache.composerQueue = queueHtml;
+        }
+
+        const ta = document.getElementById('composer-ta');
+        if (ta) {
+          const placeholder = `Nachricht an ${provMeta?.name || session.provider} …`;
+          if (placeholder !== ui.cache.composerPlaceholder) {
+            ta.placeholder = placeholder;
+            ui.cache.composerPlaceholder = placeholder;
+          }
+          if (ta.value !== ui.draft) {
+            ta.value = ui.draft;
+            ta.style.height = 'auto';
+            ta.style.height = `${Math.min(140, ta.scrollHeight)}px`;
+          }
+        }
 
         const canSend = ui.draft.trim().length > 0;
         const effortLabel = session.effort ? session.effort : '';
 
-        return `
-          ${bannerHtml}
-          <div id="messages-list" class="messages">${msgsHtml}</div>
-          <div class="composer-wrap">
-            <div class="composer-shell">
-              ${session.running ? '<span class="run-beam"></span>' : ''}
-              ${queueHtml}
-              <textarea id="composer-ta" class="composer-ta" rows="1" placeholder="Nachricht an ${esc(provMeta?.name || session.provider)} …">${esc(ui.draft)}</textarea>
-              <div class="composer-controls">
-                <button class="ctrl-chip" data-open-sheet="mode" ${session.running ? 'disabled' : ''}>
-                  ${icon(mInfo.icon, 13)}
-                  <span>${esc(mInfo.label)}</span>
-                </button>
-                <button class="ctrl-chip model" data-open-sheet="model">
-                  <span class="model-left">
-                    <span class="provider-mark" style="background:${provColor}"></span>
-                    <span class="model-name">${esc(session.modelLabel || session.model || 'Modell')}</span>
-                  </span>
-                  ${effortLabel ? `<span class="effort-tag">${esc(effortLabel)}</span>` : icon('chevron-down', 12)}
-                </button>
-                <button class="ctrl-chip opts ${hasExtraFlags ? 'has-flags' : ''}" data-open-sheet="options" title="Chat-Optionen">
-                  ${icon('sliders', 13)}
-                </button>
-              </div>
-              <div class="composer-actions">
-                <div class="actions-left">
-                  ${renderUsageTrigger(session)}
-                  ${messages.length >= 4 || session.compacting ? `<button class="icon-btn sm" data-action="compact-session" ${(session.running || session.compacting) ? 'disabled' : ''} title="Verlauf kompaktieren">${icon('fold', 14, session.compacting ? 'spin' : '')}</button>` : ''}
-                </div>
-                <div class="actions-right">
-                  ${session.running ? `<button class="queue-send-btn" data-action="queue-msg" ${!canSend ? 'disabled' : ''}>${icon('list-plus', 13)}<span>Einreihen</span></button>` : ''}
-                  ${session.running ? `<button class="stop-btn" data-action="cancel-run" aria-label="Stopp">${icon('square', 12)}</button>` : ''}
-                  <button class="send-btn" data-action="send-msg" ${!canSend ? 'disabled' : ''} aria-label="Senden">${icon('arrow-up', 16)}</button>
-                </div>
-              </div>
-            </div>
+        const controlsHtml = `
+          <button class="ctrl-chip" data-open-sheet="mode" ${session.running ? 'disabled' : ''}>
+            ${icon(mInfo.icon, 13)}
+            <span>${esc(mInfo.label)}</span>
+          </button>
+          <button class="ctrl-chip model" data-open-sheet="model">
+            <span class="model-left">
+              <span class="provider-mark" style="background:${provColor}"></span>
+              <span class="model-name">${esc(session.modelLabel || session.model || 'Modell')}</span>
+            </span>
+            ${effortLabel ? `<span class="effort-tag">${esc(effortLabel)}</span>` : icon('chevron-down', 12)}
+          </button>
+          <button class="ctrl-chip opts ${hasExtraFlags ? 'has-flags' : ''}" data-open-sheet="options" title="Chat-Optionen">
+            ${icon('sliders', 13)}
+          </button>
+        `;
+        if (controlsHtml !== ui.cache.composerControls) {
+          const controlsEl = document.getElementById('composer-controls');
+          if (controlsEl) controlsEl.innerHTML = controlsHtml;
+          ui.cache.composerControls = controlsHtml;
+        }
+
+        const actionsHtml = `
+          <div class="actions-left">
+            ${renderUsageTrigger(session)}
+            ${messages.length >= 4 || session.compacting ? `<button class="icon-btn sm" data-action="compact-session" ${(session.running || session.compacting) ? 'disabled' : ''} title="Verlauf kompaktieren">${icon('fold', 14, session.compacting ? 'spin' : '')}</button>` : ''}
+          </div>
+          <div class="actions-right">
+            ${session.running ? `<button class="queue-send-btn" data-action="queue-msg" ${!canSend ? 'disabled' : ''}>${icon('list-plus', 13)}<span>Einreihen</span></button>` : ''}
+            ${session.running ? `<button class="stop-btn" data-action="cancel-run" aria-label="Stopp">${icon('square', 12)}</button>` : ''}
+            <button class="send-btn" data-action="send-msg" ${!canSend ? 'disabled' : ''} aria-label="Senden">${icon('arrow-up', 16)}</button>
           </div>
         `;
+        if (actionsHtml !== ui.cache.composerActions) {
+          const actionsEl = document.getElementById('composer-actions');
+          if (actionsEl) actionsEl.innerHTML = actionsHtml;
+          ui.cache.composerActions = actionsHtml;
+        }
       }
 
-      function renderSheet() {
-        if (!ui.sheet) return `<div class="sheet-backdrop"></div>`;
+      function buildSheetContent() {
+        if (!ui.sheet) return null;
         let title = '';
         let body = '';
         const session = activeSession();
@@ -2573,29 +2882,92 @@
           `;
         }
 
-        return `
-          <div class="sheet-backdrop open" data-action="close-sheet-backdrop">
-            <div class="sheet">
-              <div class="sheet-handle"></div>
-              <div class="sheet-head">
-                <span class="sheet-title">${esc(title)}</span>
-                <button class="icon-btn sm" data-action="close-sheet" aria-label="Schließen">${icon('x', 16)}</button>
+        return { title, body };
+      }
+
+      function ensureShell() {
+        if (ui.shellMounted) return;
+        const root = document.getElementById('app');
+        root.innerHTML = `
+          <header id="slot-topbar" class="topbar"></header>
+          <div id="slot-update" style="flex-shrink:0"></div>
+          <main id="slot-main" class="main"></main>
+          <div id="slot-sidebar"></div>
+          <div id="slot-sheet">
+            <div id="sheet-backdrop" class="sheet-backdrop" data-action="close-sheet-backdrop">
+              <div class="sheet">
+                <div class="sheet-handle"></div>
+                <div class="sheet-head">
+                  <span id="sheet-title" class="sheet-title"></span>
+                  <button class="icon-btn sm" data-action="close-sheet" aria-label="Schließen">${icon('x', 16)}</button>
+                </div>
+                <div id="sheet-body" class="sheet-body"></div>
               </div>
-              <div class="sheet-body">${body}</div>
             </div>
           </div>
         `;
+        ui.shellMounted = true;
+      }
+
+      function updateSheet() {
+        const backdrop = document.getElementById('sheet-backdrop');
+        const titleEl = document.getElementById('sheet-title');
+        const bodyEl = document.getElementById('sheet-body');
+        if (!backdrop || !titleEl || !bodyEl) return;
+
+        const content = buildSheetContent();
+        if (!content) {
+          if (ui.cache.sheetOpen) {
+            backdrop.classList.remove('open');
+            bodyEl.innerHTML = '';
+            ui.cache.sheetOpen = false;
+            ui.cache.sheetIdentity = '';
+            ui.cache.sheetTitle = '';
+            ui.cache.sheetBodyHtml = '';
+          }
+          return;
+        }
+
+        const identity = `${ui.sheet}:${ui.settingsTab}:${ui.modelTabProvider || ''}:${ui.sheetContext || ''}:${ui.connectTab}`;
+        if (content.title !== ui.cache.sheetTitle) {
+          titleEl.textContent = content.title;
+          ui.cache.sheetTitle = content.title;
+        }
+
+        if (content.body !== ui.cache.sheetBodyHtml || !ui.cache.sheetOpen) {
+          const sameView = ui.cache.sheetOpen && identity === ui.cache.sheetIdentity;
+          const prevScroll = sameView ? bodyEl.scrollTop : 0;
+          const activeEl = document.activeElement;
+          const focusedInSheet = activeEl && bodyEl.contains(activeEl) ? activeEl.id : null;
+          const selStart = focusedInSheet ? activeEl.selectionStart : null;
+          const selEnd = focusedInSheet ? activeEl.selectionEnd : null;
+
+          bodyEl.innerHTML = content.body;
+          bodyEl.scrollTop = prevScroll;
+
+          if (focusedInSheet) {
+            const nextEl = document.getElementById(focusedInSheet);
+            if (nextEl && (nextEl.tagName === 'INPUT' || nextEl.tagName === 'TEXTAREA')) {
+              nextEl.focus({ preventScroll: true });
+              if (typeof selStart === 'number' && typeof selEnd === 'number') {
+                try { nextEl.setSelectionRange(selStart, selEnd); } catch {}
+              }
+            }
+          }
+
+          ui.cache.sheetBodyHtml = content.body;
+          ui.cache.sheetIdentity = identity;
+        }
+
+        if (!ui.cache.sheetOpen) {
+          backdrop.classList.add('open');
+          ui.cache.sheetOpen = true;
+        }
       }
 
       function render() {
         applyThemeAndFont();
-        const root = document.getElementById('app');
-        const prevMessages = document.getElementById('messages-list');
-        const wasAtBottom = !prevMessages || (prevMessages.scrollHeight - prevMessages.scrollTop - prevMessages.clientHeight < 64);
-        const prevScrollTop = prevMessages ? prevMessages.scrollTop : 0;
-        const activeFocusedId = document.activeElement?.id || null;
-        const selStart = document.activeElement?.selectionStart;
-        const selEnd = document.activeElement?.selectionEnd;
+        ensureShell();
 
         const status = ui.snap?.status || { phase: 'disconnected' };
         const isConnected = status.phase === 'connected';
@@ -2620,63 +2992,60 @@
           topDot = 'bad';
         }
 
-        root.innerHTML = `
-          <header class="topbar">
-            ${isConnected
-              ? `<button class="icon-btn" data-action="open-drawer" aria-label="Chats">${icon('menu', 18)}</button>`
-              : `<div style="width:34px;height:34px;display:grid;place-items:center">${quorumLogoSvg(22)}</div>`}
-            <div class="topbar-center">
-              <div class="topbar-title-row">
-                <span class="topbar-title">${esc(topTitle)}</span>
-              </div>
-              <div class="topbar-sub">
-                <span class="status-dot ${topDot}"></span>
-                <span>${esc(topSub)}</span>
-              </div>
+        const topbarHtml = `
+          ${isConnected
+            ? `<button class="icon-btn" data-action="open-drawer" aria-label="Chats">${icon('menu', 18)}</button>`
+            : `<div style="width:34px;height:34px;display:grid;place-items:center">${quorumLogoSvg(22)}</div>`}
+          <div class="topbar-center">
+            <div class="topbar-title-row">
+              <span class="topbar-title">${esc(topTitle)}</span>
             </div>
-            ${isConnected ? `<button class="icon-btn" data-action="new-session" aria-label="Neuer Chat">${icon('plus', 18)}</button>` : ''}
-            <button class="icon-btn" data-open-settings="${hasUpdate ? 'updates' : 'connection'}" aria-label="Einstellungen">
-              ${icon('settings', 17)}
-              ${hasUpdate ? '<span class="badge-dot"></span>' : ''}
-            </button>
-          </header>
-          ${renderUpdateBanner()}
-          <main class="main">
-            ${isConnected ? renderChatView() : renderConnectView()}
-          </main>
-          ${isConnected ? renderSidebar() : ''}
-          ${renderSheet()}
+            <div class="topbar-sub">
+              <span class="status-dot ${topDot}"></span>
+              <span>${esc(topSub)}</span>
+            </div>
+          </div>
+          ${isConnected ? `<button class="icon-btn" data-action="new-session" aria-label="Neuer Chat">${icon('plus', 18)}</button>` : ''}
+          <button class="icon-btn" data-open-settings="${hasUpdate ? 'updates' : 'connection'}" aria-label="Einstellungen">
+            ${icon('settings', 17)}
+            ${hasUpdate ? '<span class="badge-dot"></span>' : ''}
+          </button>
         `;
-
-        const ta = document.getElementById('composer-ta');
-        if (ta) {
-          ta.style.height = 'auto';
-          ta.style.height = `${Math.min(140, ta.scrollHeight)}px`;
+        if (topbarHtml !== ui.cache.topbar) {
+          const topbarEl = document.getElementById('slot-topbar');
+          if (topbarEl) topbarEl.innerHTML = topbarHtml;
+          ui.cache.topbar = topbarHtml;
         }
 
+        const updateHtml = renderUpdateBanner();
+        if (updateHtml !== ui.cache.update) {
+          const updateEl = document.getElementById('slot-update');
+          if (updateEl) updateEl.innerHTML = updateHtml;
+          ui.cache.update = updateHtml;
+        }
+
+        updateMain(isConnected);
+        updateSidebar(isConnected);
+        updateSheet();
+      }
+
+      document.addEventListener('toggle', (event) => {
+        const det = event.target;
+        if (det?.tagName !== 'DETAILS' || !det.dataset?.detailKey) return;
+        if (det.open) {
+          ui.openDetails.add(det.dataset.detailKey);
+        } else {
+          ui.openDetails.delete(det.dataset.detailKey);
+        }
+      }, true);
+
+      window.addEventListener('resize', () => {
+        if (!ui.isNearBottom || ui.snap?.settings?.autoScroll === false) return;
         const msgEl = document.getElementById('messages-list');
         if (msgEl) {
-          const detail = ui.snap?.remote?.selectedDetail;
-          const sig = `${detail?.id || ''}:${(detail?.messages || []).length}:${(detail?.messages?.slice(-1)[0]?.blocks || []).map((b) => (b.text || '').length).join(',')}`;
-          const autoScroll = ui.snap?.settings?.autoScroll !== false;
-          if (autoScroll && (wasAtBottom || sig !== ui.lastMsgSig && ui.lastMsgSig === '')) {
-            msgEl.scrollTop = msgEl.scrollHeight;
-          } else {
-            msgEl.scrollTop = prevScrollTop;
-          }
-          ui.lastMsgSig = sig;
+          msgEl.scrollTop = msgEl.scrollHeight;
         }
-
-        if (activeFocusedId) {
-          const el = document.getElementById(activeFocusedId);
-          if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
-            el.focus();
-            if (typeof selStart === 'number' && typeof selEnd === 'number') {
-              try { el.setSelectionRange(selStart, selEnd); } catch {}
-            }
-          }
-        }
-      }
+      });
 
       // Event delegation so live SSE re-renders stay silky smooth
       document.addEventListener('click', async (event) => {
