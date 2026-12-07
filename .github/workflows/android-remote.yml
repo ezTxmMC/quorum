@@ -82,13 +82,47 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK 27 & Platform 35
+        shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="${SDK_DIR}"
+          export ANDROID_SDK_ROOT="${SDK_DIR}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          if [[ -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "${SDK_DIR}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [[ -z "${SDKMANAGER}" || ! -x "${SDKMANAGER}" ]]; then
+            echo "sdkmanager not found under ${SDK_DIR}/cmdline-tools" >&2
+            exit 1
+          fi
+
+          # Avoid deprecated 'tools' package requested by setup-android@v3; install only what AGP 8.7 + Rust NDK need.
+          set +o pipefail
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_DIR}" --licenses >/dev/null || true
+          set -o pipefail
+
+          PACKAGES=()
+          [[ -d "${SDK_DIR}/platforms/android-35" ]] || PACKAGES+=("platforms;android-35")
+          [[ -d "${SDK_DIR}/build-tools/35.0.0" ]] || PACKAGES+=("build-tools;35.0.0")
+
+          NDK_DIR="$(find "${SDK_DIR}/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "${NDK_DIR}" || ! -x "${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" ]]; then
+            PACKAGES+=("ndk;27.2.12479018")
+            NDK_DIR="${SDK_DIR}/ndk/27.2.12479018"
+          fi
+
+          if (( ${#PACKAGES[@]} > 0 )); then
+            "${SDKMANAGER}" --sdk_root="${SDK_DIR}" --install "${PACKAGES[@]}"
+          fi
+
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "Using SDK=${SDK_DIR}, NDK=${NDK_DIR}"
 
       - name: Setup Rust Android Targets
         uses: dtolnay/rust-toolchain@stable
