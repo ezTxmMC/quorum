@@ -36,6 +36,9 @@ android {
                 storePassword = keystorePassword
                 keyAlias = keyAliasName
                 keyPassword = keyPasswordValue
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -43,10 +46,11 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Sign with custom release keystore when provided, otherwise debug keystore so CI APKs remain directly installable.
+            // Sign with a persistent release keystore when configured so in-place Android updates keep the same signature.
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
+                logger.warn("QUORUM_KEYSTORE_* not configured; falling back to ephemeral debug keystore (in-place updates across builds will fail).")
                 signingConfigs.getByName("debug")
             }
         }

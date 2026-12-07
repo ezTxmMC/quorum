@@ -41,7 +41,7 @@ class ApkFileProvider : ContentProvider() {
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        if (mode != "r") {
+        if (ParcelFileDescriptor.parseMode(mode) != ParcelFileDescriptor.MODE_READ_ONLY) {
             throw SecurityException("Read-only provider")
         }
         val file = resolveApkFile(uri) ?: throw FileNotFoundException("APK not found: $uri")

@@ -1477,6 +1477,7 @@
         draft: '',
         modelTabProvider: null,
         dismissedUpdateTag: null,
+        installError: null,
         collapsed: new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]')),
         openDetails: new Set(),
         pendingScrollSessionId: null,
@@ -1837,6 +1838,7 @@
       }
 
       function installApkFile(fileName, fallbackUrl) {
+        ui.installError = null;
         if (!IS_ANDROID) {
           if (fallbackUrl) window.open(fallbackUrl, '_blank');
           showToast(`APK gespeichert: ${fileName}`);
@@ -1845,8 +1847,15 @@
         const outcome = window.QuorumAndroid.installApk(fileName);
         if (outcome === 'permission') {
           showToast('Bitte „Unbekannte Apps installieren“ erlauben – Installation startet danach automatisch.');
-        } else if (outcome && outcome.startsWith('error:')) {
-          showToast(outcome.slice(6));
+          return;
+        }
+        if (outcome && (outcome.startsWith('signature:') || outcome.startsWith('error:'))) {
+          const message = outcome.slice(outcome.indexOf(':') + 1);
+          ui.installError = { message, fallbackUrl: fallbackUrl || '' };
+          ui.settingsTab = 'updates';
+          ui.sheet = 'settings';
+          showToast(message);
+          render();
         }
       }
 
@@ -2889,6 +2898,13 @@
               </div>`;
             }
 
+            const installErrCard = ui.installError
+              ? `<div class="card" style="border-color:rgba(248,113,113,0.35);background:var(--c-bad-soft)">
+                  <div style="font-size:12.5px;line-height:1.45;color:var(--c-bad)">${esc(ui.installError.message)}</div>
+                  ${ui.installError.fallbackUrl ? `<button class="btn btn-full" data-open-url="${esc(ui.installError.fallbackUrl)}">${icon('globe', 14)}<span>Release auf GitHub öffnen</span></button>` : ''}
+                </div>`
+              : '';
+
             tabBody = `
               <div class="card" style="gap:4px">
                 <div style="font-size:12px;color:var(--c-text-subtle)">Installierte Version</div>
@@ -2911,6 +2927,7 @@
                   <button class="switch ${settings.autoCheckUpdates !== false ? 'on' : ''}" data-toggle-setting="autoCheckUpdates"></button>
                 </div>
               </div>
+              ${installErrCard}
               ${upCard}
               <button class="btn btn-full" data-action="check-updates" ${up.phase === 'checking' || up.phase === 'downloading' ? 'disabled' : ''}>
                 ${icon('refresh', 14, up.phase === 'checking' ? 'spin' : '')}
@@ -3100,6 +3117,16 @@
         if (!target) return;
 
         if (target.dataset.action === 'close-sheet-backdrop' && event.target !== target) {
+          return;
+        }
+
+        if (target.dataset.openUrl) {
+          const url = target.dataset.openUrl;
+          if (IS_ANDROID && typeof window.QuorumAndroid.openUrl === 'function') {
+            window.QuorumAndroid.openUrl(url);
+          } else {
+            window.open(url, '_blank', 'noopener');
+          }
           return;
         }
 

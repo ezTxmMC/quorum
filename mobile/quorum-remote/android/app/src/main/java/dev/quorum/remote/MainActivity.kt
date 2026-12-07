@@ -2,7 +2,10 @@ package dev.quorum.remote
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -18,6 +21,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.TextView
 import java.io.File
+import java.security.MessageDigest
 
 class MainActivity : Activity() {
     private var webView: WebView? = null
@@ -160,6 +164,79 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun readSigningDigests(info: PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { byte -> "%02x".format(byte) }
+        }.toSet()
+    }
+
+    private fun validateUpdateApk(apkFile: File): String? {
+        val archiveInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            }
+        }.getOrNull() ?: return "error:Die heruntergeladene APK-Datei konnte nicht gelesen werden."
+
+        if (archiveInfo.packageName != packageName) {
+            return "error:Ungültige Paket-ID in der APK (${archiveInfo.packageName})."
+        }
+
+        val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archiveInfo.versionCode.toLong()
+        }
+        if (archiveVersionCode < appVersionCode.toLong()) {
+            return "error:Update-Build ($archiveVersionCode) ist älter als die installierte Version ($appVersionCode)."
+        }
+
+        val installedInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            }
+        }.getOrNull()
+
+        val installedDigests = readSigningDigests(installedInfo)
+        val archiveDigests = readSigningDigests(archiveInfo)
+        if (installedDigests.isNotEmpty() && archiveDigests.isNotEmpty() && installedDigests.intersect(archiveDigests).isEmpty()) {
+            return "signature:Die Signatur des Updates weicht von der installierten App ab. Bitte Quorum Remote einmal deinstallieren und das neue Release direkt von GitHub installieren."
+        }
+        return null
+    }
+
     private fun launchApkInstaller(fileName: String): String {
         val clean = File(fileName).name
         if (!clean.endsWith(".apk")) {
@@ -169,6 +246,8 @@ class MainActivity : Activity() {
         if (!apkFile.isFile) {
             return "error:Update-Datei wurde nicht gefunden."
         }
+        validateUpdateApk(apkFile)?.let { return it }
+
         if (!packageManager.canRequestPackageInstalls()) {
             pendingApkFileName = clean
             val permIntent = Intent(
@@ -184,6 +263,7 @@ class MainActivity : Activity() {
         val apkUri = Uri.parse("content://$packageName.apkprovider/$clean")
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("apk", apkUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
