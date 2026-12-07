@@ -17,3 +17,12 @@ native/quorum-desktop/vendor/xattr/Cargo.lock
 dist-service/
 src-tauri/target/
 src-tauri/gen/
+
+native/quorum-relay/target/
+mobile/quorum-remote/rust/target/
+mobile/quorum-remote/android/.gradle/
+mobile/quorum-remote/android/build/
+mobile/quorum-remote/android/app/build/
+mobile/quorum-remote/android/app/src/main/jniLibs/
+mobile/quorum-remote/android/local.properties
+mobile/quorum-remote/dist/

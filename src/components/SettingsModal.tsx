@@ -33,6 +33,7 @@ import { Markdown } from './Markdown';
 import { Dot } from './ModelPicker';
 import { OllamaProviderSettings } from './OllamaProviderSettings';
 import { OptionsPanel } from './OptionsPanel';
+import { RemoteSettingsTab } from './RemoteSettings';
 import { termBackground } from './panels/TerminalPanel';
 import { Label, Modal, Select, Toggle, cx } from './ui';
 import { UsageView } from './UsageView';
@@ -59,6 +60,7 @@ const TABS = [
   { id: 'chat', icon: 'lucide:message-circle', label: 'Chat' },
   { id: 'providers', icon: 'lucide:plug', label: 'Anbieter' },
   { id: 'terminal', icon: 'lucide:square-terminal', label: 'Terminal' },
+  { id: 'remote', icon: 'lucide:smartphone', label: 'Remote' },
   { id: 'usage', icon: 'lucide:chart-no-axes-column', label: 'Nutzung' },
   { id: 'updates', icon: 'lucide:sparkles', label: 'Updates' },
 ] as const;
@@ -90,6 +92,7 @@ const SETTINGS_INDEX: { tab: string; card?: string; title: string; keywords: str
   { tab: 'terminal', card: 'shell', title: 'Shell', keywords: 'bash zsh fish shell pfad' },
   { tab: 'terminal', card: 'terminal-theme', title: 'Farbschema', keywords: 'terminal farben theme' },
   { tab: 'terminal', card: 'terminal-font', title: 'Schrift & Verhalten', keywords: 'schriftart font cursor schriftgröße zeilenhöhe scrollback nerd' },
+  { tab: 'remote', title: 'Quorum Remote', keywords: 'remote android handy mobile lan ip relay code koppeln spiegeln' },
   { tab: 'usage', title: 'Nutzung', keywords: 'token kosten verbrauch limits statistik' },
   { tab: 'updates', title: 'Software-Updates', keywords: 'update version kanal release beta dev' },
 ];
@@ -1351,6 +1354,7 @@ export function SettingsModal() {
           {tab === 'chat' && <ChatTab />}
           {tab === 'providers' && <ProvidersTab />}
           {tab === 'terminal' && <TerminalTab />}
+          {tab === 'remote' && <RemoteSettingsTab />}
           {tab === 'usage' && <UsageView />}
           {tab === 'updates' && <UpdatesTab />}
         </div>

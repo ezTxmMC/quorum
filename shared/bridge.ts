@@ -22,6 +22,7 @@ import type { BbModel, BbSummary } from './bbmodel';
 import type { ProjectInfo, WorkfileItem } from './contracts/threed';
 import type { LoopEvent } from './contracts/threed';
 import type { ChatEngine } from './contracts/threed';
+import type { RemoteCommand, RemoteHostStatus, RemoteSnapshot } from './remote';
 
 export interface DesktopTransport {
   invoke<T>(channel: string, ...args: unknown[]): Promise<T>;
@@ -217,6 +218,15 @@ export function createHub(transport: DesktopTransport) {
     updaterState: (): Promise<UpdateState> => invoke('updater:state'),
     onUpdaterStatus: (cb: (s: UpdateState) => void) => sub('updater:status', cb),
     onUpdaterProgress: (cb: (p: UpdateProgress) => void) => sub('updater:progress', cb),
+    // Quorum Remote (Android-Client via LAN oder Relay)
+    remoteStatus: (): Promise<RemoteHostStatus> => invoke('remote:status'),
+    remoteApprove: (requestId: string): Promise<boolean> => invoke('remote:approve', requestId),
+    remoteDeny: (requestId: string): Promise<boolean> => invoke('remote:deny', requestId),
+    remoteRevoke: (deviceId: string): Promise<void> => invoke('remote:revoke', deviceId),
+    remoteRegenerateCode: (): Promise<RemoteHostStatus> => invoke('remote:regenerate-code'),
+    remotePushState: (snapshot: RemoteSnapshot): Promise<void> => invoke('remote:push-state', snapshot),
+    onRemoteStatus: (cb: (s: RemoteHostStatus) => void) => sub('remote:status', cb),
+    onRemoteCommand: (cb: (c: RemoteCommand) => void) => sub('remote:command', cb),
     platform: transport.platform,
   };
 }

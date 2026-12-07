@@ -12,8 +12,10 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { cx } from '@/components/ui';
 import type { PanelId } from '@shared/types';
 import { hub } from '@/lib/api';
+import { wireRemoteBridge } from '@/lib/remoteBridge';
 import { useHub, wireEvents, wirePersistence } from '@/lib/store';
 import { ChatPage } from '@/routes/Chat';
+import { RemotePairBanner } from '@/components/RemoteSettings';
 import { SettingsModal } from '@/components/SettingsModal';
 
 const PlanWorkspace = lazy(() => import('@/routes/plan/PlanWorkspace').then((module) => ({ default: module.PlanWorkspace })));
@@ -66,9 +68,10 @@ export default function App() {
     });
     const a = wireEvents();
     const b = isQuick ? () => {} : wirePersistence();
+    const d = isQuick ? () => {} : wireRemoteBridge();
     // Änderungen aus anderen Fenstern übernehmen
-    const c = hub.onSync((d) => useHub.getState().applyRemote(d));
-    return () => { a(); b(); c(); };
+    const c = hub.onSync((data) => useHub.getState().applyRemote(data));
+    return () => { a(); b(); c(); d(); };
   }, [init]);
 
   // Neue CLI-Sessions automatisch importieren – nur im Hauptfenster (sonst Duplikate).
@@ -393,6 +396,7 @@ function Shell() {
         <Dock><main className="page-root island absolute inset-0 flex min-w-0 flex-col"><ChatTabs /><div className="flex min-h-0 flex-1 flex-col"><ErrorBoundary resetKey={location.pathname}><Outlet /></ErrorBoundary></div></main></Dock>
       </div>
       <ProcessStatus />
+      <RemotePairBanner />
     </div>
   );
 }

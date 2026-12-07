@@ -42,6 +42,8 @@ import { installedServer } from '../core/ide/lsp/servers';
 import { slashCommands } from '../core/ide/composer-files';
 import { openThreeDRoutes } from '../electron/3d/routes';
 import { openWorkflowRoutes } from '../electron/workflows/routes';
+import { RemoteHost } from '../electron/remote/server';
+import type { RemoteSnapshot } from '../shared/remote';
 
 const assets = process.argv[2];
 if (!assets) throw new Error('Quorum resource directory required');
@@ -87,6 +89,16 @@ async function launch(request: RunRequest) {
 }
 const workflows = openWorkflowRoutes(event, () => effectiveBinaries(data.settings));
 const threed = openThreeDRoutes(event, () => effectiveBinaries(data.settings));
+const remoteHost = new RemoteHost({
+  onStatus: (status) => event('remote:status', status),
+  onCommand: (command) => event('remote:command', command),
+  onTrustedDevicesChange: (trustedDevices) => {
+    data = { ...data, settings: { ...data.settings, remote: { ...data.settings.remote, trustedDevices } } };
+  },
+  onRelayCodeGenerated: (relayCode) => {
+    data = { ...data, settings: { ...data.settings, remote: { ...data.settings.remote, relayCode } } };
+  },
+});
 const routes = {
   ...workflows,
   ...threed,
@@ -96,12 +108,14 @@ const routes = {
     if (next?.settings) {
       data = { ...data, settings: next.settings };
       syncHardwareAcceleration(next.settings.hardwareAcceleration);
+      remoteHost.configure(next.settings.remote);
     }
   },
   'store:ack': async (next: Partial<Persisted> & { completed?: { chatId: string; messageId: string; runId: string }[] }) => {
     if (next?.settings) {
       data = { ...data, settings: next.settings };
       syncHardwareAcceleration(next.settings.hardwareAcceleration);
+      remoteHost.configure(next.settings.remote);
     }
     if (Array.isArray(next?.completed)) {
       const synthetic: Persisted = {
@@ -185,6 +199,12 @@ const routes = {
   'fs:files': async (cwd: string, query: string) => (await search.files(cwd, query)).files, 'fs:slash': slashCommands,
   'fs:list': async (dir: string) => (await documents.list(dir)).map((e) => ({ name: e.name, isDir: e.isDirectory })),
   'fs:read': async (path: string) => ({ text: (await documents.read(dirname(path), path)).text, binary: false, truncated: false }),
+  'remote:status': () => remoteHost.status(),
+  'remote:approve': (requestId: string) => remoteHost.approvePair(requestId),
+  'remote:deny': (requestId: string) => remoteHost.denyPair(requestId),
+  'remote:revoke': (deviceId: string) => remoteHost.revokeDevice(deviceId),
+  'remote:regenerate-code': () => remoteHost.regenerateCode(),
+  'remote:push-state': (snapshot: RemoteSnapshot) => { remoteHost.pushState(snapshot); },
   'image:preview': async (path: string) => {
     const ext = basename(path).split('.').pop()?.toLowerCase();
     if (!ext || !['png', 'gif', 'jpeg', 'jpg', 'webp'].includes(ext)) throw new Error('Bildformat wird nicht unterstützt');
@@ -212,5 +232,5 @@ lines.on('close', () => {
   }
   killAllTerminals();
   plans.close();
-  void Promise.allSettled([shutdownOllama(), lsp.dispose()]).finally(() => process.exit(0));
+  void Promise.allSettled([shutdownOllama(), lsp.dispose(), remoteHost.dispose()]).finally(() => process.exit(0));
 });

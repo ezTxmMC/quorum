@@ -1,0 +1,133 @@
+name: Quorum Remote (Android & Relay)
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+      - '[0-9]*.[0-9]*.[0-9]*'
+    paths:
+      - 'mobile/quorum-remote/**'
+      - 'native/quorum-relay/**'
+      - 'shared/remote.ts'
+      - 'electron/remote/**'
+      - '.github/workflows/android-remote.yml'
+  pull_request:
+    paths:
+      - 'mobile/quorum-remote/**'
+      - 'native/quorum-relay/**'
+      - 'shared/remote.ts'
+      - 'electron/remote/**'
+      - '.github/workflows/android-remote.yml'
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Android Build-Typ'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - 'release'
+          - 'debug'
+
+permissions:
+  contents: read
+
+jobs:
+  rust-check:
+    name: Rust Lint & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: 'rustfmt, clippy'
+
+      - name: Check & Test quorum-relay and quorum_remote
+        run: |
+          for crate in native/quorum-relay mobile/quorum-remote/rust; do
+            cargo fmt --manifest-path "$crate/Cargo.toml" --check
+            cargo clippy --locked --manifest-path "$crate/Cargo.toml" --all-targets -- -D warnings
+            cargo test --locked --manifest-path "$crate/Cargo.toml"
+          done
+
+      - name: Build quorum-relay (Linux x86_64)
+        run: cargo build --locked --release --manifest-path native/quorum-relay/Cargo.toml
+
+      - name: Upload quorum-relay binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: quorum-relay-linux-x86_64
+          if-no-files-found: error
+          retention-days: 14
+          path: native/quorum-relay/target/release/quorum-relay
+
+  android-apk:
+    name: Build Quorum Remote APK
+    needs: rust-check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 27 & Platform 35
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Setup Rust Android Targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: 'aarch64-linux-android,x86_64-linux-android'
+
+      - name: Cache Cargo & Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-quorum-remote-${{ hashFiles('mobile/quorum-remote/rust/Cargo.lock', 'mobile/quorum-remote/android/**/*.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-quorum-remote-
+
+      - name: Build Android APK
+        env:
+          BUILD_TYPE: ${{ inputs.build_type || 'release' }}
+          ANDROID_TARGETS: 'aarch64-linux-android x86_64-linux-android'
+          QUORUM_KEYSTORE_PATH: ${{ secrets.QUORUM_KEYSTORE_PATH }}
+          QUORUM_KEYSTORE_PASSWORD: ${{ secrets.QUORUM_KEYSTORE_PASSWORD }}
+          QUORUM_KEY_ALIAS: ${{ secrets.QUORUM_KEY_ALIAS }}
+          QUORUM_KEY_PASSWORD: ${{ secrets.QUORUM_KEY_PASSWORD }}
+        run: |
+          chmod +x mobile/quorum-remote/scripts/build-android.sh
+          ./mobile/quorum-remote/scripts/build-android.sh
+
+      - name: Verify Native Libraries inside APK
+        run: |
+          unzip -l mobile/quorum-remote/dist/Quorum-Remote-android.apk | grep "lib/arm64-v8a/libquorum_remote.so"
+          unzip -l mobile/quorum-remote/dist/Quorum-Remote-android.apk | grep "lib/x86_64/libquorum_remote.so"
+
+      - name: Upload Quorum Remote APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Quorum-Remote-android-apk
+          if-no-files-found: error
+          retention-days: 30
+          path: mobile/quorum-remote/dist/Quorum-Remote-android.apk

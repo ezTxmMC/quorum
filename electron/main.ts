@@ -43,6 +43,8 @@ import { HELP, isTerminalMode, parseArgs, type CliArgs } from '../cli/args';
 import { execFile, spawn } from 'node:child_process';
 import { createTerminal, killAllTerminals, killTerminal, killTerminalsOf, listShells, resizeTerminal, writeTerminal } from './terminal';
 import { checkUpdate, downloadUpdate, getUpdateState, installUpdate, setUpdaterEmitter } from './updater';
+import { RemoteHost } from './remote/server';
+import type { RemoteSnapshot } from '../shared/remote';
 import type { UpdateChannel } from '../shared/types';
 
 adoptUserPath();
@@ -363,6 +365,7 @@ function ingestInbox() {
 let chatHosts: ChatHostManager;
 let chatLifecycle: ChatLifecycle | undefined;
 let closeWorkspace: (() => Promise<void>) | undefined;
+let remoteHost: RemoteHost | undefined;
 
 function registerIpc() {
   chatHosts = new ChatHostManager(dataDir(),
@@ -377,7 +380,7 @@ function registerIpc() {
       cancelAllChatModeling();
       cancelAll();
       killAllTerminals();
-      await Promise.allSettled([keepChats ? Promise.resolve() : shutdownOllama(), scheduler.shutdown(), closeWorkspace?.()]);
+      await Promise.allSettled([keepChats ? Promise.resolve() : shutdownOllama(), scheduler.shutdown(), closeWorkspace?.(), remoteHost?.dispose()]);
     },
   });
   ipcMain.handle('chat:jobs', () => chatHosts.discover());
@@ -428,6 +431,7 @@ function registerIpc() {
     d = merged;
     data = d; save(d);
     syncHardwareAcceleration(data.settings.hardwareAcceleration);
+    remoteHost?.configure(data.settings.remote);
     scheduler.configure(data.settings.localRuntime);
     registerHotkey();
     refreshTrayMenu();
@@ -600,6 +604,39 @@ function registerIpc() {
   ipcMain.handle('updater:download', () => downloadUpdate());
   ipcMain.handle('updater:install', () => installUpdate(data.settings.language));
   ipcMain.handle('updater:state', () => getUpdateState());
+
+  // Quorum Remote (LAN-WebSocket-Host + optionaler Relay-Client)
+  remoteHost = new RemoteHost({
+    onStatus: (status) => {
+      for (const w of allWindows()) {
+        sendTo(w.webContents, 'remote:status', status);
+      }
+    },
+    onCommand: (command) => {
+      const target = mainWindow();
+      if (target) {
+        sendTo(target.webContents, 'remote:command', command);
+      }
+    },
+    onTrustedDevicesChange: (trustedDevices) => {
+      data = { ...data, settings: { ...data.settings, remote: { ...data.settings.remote, trustedDevices } } };
+      save(data);
+      broadcastSync(data);
+    },
+    onRelayCodeGenerated: (relayCode) => {
+      data = { ...data, settings: { ...data.settings, remote: { ...data.settings.remote, relayCode } } };
+      save(data);
+      broadcastSync(data);
+    },
+  });
+  remoteHost.configure(data.settings.remote);
+  app.once('will-quit', () => { void remoteHost?.dispose(); });
+  ipcMain.handle('remote:status', () => remoteHost!.status());
+  ipcMain.handle('remote:approve', (_e, requestId: string) => remoteHost!.approvePair(requestId));
+  ipcMain.handle('remote:deny', (_e, requestId: string) => remoteHost!.denyPair(requestId));
+  ipcMain.handle('remote:revoke', (_e, deviceId: string) => remoteHost!.revokeDevice(deviceId));
+  ipcMain.handle('remote:regenerate-code', () => remoteHost!.regenerateCode());
+  ipcMain.handle('remote:push-state', (_e, snapshot: RemoteSnapshot) => { remoteHost!.pushState(snapshot); });
 }
 
 // AppImage kann das SUID-chrome-sandbox nicht setzen; ohne Schalter startet Electron dort oft nicht.

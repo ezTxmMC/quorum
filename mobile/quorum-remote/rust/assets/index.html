@@ -1,0 +1,847 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="theme-color" content="#111319" />
+<title>Quorum Remote</title>
+<style>
+:root {
+  --bg-base: #111319;
+  --bg: #171a21;
+  --surface: #1e222b;
+  --overlay: #252a36;
+  --hover: #292f3d;
+  --active: #32394a;
+  --edge: rgba(255,255,255,0.09);
+  --edge-strong: rgba(255,255,255,0.17);
+  --fg: #eceff4;
+  --muted: #a3adbf;
+  --subtle: #758096;
+  --accent: #7c8cff;
+  --accent-fg: #0c0e14;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #f87171;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg-base); color: var(--fg); font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 14px; overflow: hidden; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; padding: 0; }
+.app { display: flex; flex-direction: column; height: 100%; padding-top: var(--safe-top); padding-bottom: var(--safe-bottom); }
+.topbar { display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 12px; background: var(--bg-base); border-bottom: 1px solid var(--edge); flex-shrink: 0; }
+.icon-btn { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; color: var(--muted); flex-shrink: 0; }
+.icon-btn:active { background: var(--hover); color: var(--fg); }
+.title-wrap { flex: 1; min-width: 0; }
+.title-main { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title-sub { font-size: 11px; color: var(--subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
+.dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; flex-shrink: 0; }
+.pulse { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+.badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 500; border: 1px solid var(--edge); background: var(--surface); color: var(--muted); }
+.badge.ok { border-color: rgba(74,222,128,0.35); background: rgba(74,222,128,0.12); color: var(--ok); }
+.badge.warn { border-color: rgba(251,191,36,0.35); background: rgba(251,191,36,0.12); color: var(--warn); }
+.badge.bad { border-color: rgba(248,113,113,0.35); background: rgba(248,113,113,0.12); color: var(--bad); }
+
+/* Connect Screen */
+.connect-wrap { flex: 1; overflow-y: auto; padding: 20px 16px 32px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.card { width: 100%; max-width: 420px; background: var(--bg); border: 1px solid var(--edge); border-radius: 18px; padding: 20px; box-shadow: 0 14px 36px -14px rgba(0,0,0,0.6); }
+.brand { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.brand-mark { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #7c8cff, #4c8bf5); display: grid; place-items: center; font-weight: 800; color: #0c0e14; font-size: 16px; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--bg-base); border: 1px solid var(--edge); border-radius: 10px; padding: 3px; margin-bottom: 16px; }
+.seg button { padding: 8px; border-radius: 7px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.seg button.active { background: var(--overlay); color: var(--fg); }
+.field-group { margin-bottom: 12px; }
+.field-label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 5px; }
+.field { width: 100%; background: var(--surface); border: 1px solid var(--edge); border-radius: 10px; padding: 10px 12px; font-size: 14px; outline: none; }
+.field:focus { border-color: var(--accent); }
+.row-2 { display: grid; grid-template-columns: 1fr 100px; gap: 10px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 14px; border-radius: 10px; font-size: 13.5px; font-weight: 600; background: var(--surface); border: 1px solid var(--edge); color: var(--fg); }
+.btn-primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+.btn-full { width: 100%; }
+.confirm-box { text-align: center; padding: 14px; border-radius: 14px; border: 1px solid rgba(124,140,255,0.45); background: rgba(124,140,255,0.1); margin: 12px 0; }
+.confirm-code { font-family: ui-monospace, monospace; font-size: 28px; font-weight: 700; letter-spacing: 0.2em; margin: 8px 0; }
+.err-box { padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(248,113,113,0.35); background: rgba(248,113,113,0.12); color: var(--bad); font-size: 12.5px; margin-bottom: 12px; }
+
+/* Chat Area */
+.messages { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 14px; -webkit-overflow-scrolling: touch; }
+.msg-user { align-self: flex-end; max-width: 86%; background: var(--surface); border: 1px solid var(--edge-strong); border-radius: 16px 16px 4px 16px; padding: 10px 13px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.msg-asst { display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.msg-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--subtle); }
+.md { line-height: 1.6; font-size: 14px; }
+.md p { margin: 0.45em 0; }
+.md p:first-child { margin-top: 0; }
+.md p:last-child { margin-bottom: 0; }
+.md h1, .md h2, .md h3 { margin: 0.9em 0 0.35em; font-weight: 600; line-height: 1.3; }
+.md h1 { font-size: 1.25em; } .md h2 { font-size: 1.12em; } .md h3 { font-size: 1.02em; }
+.md ul, .md ol { margin: 0.45em 0; padding-left: 1.35em; }
+.md code { font-family: ui-monospace, monospace; font-size: 0.88em; background: var(--overlay); border: 1px solid var(--edge); padding: 1px 5px; border-radius: 5px; }
+.md pre { position: relative; background: var(--surface); border: 1px solid var(--edge); border-radius: 10px; padding: 10px 12px; overflow-x: auto; margin: 0.55em 0; }
+.md pre code { border: 0; background: none; padding: 0; font-size: 12px; }
+.copy-code { position: absolute; top: 6px; right: 6px; padding: 3px 7px; border-radius: 6px; font-size: 10.5px; background: var(--overlay); color: var(--muted); border: 1px solid var(--edge); }
+.thinking { border: 1px solid var(--edge); background: rgba(30,34,43,0.6); border-radius: 10px; padding: 8px 10px; font-size: 12px; color: var(--subtle); }
+.thinking summary { cursor: pointer; font-weight: 500; color: var(--muted); }
+.thinking-body { margin-top: 6px; white-space: pre-wrap; font-style: italic; max-height: 180px; overflow-y: auto; }
+.tool-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.tool-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 8px; font-size: 11.5px; background: var(--surface); border: 1px solid var(--edge); color: var(--muted); max-width: 100%; }
+.tool-chip.run { border-color: rgba(124,140,255,0.45); color: var(--accent); }
+.tool-chip.err { border-color: rgba(248,113,113,0.4); color: var(--bad); }
+.sys-box { border: 1px dashed var(--edge-strong); background: var(--surface); border-radius: 12px; padding: 10px 12px; font-size: 12px; color: var(--muted); }
+.usage-row { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--subtle); }
+
+/* Composer */
+.composer-dock { flex-shrink: 0; background: var(--bg); border-top: 1px solid var(--edge); padding: 8px 10px 10px; }
+.controls-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px; scrollbar-width: none; }
+.controls-row::-webkit-scrollbar { display: none; }
+.pill { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; font-size: 12px; white-space: nowrap; background: var(--surface); border: 1px solid var(--edge); color: var(--muted); flex-shrink: 0; }
+.pill.on { border-color: rgba(124,140,255,0.5); background: rgba(124,140,255,0.14); color: var(--fg); }
+.pill.danger { border-color: rgba(248,113,113,0.45); color: var(--bad); }
+.input-shell { display: flex; align-items: flex-end; gap: 8px; background: var(--surface); border: 1px solid var(--edge-strong); border-radius: 16px; padding: 6px 8px 6px 12px; }
+.input-shell textarea { flex: 1; background: transparent; border: 0; outline: none; resize: none; max-height: 140px; min-height: 24px; line-height: 1.45; padding: 4px 0; font-size: 14.5px; }
+.send-btn { width: 36px; height: 36px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); display: grid; place-items: center; flex-shrink: 0; font-weight: 700; }
+.send-btn:disabled { opacity: 0.35; }
+.stop-btn { width: 36px; height: 36px; border-radius: 999px; background: rgba(248,113,113,0.16); border: 1px solid rgba(248,113,113,0.4); color: var(--bad); display: grid; place-items: center; flex-shrink: 0; }
+.queue-box { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.queue-item { display: flex; align-items: center; gap: 8px; background: var(--active); border-radius: 10px; padding: 6px 10px; font-size: 12px; }
+.queue-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.banner { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 8px 10px; border-radius: 10px; font-size: 12px; border: 1px solid rgba(124,140,255,0.35); background: rgba(124,140,255,0.12); }
+.banner.error { border-color: rgba(248,113,113,0.35); background: rgba(248,113,113,0.12); color: var(--bad); }
+
+/* Drawer & Bottom Sheet */
+.backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.58); z-index: 40; }
+.drawer { position: fixed; top: 0; bottom: 0; left: 0; width: min(310px, 85vw); background: var(--bg); border-right: 1px solid var(--edge); z-index: 50; display: flex; flex-direction: column; padding-top: var(--safe-top); padding-bottom: var(--safe-bottom); }
+.drawer-head { display: flex; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--edge); }
+.drawer-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.chat-row { display: flex; align-items: center; gap: 8px; padding: 10px; border-radius: 10px; text-align: left; width: 100%; }
+.chat-row.active { background: var(--active); }
+.chat-row-info { flex: 1; min-width: 0; }
+.chat-row-title { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-row-sub { font-size: 11px; color: var(--subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 76vh; background: var(--bg); border-top: 1px solid var(--edge-strong); border-radius: 18px 18px 0 0; z-index: 60; display: flex; flex-direction: column; padding-bottom: calc(12px + var(--safe-bottom)); }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--edge); font-weight: 600; font-size: 14px; }
+.sheet-body { overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.opt-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 11px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--edge); }
+.opt-row.active { border-color: var(--accent); background: rgba(124,140,255,0.14); }
+.prov-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px; scrollbar-width: none; }
+.prov-tabs::-webkit-scrollbar { display: none; }
+.limits-box { padding: 10px 12px; border-top: 1px solid var(--edge); font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 6px; }
+.bar { height: 5px; border-radius: 999px; background: var(--surface); overflow: hidden; margin-top: 3px; }
+.bar > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.empty { flex: 1; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="app" class="app"></div>
+<script>
+const TOKEN = new URLSearchParams(location.search).get('t') || '';
+const EFFORT_LABELS = { low: 'Niedrig', medium: 'Mittel', high: 'Hoch', xhigh: 'Sehr hoch', max: 'Maximal', ultra: 'Ultra' };
+
+const state = {
+  snap: { status: { phase: 'disconnected' }, profile: null, remote: null },
+  connectTab: 'direct',
+  form: { host: '', port: '3847', code: '', relayUrl: '', relayCode: '', deviceName: 'Android' },
+  formInitialized: false,
+  localError: '',
+  showConnect: false,
+  drawerOpen: false,
+  chatSearch: '',
+  sheet: null,
+  modelSearch: '',
+  modelProvider: '',
+  draft: '',
+  stickBottom: true,
+  lastSelectedId: null,
+};
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
+}
+
+function fmtCode(code) {
+  return code && code.length === 6 ? `${code.slice(0,3)} ${code.slice(3)}` : (code || '');
+}
+
+function fmtTok(n) {
+  if (n == null) return '';
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+function renderInline(text) {
+  let out = esc(text);
+  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:var(--accent)">$1</a>');
+  return out;
+}
+
+function renderMarkdown(raw) {
+  const parts = String(raw ?? '').split(/(```[\s\S]*?```)/g);
+  return parts.map((part) => {
+    if (part.startsWith('```') && part.endsWith('```')) {
+      const inner = part.slice(3, -3).replace(/^[a-zA-Z0-9_-]*\n/, '');
+      const encoded = encodeURIComponent(inner);
+      return `<pre><button class="copy-code" data-copy="${encoded}">Copy</button><code>${esc(inner)}</code></pre>`;
+    }
+    const lines = part.split('\n');
+    let html = '';
+    let inUl = false;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (/^#{1,3}\s+/.test(trimmed)) {
+        if (inUl) { html += '</ul>'; inUl = false; }
+        const lvl = trimmed.match(/^(#{1,3})/)[1].length;
+        html += `<h${lvl}>${renderInline(trimmed.slice(lvl + 1))}</h${lvl}>`;
+      } else if (/^[-*+]\s+/.test(trimmed)) {
+        if (!inUl) { html += '<ul>'; inUl = true; }
+        html += `<li>${renderInline(trimmed.slice(2))}</li>`;
+      } else if (!trimmed) {
+        if (inUl) { html += '</ul>'; inUl = false; }
+      } else {
+        if (inUl) { html += '</ul>'; inUl = false; }
+        html += `<p>${renderInline(line)}</p>`;
+      }
+    }
+    if (inUl) html += '</ul>';
+    return html;
+  }).join('');
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Quorum-Token': TOKEN },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return res.json();
+}
+
+function sendCommand(command) {
+  return api('/api/command', command).catch(() => {});
+}
+
+function activeSession() {
+  const remote = state.snap.remote;
+  if (!remote || !remote.sessions || !remote.sessions.length) return null;
+  const id = remote.selectedSessionId || remote.sessions[0].id;
+  return remote.sessions.find((s) => s.id === id) || remote.sessions[0];
+}
+
+function activeProvider(session) {
+  const providers = state.snap.remote?.providers || [];
+  return providers.find((p) => p.id === session?.provider) || null;
+}
+
+function activeModelInfo(session, provider) {
+  if (!session || !provider) return null;
+  return (provider.models || []).find((m) => m.id === session.model) || null;
+}
+
+function syncFormFromProfile() {
+  if (state.formInitialized) return;
+  const p = state.snap.profile;
+  if (!p) return;
+  state.formInitialized = true;
+  state.form.deviceName = p.deviceName || 'Android';
+  if (p.mode?.kind === 'direct') {
+    state.connectTab = 'direct';
+    state.form.host = p.mode.host || '';
+    state.form.port = String(p.mode.port || 3847);
+  } else if (p.mode?.kind === 'relay') {
+    state.connectTab = 'relay';
+    state.form.relayUrl = p.mode.url || '';
+    state.form.relayCode = p.mode.code || '';
+  }
+}
+
+function renderConnectView() {
+  const status = state.snap.status || { phase: 'disconnected' };
+  const pending = status.phase === 'pending_confirm';
+  const connecting = status.phase === 'connecting';
+  const err = state.localError || (status.phase === 'error' ? status.message : '');
+
+  return `
+    <div class="topbar">
+      ${state.snap.status.phase === 'connected' ? `<button class="icon-btn" id="btn-back-chat">←</button>` : ''}
+      <div class="title-wrap">
+        <div class="title-main">Quorum Remote</div>
+        <div class="title-sub">Verbindung zum Desktop</div>
+      </div>
+    </div>
+    <div class="connect-wrap">
+      <div class="card">
+        <div class="brand">
+          <div class="brand-mark">Q</div>
+          <div>
+            <div style="font-weight:700;font-size:16px">Quorum Remote</div>
+            <div style="font-size:12px;color:var(--muted)">Chats spiegeln &amp; steuern</div>
+          </div>
+        </div>
+        ${err ? `<div class="err-box">${esc(err)}</div>` : ''}
+        ${pending ? `
+          <div class="confirm-box">
+            <div style="font-size:12px;color:var(--muted)">Auf <strong>${esc(status.host_name)}</strong> bestätigen:</div>
+            <div class="confirm-code">${esc(fmtCode(status.confirm_code))}</div>
+            <div style="font-size:11.5px;color:var(--muted)">Klicke am Desktop auf „Zulassen“, wenn der Code übereinstimmt.</div>
+          </div>
+          <button class="btn btn-full" id="btn-disconnect">Abbrechen</button>
+        ` : `
+          <div class="seg">
+            <button class="${state.connectTab === 'direct' ? 'active' : ''}" data-tab="direct">Direkt (LAN)</button>
+            <button class="${state.connectTab === 'relay' ? 'active' : ''}" data-tab="relay">Relay-Server</button>
+          </div>
+          ${state.connectTab === 'direct' ? `
+            <div class="row-2">
+              <div class="field-group">
+                <label class="field-label">Interne IP-Adresse</label>
+                <input class="field" id="inp-host" placeholder="192.168.1.42" value="${esc(state.form.host)}" autocomplete="off" />
+              </div>
+              <div class="field-group">
+                <label class="field-label">Port</label>
+                <input class="field" id="inp-port" type="number" value="${esc(state.form.port)}" />
+              </div>
+            </div>
+            <div class="field-group">
+              <label class="field-label">Bestätigungscode (optional – leer = auf Desktop bestätigen)</label>
+              <input class="field" id="inp-code" placeholder="z. B. 482913" value="${esc(state.form.code)}" autocomplete="off" />
+            </div>
+          ` : `
+            <div class="field-group">
+              <label class="field-label">Relay-Server URL</label>
+              <input class="field" id="inp-relay-url" placeholder="wss://relay.example.com/ws" value="${esc(state.form.relayUrl)}" autocomplete="off" />
+            </div>
+            <div class="field-group">
+              <label class="field-label">Kopplungscode</label>
+              <input class="field" id="inp-relay-code" placeholder="ABCD-1234" value="${esc(state.form.relayCode)}" autocomplete="off" style="text-transform:uppercase;font-family:ui-monospace,monospace" />
+            </div>
+          `}
+          <div class="field-group">
+            <label class="field-label">Gerätename</label>
+            <input class="field" id="inp-device" placeholder="Mein Android" value="${esc(state.form.deviceName)}" />
+          </div>
+          <button class="btn btn-primary btn-full" id="btn-connect" ${connecting ? 'disabled' : ''}>
+            ${connecting ? `Verbinde (${esc(status.label)}) …` : 'Verbinden'}
+          </button>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+function renderMessage(msg, live) {
+  if (msg.role === 'user') {
+    const text = (msg.blocks || []).filter((b) => b.kind === 'text').map((b) => b.text).join('');
+    return `<div class="msg-user">${esc(text)}</div>`;
+  }
+  if (msg.role === 'system') {
+    const text = (msg.blocks || []).filter((b) => b.kind === 'text').map((b) => b.text).join('');
+    return `<details class="sys-box"><summary>Verlauf kompaktiert${msg.compaction ? ` · ${msg.compaction.messages} Nachrichten` : ''}</summary><div class="md" style="margin-top:8px">${renderMarkdown(text)}</div></details>`;
+  }
+  const blocks = msg.blocks || [];
+  const tools = blocks.filter((b) => b.kind === 'tool');
+  let body = '';
+  for (const b of blocks) {
+    if (b.kind === 'text' && b.text) {
+      body += `<div class="md">${renderMarkdown(b.text)}</div>`;
+    } else if (b.kind === 'thinking' && b.text) {
+      body += `<details class="thinking" ${live ? 'open' : ''}><summary>${live ? 'Denkt nach …' : 'Gedankengang'}</summary><div class="thinking-body">${esc(b.text)}</div></details>`;
+    } else if (b.kind === 'inject' && b.text) {
+      body += `<div class="msg-user" style="border-color:rgba(124,140,255,0.45)">${esc(b.text)}</div>`;
+    } else if (b.kind === 'image') {
+      body += `<div class="badge">Bild erzeugt (${esc(b.engine || 'Image')})</div>`;
+    }
+  }
+  if (tools.length) {
+    body += `<div class="tool-list">${tools.slice(-10).map((tool) => `<span class="tool-chip ${tool.running ? 'run' : tool.isError ? 'err' : ''}">${tool.running ? '⟳' : tool.isError ? '✕' : '✓'} ${esc(tool.name)}</span>`).join('')}</div>`;
+  }
+  if (msg.error) {
+    body += `<div class="err-box">${esc(msg.error)}</div>`;
+  }
+  let usageHtml = '';
+  if (msg.usage && (msg.usage.inputTokens || msg.usage.outputTokens)) {
+    const parts = [];
+    if (msg.usage.inputTokens != null) parts.push(`↑ ${fmtTok(msg.usage.inputTokens)}`);
+    if (msg.usage.outputTokens != null) parts.push(`↓ ${fmtTok(msg.usage.outputTokens)}`);
+    if (msg.usage.durationMs != null) parts.push(`${(msg.usage.durationMs / 1000).toFixed(1)}s`);
+    usageHtml = `<div class="usage-row">${parts.map((p) => `<span>${esc(p)}</span>`).join('')}</div>`;
+  }
+  if (!body && !live) return '';
+  return `<div class="msg-asst">
+    <div class="msg-meta">${msg.provider ? `<span>${esc(msg.provider)}</span>` : ''}${msg.model ? `<span>· ${esc(msg.model)}</span>` : ''}${live ? `<span class="pulse" style="color:var(--accent)">● aktiv</span>` : ''}</div>
+    ${body || `<div class="msg-meta"><span class="pulse">Arbeitet …</span></div>`}
+    ${usageHtml}
+  </div>`;
+}
+
+function renderDrawer(remote, current) {
+  if (!state.drawerOpen) return '';
+  const needle = state.chatSearch.trim().toLowerCase();
+  const list = (remote.sessions || []).filter((s) => !needle || `${s.title} ${s.cwd} ${s.modelLabel}`.toLowerCase().includes(needle));
+  const providers = remote.providers || [];
+  const colorOf = (id) => providers.find((p) => p.id === id)?.color || '#7c8cff';
+  const limits = remote.limits || [];
+  return `
+    <div class="backdrop" id="backdrop-close"></div>
+    <aside class="drawer">
+      <div class="drawer-head">
+        <div style="font-weight:700;flex:1">Chats</div>
+        <button class="btn btn-primary" style="padding:6px 10px;font-size:12px" id="btn-new-chat">+ Neu</button>
+      </div>
+      <div style="padding:8px 10px 4px">
+        <input class="field" id="inp-chat-search" placeholder="Chats suchen …" value="${esc(state.chatSearch)}" style="padding:7px 10px;font-size:13px" />
+      </div>
+      <div class="drawer-list">
+        ${list.map((s) => `
+          <button class="chat-row ${current && s.id === current.id ? 'active' : ''}" data-select-chat="${esc(s.id)}">
+            <span class="dot ${s.running ? 'pulse' : ''}" style="background:${esc(colorOf(s.provider))}"></span>
+            <div class="chat-row-info">
+              <div class="chat-row-title">${s.pinned ? '★ ' : ''}${esc(s.title)}</div>
+              <div class="chat-row-sub">${esc(s.running && s.activity ? s.activity : s.modelLabel)}</div>
+            </div>
+          </button>
+        `).join('') || '<div class="empty" style="font-size:12.5px">Keine Chats</div>'}
+      </div>
+      ${limits.length ? `
+        <div class="limits-box">
+          <div style="font-weight:600;color:var(--fg)">Nutzungslimits</div>
+          ${limits.slice(0, 4).map((l) => `
+            <div>
+              <div style="display:flex;justify-content:space-between"><span>${esc(l.provider)} · ${esc(l.label)}</span><span>${esc(l.percent)} %</span></div>
+              <div class="bar"><i style="width:${Math.min(100, Math.max(0, l.percent))}%"></i></div>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+      <div style="padding:10px;border-top:1px solid var(--edge);display:flex;gap:8px">
+        <button class="btn" style="flex:1;font-size:12px;padding:8px" id="btn-open-connect">Verbindung</button>
+        <button class="btn" style="font-size:12px;padding:8px;color:var(--bad)" id="btn-disconnect">Trennen</button>
+      </div>
+    </aside>
+  `;
+}
+
+function renderSheet(remote, session) {
+  if (!state.sheet || !session) return '';
+  const providers = remote.providers || [];
+  const prov = activeProvider(session);
+  const modelInfo = activeModelInfo(session, prov);
+  let title = '';
+  let content = '';
+
+  if (state.sheet === 'model') {
+    title = 'Modell wählen';
+    const currentProv = state.modelProvider || session.provider || (providers[0]?.id || '');
+    const needle = state.modelSearch.trim().toLowerCase();
+    const shownProviders = needle ? providers : providers.filter((p) => p.id === currentProv);
+    content = `
+      <input class="field" id="inp-model-search" placeholder="Modelle suchen …" value="${esc(state.modelSearch)}" style="margin-bottom:8px;padding:8px 10px;font-size:13px" />
+      ${!needle ? `<div class="prov-tabs">${providers.map((p) => `
+        <button class="pill ${p.id === currentProv ? 'on' : ''}" data-model-prov="${esc(p.id)}">
+          <span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)}
+        </button>`).join('')}</div>` : ''}
+      ${shownProviders.map((p) => {
+        const models = (p.models || []).filter((m) => !needle || `${p.name} ${m.label} ${m.id}`.toLowerCase().includes(needle));
+        return models.map((m) => {
+          const active = p.id === session.provider && (session.imageGen ? m.imageEngine === session.imageGen : m.id === session.model);
+          return `<button class="opt-row ${active ? 'active' : ''}" data-pick-model="${esc(p.id)}" data-model-id="${esc(m.id)}" data-image-engine="${esc(m.imageEngine || '')}">
+            <span class="dot" style="background:${esc(p.color)}"></span>
+            <div style="flex:1;min-width:0">
+              <div style="font-weight:500;font-size:13px">${esc(m.label)}</div>
+              <div style="font-size:11px;color:var(--subtle)">${esc(p.name)}${m.image ? ' · Bild' : ''}</div>
+            </div>
+            ${active ? '<span style="color:var(--accent)">✓</span>' : ''}
+          </button>`;
+        }).join('');
+      }).join('') || '<div class="empty">Keine Modelle gefunden</div>'}
+    `;
+  } else if (state.sheet === 'effort') {
+    title = 'Denktiefe / Effort';
+    const efforts = [null, ...(modelInfo?.efforts || [])];
+    content = efforts.map((e) => {
+      const active = (session.effort || null) === e;
+      return `<button class="opt-row ${active ? 'active' : ''}" data-pick-effort="${esc(e || '')}">
+        <span style="flex:1">${esc(e ? (EFFORT_LABELS[e] || e) : 'Auto')}</span>
+        ${active ? '<span style="color:var(--accent)">✓</span>' : ''}
+      </button>`;
+    }).join('');
+  } else if (state.sheet === 'mode') {
+    title = 'Chat-Modus';
+    const modes = [
+      { id: 'coding', label: 'Coding', hint: 'Mit Projektordner und Werkzeugen' },
+      { id: 'text', label: 'Text', hint: 'Reiner Text-Chat ohne Werkzeuge' },
+      { id: 'image', label: 'Bild', hint: 'Bilder erzeugen & bearbeiten' },
+    ];
+    content = modes.map((m) => `
+      <button class="opt-row ${session.chatMode === m.id ? 'active' : ''}" data-pick-chat-mode="${esc(m.id)}">
+        <div style="flex:1"><div style="font-weight:500">${esc(m.label)}</div><div style="font-size:11px;color:var(--subtle)">${esc(m.hint)}</div></div>
+        ${session.chatMode === m.id ? '<span style="color:var(--accent)">✓</span>' : ''}
+      </button>
+    `).join('');
+  } else if (state.sheet === 'perm') {
+    title = 'Berechtigungen';
+    const modes = prov?.modes || [];
+    content = modes.map((m) => `
+      <button class="opt-row ${session.permissionMode === m.id ? 'active' : ''}" data-pick-perm="${esc(m.id)}">
+        <div style="flex:1"><div style="font-weight:500">${esc(m.label)}</div><div style="font-size:11px;color:var(--subtle)">${esc(m.hint)}</div></div>
+        ${session.permissionMode === m.id ? '<span style="color:var(--accent)">✓</span>' : ''}
+      </button>
+    `).join('') || '<div class="empty">Keine Berechtigungsmodi für diesen Anbieter.</div>';
+  } else if (state.sheet === 'speed') {
+    title = 'Geschwindigkeit & Extras';
+    const tiers = [{ id: '', name: 'Standard' }, ...(modelInfo?.speedTiers || [])];
+    content = tiers.map((tier) => `
+      <button class="opt-row ${(session.speed || '') === tier.id ? 'active' : ''}" data-pick-speed="${esc(tier.id)}">
+        <span style="flex:1">${esc(tier.name)}</span>
+        ${(session.speed || '') === tier.id ? '<span style="color:var(--accent)">✓</span>' : ''}
+      </button>
+    `).join('');
+    if (prov?.supportsUltracode) {
+      content += `<button class="opt-row ${session.ultracode ? 'active' : ''}" data-toggle-ultra="1" style="margin-top:8px">
+        <div style="flex:1"><div style="font-weight:500">Ultracode</div><div style="font-size:11px;color:var(--subtle)">Multi-Agent-Orchestrierung in Claude Code</div></div>
+        <span>${session.ultracode ? 'An' : 'Aus'}</span>
+      </button>`;
+    }
+  } else if (state.sheet === 'actions') {
+    title = 'Chat-Optionen';
+    const projects = remote.projects || [];
+    content = `
+      <button class="opt-row" data-act="compact"><span style="flex:1">Verlauf kompaktieren (/compact)</span></button>
+      <button class="opt-row" data-act="pin"><span style="flex:1">${session.pinned ? 'Chat lösen' : 'Chat anheften'}</span></button>
+      <button class="opt-row" data-act="delete" style="color:var(--bad)"><span style="flex:1">Chat löschen</span></button>
+      ${projects.length ? `<div style="font-size:11.5px;color:var(--subtle);margin-top:10px;padding:0 4px">Projektordner auf Desktop</div>` + projects.map((dir) => `
+        <button class="opt-row ${session.cwd === dir ? 'active' : ''}" data-pick-cwd="${esc(dir)}">
+          <span style="flex:1;font-family:ui-monospace,monospace;font-size:11.5px;overflow:hidden;text-overflow:ellipsis">${esc(dir)}</span>
+          ${session.cwd === dir ? '<span style="color:var(--accent)">✓</span>' : ''}
+        </button>
+      `).join('') : ''}
+    `;
+  }
+
+  return `
+    <div class="backdrop" id="sheet-close"></div>
+    <div class="sheet">
+      <div class="sheet-head"><span>${esc(title)}</span><button class="icon-btn" id="sheet-close-btn">✕</button></div>
+      <div class="sheet-body">${content}</div>
+    </div>
+  `;
+}
+
+function renderChatView() {
+  const status = state.snap.status;
+  const remote = state.snap.remote;
+  const session = activeSession();
+  const detail = remote?.selectedDetail && session && remote.selectedDetail.id === session.id ? remote.selectedDetail : null;
+  const prov = activeProvider(session);
+  const modelInfo = activeModelInfo(session, prov);
+  const color = prov?.color || '#7c8cff';
+  const hasEffort = (modelInfo?.efforts || []).length > 0;
+  const hasSpeedOrUltra = (modelInfo?.speedTiers || []).length > 0 || prov?.supportsUltracode;
+  const statusClass = status.phase === 'connected' ? 'ok' : status.phase === 'error' ? 'bad' : 'warn';
+
+  return `
+    <div class="topbar">
+      <button class="icon-btn" id="btn-drawer" aria-label="Chats">☰</button>
+      <div class="title-wrap">
+        <div class="title-main">${esc(session ? session.title : (status.host_name || 'Quorum Remote'))}</div>
+        <div class="title-sub">
+          <span class="dot ${session?.running ? 'pulse' : ''}" style="background:${esc(color)}"></span>
+          <span>${esc(session?.running ? (session.activity || 'Arbeitet …') : session ? session.modelLabel : 'Warte auf Daten …')}</span>
+        </div>
+      </div>
+      <button class="badge ${statusClass}" id="btn-open-connect">${status.phase === 'connected' ? (status.via === 'relay' ? 'Relay' : 'LAN') : 'Offline'}</button>
+      ${session ? `<button class="icon-btn" id="btn-actions" aria-label="Optionen">⋯</button>` : ''}
+    </div>
+
+    ${session && detail ? `
+      <div class="messages" id="messages">
+        ${detail.messages.length ? detail.messages.map((m, idx) => renderMessage(m, session.running && idx === detail.messages.length - 1 && m.role === 'assistant')).join('') : `
+          <div class="empty">
+            <div>
+              <div style="font-size:16px;font-weight:600;color:var(--fg);margin-bottom:6px">${esc(session.title)}</div>
+              <div style="font-size:12.5px">Sende eine Nachricht an ${esc(prov?.name || session.provider)}.</div>
+            </div>
+          </div>
+        `}
+      </div>
+      <div class="composer-dock">
+        ${detail.banner ? `<div class="banner ${detail.banner.kind === 'error' ? 'error' : ''}"><span style="flex:1">${esc(detail.banner.text)}</span><button data-dismiss-banner="1">✕</button></div>` : ''}
+        ${detail.queued?.length ? `
+          <div class="queue-box">
+            ${detail.queued.map((q) => `
+              <div class="queue-item">
+                <span class="queue-text">⏱ ${esc(q.text)}</span>
+                <button data-queue-now="${esc(q.id)}" style="color:var(--accent);font-weight:600">Jetzt</button>
+                <button data-queue-del="${esc(q.id)}" style="color:var(--muted)">✕</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+        <div class="controls-row">
+          <button class="pill on" data-open-sheet="model"><span class="dot" style="background:${esc(color)}"></span>${esc(session.modelLabel)}</button>
+          ${hasEffort ? `<button class="pill ${session.effort ? 'on' : ''}" data-open-sheet="effort">Effort: ${esc(session.effort ? (EFFORT_LABELS[session.effort] || session.effort) : 'Auto')}</button>` : ''}
+          <button class="pill" data-open-sheet="mode">${session.chatMode === 'coding' ? 'Coding' : session.chatMode === 'image' ? 'Bild' : 'Text'}</button>
+          ${session.chatMode === 'coding' && prov?.modes?.length ? `<button class="pill ${session.permissionMode === 'full' ? 'danger' : ''}" data-open-sheet="perm">${esc(prov.modes.find((m) => m.id === session.permissionMode)?.label || session.permissionMode)}</button>` : ''}
+          ${hasSpeedOrUltra ? `<button class="pill ${session.speed || session.ultracode ? 'on' : ''}" data-open-sheet="speed">${esc([session.speed || '', session.ultracode ? 'Ultracode' : ''].filter(Boolean).join(' · ') || 'Tempo')}</button>` : ''}
+        </div>
+        <div class="input-shell">
+          <textarea id="inp-prompt" rows="1" placeholder="${session.running ? 'Nachricht einreihen oder direkt senden …' : 'Nachricht schreiben …'}">${esc(state.draft)}</textarea>
+          ${session.running ? `<button class="stop-btn" id="btn-stop" aria-label="Stopp">■</button>` : ''}
+          <button class="send-btn" id="btn-send" ${!state.draft.trim() ? 'disabled' : ''} aria-label="Senden">↑</button>
+        </div>
+      </div>
+    ` : `
+      <div class="empty">
+        <div>
+          <div style="margin-bottom:10px">Noch kein Chat geladen.</div>
+          <button class="btn btn-primary" id="btn-new-chat">Neuen Chat starten</button>
+        </div>
+      </div>
+    `}
+    ${renderDrawer(remote || {}, session)}
+    ${renderSheet(remote || {}, session)}
+  `;
+}
+
+function render() {
+  syncFormFromProfile();
+  const root = document.getElementById('app');
+  const prevScroll = document.getElementById('messages');
+  const keepScrollTop = prevScroll ? prevScroll.scrollTop : 0;
+  const activeId = activeSession()?.id || null;
+  const switchedChat = activeId !== state.lastSelectedId;
+  state.lastSelectedId = activeId;
+
+  const connectedWithData = state.snap.status.phase === 'connected' && !state.showConnect;
+  root.innerHTML = connectedWithData ? renderChatView() : renderConnectView();
+  bindEvents();
+
+  const msgs = document.getElementById('messages');
+  if (msgs) {
+    msgs.scrollTop = (state.stickBottom || switchedChat) ? msgs.scrollHeight : keepScrollTop;
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll('[data-tab]').forEach((el) => el.addEventListener('click', () => {
+    state.connectTab = el.dataset.tab;
+    state.localError = '';
+    render();
+  }));
+
+  const bindInput = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', (e) => { state.form[key] = e.target.value; });
+  };
+  bindInput('inp-host', 'host');
+  bindInput('inp-port', 'port');
+  bindInput('inp-code', 'code');
+  bindInput('inp-relay-url', 'relayUrl');
+  bindInput('inp-relay-code', 'relayCode');
+  bindInput('inp-device', 'deviceName');
+
+  document.getElementById('btn-connect')?.addEventListener('click', async () => {
+    state.localError = '';
+    const mode = state.connectTab === 'direct'
+      ? { kind: 'direct', host: state.form.host.trim(), port: Number.parseInt(state.form.port, 10) || 3847 }
+      : { kind: 'relay', url: state.form.relayUrl.trim(), code: state.form.relayCode.trim() };
+    const res = await api('/api/connect', {
+      mode,
+      deviceName: state.form.deviceName.trim() || 'Android',
+      code: state.connectTab === 'direct' ? (state.form.code.trim() || null) : (state.form.relayCode.trim() || null),
+    });
+    if (!res.ok) {
+      state.localError = res.error || 'Verbindung fehlgeschlagen.';
+      render();
+      return;
+    }
+    state.showConnect = false;
+  });
+
+  document.getElementById('btn-back-chat')?.addEventListener('click', () => { state.showConnect = false; render(); });
+  document.getElementById('btn-open-connect')?.addEventListener('click', () => { state.drawerOpen = false; state.showConnect = true; render(); });
+  document.getElementById('btn-disconnect')?.addEventListener('click', async () => {
+    state.drawerOpen = false;
+    state.showConnect = true;
+    await api('/api/disconnect', {});
+  });
+  document.getElementById('btn-drawer')?.addEventListener('click', () => { state.drawerOpen = true; render(); });
+  document.getElementById('backdrop-close')?.addEventListener('click', () => { state.drawerOpen = false; render(); });
+  document.getElementById('sheet-close')?.addEventListener('click', () => { state.sheet = null; render(); });
+  document.getElementById('sheet-close-btn')?.addEventListener('click', () => { state.sheet = null; render(); });
+  document.getElementById('btn-actions')?.addEventListener('click', () => { state.sheet = 'actions'; render(); });
+
+  document.getElementById('inp-chat-search')?.addEventListener('input', (e) => {
+    state.chatSearch = e.target.value;
+    render();
+    const inp = document.getElementById('inp-chat-search');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  });
+
+  document.getElementById('inp-model-search')?.addEventListener('input', (e) => {
+    state.modelSearch = e.target.value;
+    render();
+    const inp = document.getElementById('inp-model-search');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  });
+
+  document.getElementById('btn-new-chat')?.addEventListener('click', async () => {
+    state.drawerOpen = false;
+    await sendCommand({ type: 'new_session' });
+    render();
+  });
+
+  document.querySelectorAll('[data-select-chat]').forEach((el) => el.addEventListener('click', async () => {
+    state.drawerOpen = false;
+    state.stickBottom = true;
+    await api('/api/select', { sessionId: el.dataset.selectChat });
+    render();
+  }));
+
+  document.querySelectorAll('[data-open-sheet]').forEach((el) => el.addEventListener('click', () => {
+    state.sheet = el.dataset.openSheet;
+    state.modelSearch = '';
+    state.modelProvider = activeSession()?.provider || '';
+    render();
+  }));
+
+  document.querySelectorAll('[data-model-prov]').forEach((el) => el.addEventListener('click', () => {
+    state.modelProvider = el.dataset.modelProv;
+    render();
+  }));
+
+  const session = activeSession();
+  if (session) {
+    document.querySelectorAll('[data-pick-model]').forEach((el) => el.addEventListener('click', async () => {
+      await sendCommand({
+        type: 'set_model',
+        sessionId: session.id,
+        provider: el.dataset.pickModel,
+        model: el.dataset.modelId,
+        imageGen: el.dataset.imageEngine || undefined,
+      });
+      state.sheet = null;
+      render();
+    }));
+
+    document.querySelectorAll('[data-pick-effort]').forEach((el) => el.addEventListener('click', async () => {
+      await sendCommand({ type: 'set_effort', sessionId: session.id, effort: el.dataset.pickEffort || undefined });
+      state.sheet = null;
+      render();
+    }));
+
+    document.querySelectorAll('[data-pick-chat-mode]').forEach((el) => el.addEventListener('click', async () => {
+      await sendCommand({ type: 'set_chat_mode', sessionId: session.id, chatMode: el.dataset.pickChatMode });
+      state.sheet = null;
+      render();
+    }));
+
+    document.querySelectorAll('[data-pick-perm]').forEach((el) => el.addEventListener('click', async () => {
+      await sendCommand({ type: 'set_permission_mode', sessionId: session.id, mode: el.dataset.pickPerm });
+      state.sheet = null;
+      render();
+    }));
+
+    document.querySelectorAll('[data-pick-speed]').forEach((el) => el.addEventListener('click', async () => {
+      await sendCommand({ type: 'set_speed', sessionId: session.id, speed: el.dataset.pickSpeed || undefined });
+      state.sheet = null;
+      render();
+    }));
+
+    document.querySelectorAll('[data-toggle-ultra]').forEach((el) => el.addEventListener('click', async () => {
+      await sendCommand({ type: 'set_ultracode', sessionId: session.id, ultracode: !session.ultracode });
+      state.sheet = null;
+      render();
+    }));
+
+    document.querySelectorAll('[data-pick-cwd]').forEach((el) => el.addEventListener('click', async () => {
+      await sendCommand({ type: 'set_cwd', sessionId: session.id, cwd: el.dataset.pickCwd });
+      state.sheet = null;
+      render();
+    }));
+
+    document.querySelectorAll('[data-act]').forEach((el) => el.addEventListener('click', async () => {
+      const act = el.dataset.act;
+      if (act === 'compact') await sendCommand({ type: 'compact_session', sessionId: session.id });
+      if (act === 'pin') await sendCommand({ type: 'pin_session', sessionId: session.id, pinned: !session.pinned });
+      if (act === 'delete' && confirm('Diesen Chat wirklich löschen?')) await sendCommand({ type: 'delete_session', sessionId: session.id });
+      state.sheet = null;
+      render();
+    }));
+
+    document.querySelectorAll('[data-queue-now]').forEach((el) => el.addEventListener('click', () => sendCommand({ type: 'send_queued_now', sessionId: session.id, itemId: el.dataset.queueNow })));
+    document.querySelectorAll('[data-queue-del]').forEach((el) => el.addEventListener('click', () => sendCommand({ type: 'unqueue', sessionId: session.id, itemId: el.dataset.queueDel })));
+    document.querySelectorAll('[data-dismiss-banner]').forEach((el) => el.addEventListener('click', () => sendCommand({ type: 'dismiss_banner', sessionId: session.id })));
+
+    document.getElementById('btn-stop')?.addEventListener('click', () => sendCommand({ type: 'cancel_run', sessionId: session.id }));
+
+    const promptEl = document.getElementById('inp-prompt');
+    const sendBtn = document.getElementById('btn-send');
+    const doSend = async () => {
+      const text = state.draft.trim();
+      if (!text) return;
+      state.draft = '';
+      state.stickBottom = true;
+      render();
+      await sendCommand({ type: 'send_message', sessionId: session.id, text, mode: 'direct' });
+    };
+    if (promptEl) {
+      promptEl.style.height = 'auto';
+      promptEl.style.height = `${Math.min(140, promptEl.scrollHeight)}px`;
+      promptEl.addEventListener('input', (e) => {
+        state.draft = e.target.value;
+        e.target.style.height = 'auto';
+        e.target.style.height = `${Math.min(140, e.target.scrollHeight)}px`;
+        if (sendBtn) sendBtn.disabled = !state.draft.trim();
+      });
+    }
+    sendBtn?.addEventListener('click', doSend);
+  }
+
+  document.querySelectorAll('[data-copy]').forEach((el) => el.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(decodeURIComponent(el.dataset.copy));
+      el.textContent = 'Kopiert';
+      setTimeout(() => { el.textContent = 'Copy'; }, 1200);
+    } catch {}
+  }));
+
+  const msgs = document.getElementById('messages');
+  if (msgs) {
+    msgs.addEventListener('scroll', () => {
+      state.stickBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 64;
+    }, { passive: true });
+  }
+}
+
+function connectEvents() {
+  const es = new EventSource(`/events?t=${encodeURIComponent(TOKEN)}`);
+  es.onmessage = (event) => {
+    try {
+      const next = JSON.parse(event.data);
+      const focused = document.activeElement?.id;
+      const shouldSkipRerender = focused === 'inp-prompt' && state.snap.status.phase === next.status.phase
+        && JSON.stringify(state.snap.remote) === JSON.stringify(next.remote);
+      state.snap = next;
+      if (!shouldSkipRerender) {
+        const cursor = focused === 'inp-prompt' ? document.activeElement.selectionStart : null;
+        render();
+        if (focused === 'inp-prompt') {
+          const el = document.getElementById('inp-prompt');
+          if (el) { el.focus(); if (cursor != null) el.setSelectionRange(cursor, cursor); }
+        }
+      }
+    } catch {}
+  };
+  es.onerror = () => {
+    es.close();
+    setTimeout(connectEvents, 1500);
+  };
+}
+
+api('/api/snapshot').then((snap) => { state.snap = snap; render(); connectEvents(); });
+</script>
+</body>
+</html>

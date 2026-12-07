@@ -386,6 +386,7 @@ export interface Settings {
   autoCheckUpdate: boolean;
   threed?: ThreeDSettings;
   chatList?: ChatListSettings;
+  remote?: import('./remote').RemoteSettings;
 }
 
 export interface Persisted {
