@@ -669,8 +669,11 @@
       background: var(--c-accent-soft);
       color: var(--c-accent);
       flex-shrink: 0;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.02em;
+    }
+    .effort-tag.muted {
+      background: var(--c-bg-elevated);
+      color: var(--c-text-subtle);
     }
     .ctrl-chip.opts { position: relative; padding: 0 9px; color: var(--c-text-muted); }
     .ctrl-chip.opts.has-flags { color: var(--c-text); border-color: rgba(124, 140, 255, 0.35); }
@@ -1567,9 +1570,39 @@
         return remote.sessions.find((s) => s.id === remote.selectedSessionId) || remote.sessions[0] || null;
       }
 
+      const EFFORT_LABELS = {
+        low: 'Niedrig',
+        medium: 'Mittel',
+        high: 'Hoch',
+        xhigh: 'Sehr hoch',
+        max: 'Maximal',
+        ultra: 'Ultra',
+      };
+
+      function effortLabelOf(provider, value) {
+        if (!value) return 'Auto';
+        if (value === 'xhigh' && provider === 'claude') return 'Extra';
+        return EFFORT_LABELS[value] || value;
+      }
+
       function activeProviderMeta(session) {
         const providers = ui.snap?.remote?.providers || [];
         return providers.find((p) => p.id === session?.provider) || null;
+      }
+
+      function activeModelMeta(session, prov) {
+        const provider = prov || activeProviderMeta(session);
+        const models = provider?.models || [];
+        if (!session || !models.length) return null;
+        if (session.chatMode === 'image') {
+          return models.find((m) => m.image && (m.imageEngine === session.imageGen || m.id === `image:${session.imageGen}`))
+            || models.find((m) => m.image)
+            || null;
+        }
+        return models.find((m) => !m.image && m.id === session.model)
+          || models.find((m) => !m.image && m.label === session.modelLabel)
+          || models.find((m) => !m.image)
+          || null;
       }
 
       function sessionTokenTotal() {
@@ -2385,7 +2418,7 @@
         const banner = detail?.id === session.id ? detail.banner : null;
         const hasExtraFlags = Boolean(
           (session.permissionMode && session.permissionMode !== 'default') ||
-          (session.speed && session.speed !== 'normal') ||
+          session.speed ||
           session.ultracode
         );
 
@@ -2444,7 +2477,13 @@
         }
 
         const canSend = ui.draft.trim().length > 0;
-        const effortLabel = session.effort ? session.effort : '';
+        const activeModel = activeModelMeta(session, provMeta);
+        const hasEfforts = session.chatMode !== 'image' && (activeModel?.efforts?.length || 0) > 0;
+        const effortBadge = session.effort
+          ? `<span class="effort-tag">${esc(effortLabelOf(session.provider, session.effort))}</span>`
+          : hasEfforts
+            ? `<span class="effort-tag muted">Auto</span>`
+            : icon('chevron-down', 12);
 
         const controlsHtml = `
           <button class="ctrl-chip" data-open-sheet="mode" ${session.running ? 'disabled' : ''}>
@@ -2456,7 +2495,7 @@
               <span class="provider-mark" style="background:${provColor}"></span>
               <span class="model-name">${esc(session.modelLabel || session.model || 'Modell')}</span>
             </span>
-            ${effortLabel ? `<span class="effort-tag">${esc(effortLabel)}</span>` : icon('chevron-down', 12)}
+            ${effortBadge}
           </button>
           <button class="ctrl-chip opts ${hasExtraFlags ? 'has-flags' : ''}" data-open-sheet="options" title="Chat-Optionen">
             ${icon('sliders', 13)}
@@ -2495,11 +2534,12 @@
         const providers = remote?.providers || [];
 
         if (ui.sheet === 'model' && session) {
-          title = 'Modell & Effort';
+          title = session.chatMode === 'image' ? 'Bildmodell' : 'Modell & Effort';
           const selectedProv = ui.modelTabProvider || session.provider;
           const prov = providers.find((p) => p.id === selectedProv) || providers[0];
-          const models = (prov?.models || []).filter((m) => (session.chatMode === 'image' ? m.kind === 'image' : m.kind !== 'image'));
-          const efforts = prov?.efforts || [];
+          const models = (prov?.models || []).filter((m) => (session.chatMode === 'image' ? Boolean(m.image) : !m.image));
+          const currentModel = prov?.id === session.provider ? activeModelMeta(session, prov) : null;
+          const efforts = session.chatMode === 'image' ? [] : (currentModel?.efforts || []);
           const currentEffort = session.effort || '';
 
           body = `
@@ -2513,8 +2553,8 @@
               <div class="sheet-section">
                 <div class="sheet-sec-title">Denktiefe (Effort)</div>
                 <div class="chip-grid">
-                  <button class="pill-choice ${!currentEffort ? 'active' : ''}" data-set-effort="">Standard</button>
-                  ${efforts.map((e) => `<button class="pill-choice ${currentEffort === e ? 'active' : ''}" data-set-effort="${esc(e)}">${esc(e)}</button>`).join('')}
+                  <button class="pill-choice ${!currentEffort ? 'active' : ''}" data-set-effort="">Auto</button>
+                  ${efforts.map((e) => `<button class="pill-choice ${currentEffort === e ? 'active' : ''}" data-set-effort="${esc(e)}">${esc(effortLabelOf(session.provider, e))}</button>`).join('')}
                 </div>
               </div>
             ` : ''}
@@ -2522,11 +2562,16 @@
               <div class="sheet-sec-title">Modelle (${models.length})</div>
               <div class="opt-list">
                 ${models.map((m) => {
-                  const isActive = prov?.id === session.provider && (session.chatMode === 'image' ? session.imageGen === m.id : session.model === m.id);
-                  return `<button class="opt-item ${isActive ? 'active' : ''}" data-pick-model="${esc(m.id)}" data-pick-provider="${esc(prov.id)}" data-pick-kind="${esc(m.kind || 'text')}">
+                  const isActive = prov?.id === session.provider && (
+                    session.chatMode === 'image'
+                      ? (m.imageEngine === session.imageGen || m.id === `image:${session.imageGen}`)
+                      : session.model === m.id
+                  );
+                  const hint = m.group || (m.efforts?.length ? m.efforts.map((e) => effortLabelOf(prov.id, e)).join(' · ') : '');
+                  return `<button class="opt-item ${isActive ? 'active' : ''}" data-pick-model="${esc(m.id)}" data-pick-provider="${esc(prov.id)}" data-pick-image-engine="${esc(m.imageEngine || '')}">
                     <span class="opt-item-text">
                       <span class="opt-item-label">${esc(m.label)}</span>
-                      ${m.hint ? `<span class="opt-item-hint">${esc(m.hint)}</span>` : ''}
+                      ${hint ? `<span class="opt-item-hint">${esc(hint)}</span>` : ''}
                     </span>
                     ${isActive ? icon('check', 15) : ''}
                   </button>`;
@@ -2549,17 +2594,18 @@
         } else if (ui.sheet === 'options' && session) {
           title = 'Chat-Optionen';
           const prov = activeProviderMeta(session);
-          const efforts = prov?.efforts || [];
+          const currentModel = activeModelMeta(session, prov);
+          const efforts = session.chatMode === 'image' ? [] : (currentModel?.efforts || []);
           const modes = prov?.modes || [];
-          const speeds = prov?.speeds || [];
+          const speedTiers = session.chatMode === 'image' ? [] : (currentModel?.speedTiers || []);
           const projects = remote?.projects || [];
 
           body = `
             ${efforts.length ? `<div class="sheet-section">
               <div class="sheet-sec-title">Denktiefe (Effort)</div>
               <div class="chip-grid">
-                <button class="pill-choice ${!session.effort ? 'active' : ''}" data-set-effort="">Standard</button>
-                ${efforts.map((e) => `<button class="pill-choice ${session.effort === e ? 'active' : ''}" data-set-effort="${esc(e)}">${esc(e)}</button>`).join('')}
+                <button class="pill-choice ${!session.effort ? 'active' : ''}" data-set-effort="">Auto</button>
+                ${efforts.map((e) => `<button class="pill-choice ${session.effort === e ? 'active' : ''}" data-set-effort="${esc(e)}">${esc(effortLabelOf(session.provider, e))}</button>`).join('')}
               </div>
             </div>` : ''}
             ${modes.length ? `<div class="sheet-section">
@@ -2574,13 +2620,14 @@
                 </button>`).join('')}
               </div>
             </div>` : ''}
-            ${speeds.length ? `<div class="sheet-section">
+            ${speedTiers.length ? `<div class="sheet-section">
               <div class="sheet-sec-title">Geschwindigkeit</div>
               <div class="chip-grid">
-                ${speeds.map((sp) => `<button class="pill-choice ${(session.speed || 'normal') === sp ? 'active' : ''}" data-set-speed="${esc(sp)}">${esc(sp)}</button>`).join('')}
+                <button class="pill-choice ${!session.speed ? 'active' : ''}" data-set-speed="">Standard</button>
+                ${speedTiers.map((tier) => `<button class="pill-choice ${session.speed === tier.id ? 'active' : ''}" data-set-speed="${esc(tier.id)}">${esc(tier.name)}</button>`).join('')}
               </div>
             </div>` : ''}
-            ${prov?.ultracode ? `<div class="card">
+            ${prov?.supportsUltracode ? `<div class="card">
               <div class="switch-row">
                 <div class="switch-text">
                   <div class="switch-title">Ultracode</div>
@@ -3132,9 +3179,9 @@
           if (!s) return;
           const prov = target.dataset.pickProvider;
           const modelId = target.dataset.pickModel;
-          const kind = target.dataset.pickKind;
-          const cmd = kind === 'image'
-            ? { type: 'set_model', sessionId: s.id, provider: prov, model: s.model || '', imageGen: modelId }
+          const imageEngine = target.dataset.pickImageEngine;
+          const cmd = imageEngine
+            ? { type: 'set_model', sessionId: s.id, provider: prov, model: modelId, imageGen: imageEngine }
             : { type: 'set_model', sessionId: s.id, provider: prov, model: modelId };
           await sendCommand(cmd);
           ui.sheet = null;
@@ -3166,10 +3213,11 @@
           return;
         }
 
-        if (target.dataset.setSpeed) {
+        if (target.dataset.setSpeed !== undefined) {
           const s = activeSession();
           if (!s) return;
-          await sendCommand({ type: 'set_speed', sessionId: s.id, speed: target.dataset.setSpeed });
+          const speed = target.dataset.setSpeed || undefined;
+          await sendCommand({ type: 'set_speed', sessionId: s.id, speed });
           return;
         }
 
