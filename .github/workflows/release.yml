@@ -191,8 +191,126 @@ jobs:
             release/*.dmg
             release/*.zip
 
+  build-remote:
+    needs: meta
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="${SDK_DIR}"
+          export ANDROID_SDK_ROOT="${SDK_DIR}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          if [[ -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "${SDK_DIR}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [[ -z "${SDKMANAGER}" || ! -x "${SDKMANAGER}" ]]; then
+            echo "sdkmanager not found under ${SDK_DIR}/cmdline-tools" >&2
+            exit 1
+          fi
+
+          set +o pipefail
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_DIR}" --licenses >/dev/null || true
+          set -o pipefail
+
+          PACKAGES=()
+          [[ -d "${SDK_DIR}/platforms/android-35" ]] || PACKAGES+=("platforms;android-35")
+          [[ -d "${SDK_DIR}/build-tools/35.0.0" ]] || PACKAGES+=("build-tools;35.0.0")
+
+          NDK_DIR="$(find "${SDK_DIR}/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "${NDK_DIR}" || ! -x "${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" ]]; then
+            PACKAGES+=("ndk;27.2.12479018")
+            NDK_DIR="${SDK_DIR}/ndk/27.2.12479018"
+          fi
+
+          if (( ${#PACKAGES[@]} > 0 )); then
+            "${SDKMANAGER}" --sdk_root="${SDK_DIR}" --install "${PACKAGES[@]}"
+          fi
+
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Setup Rust & Android Targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: 'rustfmt, clippy'
+          targets: 'aarch64-linux-android,x86_64-linux-android'
+
+      - name: Cache Cargo & Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-quorum-remote-${{ hashFiles('mobile/quorum-remote/rust/Cargo.lock', 'native/quorum-relay/Cargo.lock', 'mobile/quorum-remote/android/**/*.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-quorum-remote-
+
+      - name: Verify & Build Quorum Relay
+        run: |
+          for crate in native/quorum-relay mobile/quorum-remote/rust; do
+            cargo fmt --manifest-path "$crate/Cargo.toml" --check
+            cargo clippy --locked --manifest-path "$crate/Cargo.toml" --all-targets -- -D warnings
+            cargo test --locked --manifest-path "$crate/Cargo.toml"
+          done
+          cargo build --locked --release --manifest-path native/quorum-relay/Cargo.toml
+
+      - name: Build Quorum Remote Android APK
+        env:
+          BUILD_TYPE: 'release'
+          ANDROID_TARGETS: 'aarch64-linux-android x86_64-linux-android'
+          QUORUM_VERSION_NAME: ${{ needs.meta.outputs.tag }}
+          QUORUM_VERSION_CODE: ${{ github.run_number }}
+          QUORUM_KEYSTORE_PATH: ${{ secrets.QUORUM_KEYSTORE_PATH }}
+          QUORUM_KEYSTORE_PASSWORD: ${{ secrets.QUORUM_KEYSTORE_PASSWORD }}
+          QUORUM_KEY_ALIAS: ${{ secrets.QUORUM_KEY_ALIAS }}
+          QUORUM_KEY_PASSWORD: ${{ secrets.QUORUM_KEY_PASSWORD }}
+        run: |
+          chmod +x mobile/quorum-remote/scripts/build-android.sh
+          ./mobile/quorum-remote/scripts/build-android.sh
+          unzip -l mobile/quorum-remote/dist/Quorum-Remote-android.apk | grep "lib/arm64-v8a/libquorum_remote.so"
+          unzip -l mobile/quorum-remote/dist/Quorum-Remote-android.apk | grep "lib/x86_64/libquorum_remote.so"
+
+      - name: Stage Remote Release Assets
+        env:
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          mkdir -p release
+          cp mobile/quorum-remote/dist/Quorum-Remote-android.apk "release/Quorum-Remote-${RELEASE_TAG}-android.apk"
+          cp native/quorum-relay/target/release/quorum-relay "release/quorum-relay-${RELEASE_TAG}-linux-x64"
+
+      - name: Upload Remote Packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-remote
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            release/Quorum-Remote-*-android.apk
+            release/quorum-relay-*-linux-x64
+
   publish:
-    needs: [meta, build]
+    needs: [meta, build, build-remote]
     runs-on: ubuntu-latest
 
     steps:

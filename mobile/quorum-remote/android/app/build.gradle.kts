@@ -12,8 +12,8 @@ android {
         applicationId = "dev.quorum.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = System.getenv("QUORUM_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        versionName = System.getenv("QUORUM_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
