@@ -101,6 +101,26 @@ jobs:
           echo "==> Prerelease: $IS_PRERELEASE"
           echo "==> Title: $TITLE"
 
+      - name: Create GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TITLE: ${{ steps.meta.outputs.title }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          PR_ARG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PR_ARG="--prerelease"
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "$TITLE" \
+              --target "$GITHUB_SHA" \
+              --generate-notes \
+              $PR_ARG
+          fi
+
   # The native chat host must be compiled on its target platform, so every OS builds its own packages.
   build:
     needs: meta
@@ -178,18 +198,49 @@ jobs:
         run: |
           npx electron-builder ${{ matrix.package }} --publish never
 
-      - name: Upload Packages
+      - name: Publish Platform Packages to Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+          MATRIX_NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          FILES=(release/*.AppImage release/*.deb release/*.exe release/*.dmg release/*.zip)
+          if (( ${#FILES[@]} == 0 )); then
+            echo "No release packages found for ${MATRIX_NAME}" >&2
+            exit 1
+          fi
+
+          # Publish immediately so users on this OS can update without waiting for other platforms.
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const crypto = require("node:crypto");
+            const lines = process.argv.slice(1).map((file) => {
+              const hash = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+              return `${hash}  ${path.basename(file)}`;
+            });
+            fs.writeFileSync(`checksums-${process.env.MATRIX_NAME}.txt`, lines.join("\n") + "\n");
+          ' "${FILES[@]}"
+
+      - name: Upload Platform Checksums
         uses: actions/upload-artifact@v4
         with:
-          name: packages-${{ matrix.name }}
+          name: checksums-${{ matrix.name }}
           if-no-files-found: error
           retention-days: 3
-          path: |
-            release/*.AppImage
-            release/*.deb
-            release/*.exe
-            release/*.dmg
-            release/*.zip
+          path: checksums-${{ matrix.name }}.txt
 
   build-remote:
     needs: meta
@@ -307,23 +358,37 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/quorum-release.jks"
 
-      - name: Stage Remote Release Assets
+      - name: Publish Remote Packages to Release
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
         run: |
+          set -euo pipefail
           mkdir -p release
-          cp mobile/quorum-remote/dist/Quorum-Remote-android.apk "release/Quorum-Remote-${RELEASE_TAG}-android.apk"
-          cp native/quorum-relay/target/release/quorum-relay "release/quorum-relay-${RELEASE_TAG}-linux-x64"
+          APK_FILE="release/Quorum-Remote-${RELEASE_TAG}-android.apk"
+          RELAY_FILE="release/quorum-relay-${RELEASE_TAG}-linux-x64"
+          cp mobile/quorum-remote/dist/Quorum-Remote-android.apk "$APK_FILE"
+          cp native/quorum-relay/target/release/quorum-relay "$RELAY_FILE"
 
-      - name: Upload Remote Packages
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" "$APK_FILE" "$RELAY_FILE" --clobber; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+          (cd release && sha256sum "Quorum-Remote-${RELEASE_TAG}-android.apk" "quorum-relay-${RELEASE_TAG}-linux-x64") > checksums-remote.txt
+
+      - name: Upload Remote Checksums
         uses: actions/upload-artifact@v4
         with:
-          name: packages-remote
+          name: checksums-remote
           if-no-files-found: error
           retention-days: 3
-          path: |
-            release/Quorum-Remote-*-android.apk
-            release/quorum-relay-*-linux-x64
+          path: checksums-remote.txt
 
   publish:
     needs: [meta, build, build-remote]
@@ -333,42 +398,22 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download Packages
+      - name: Download Checksums
         uses: actions/download-artifact@v4
         with:
-          pattern: packages-*
+          pattern: checksums-*
           merge-multiple: true
-          path: release
+          path: checksums
 
-      - name: Generate Checksums
-        run: |
-          cd release
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          cd ..
-
-      - name: Publish GitHub Release
+      - name: Publish Combined SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
         run: |
-          PR_ARG=""
-          if [ "${{ needs.meta.outputs.is_prerelease }}" = "true" ]; then
-            PR_ARG="--prerelease"
-          fi
-
-          TAG="${{ needs.meta.outputs.tag }}"
-          TITLE="${{ needs.meta.outputs.title }}"
-
-          # Release erstellen oder Assets hochladen falls Release existiert
-          gh release create "$TAG" \
-            release/* \
-            --title "$TITLE" \
-            --target "$GITHUB_SHA" \
-            --generate-notes \
-            $PR_ARG || \
-          gh release upload "$TAG" \
-            release/* \
-            --clobber
+          set -euo pipefail
+          cat checksums/checksums-*.txt | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber
 
       - name: Retain only the published dev release
         if: needs.meta.outputs.channel == 'dev'
