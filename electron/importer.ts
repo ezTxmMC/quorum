@@ -208,12 +208,127 @@ async function loadCodex(file: string): Promise<Message[]> {
   return msgs.filter((x) => x.blocks.length);
 }
 
+// ---- Kimi Code -----------------------------------------------------------------------------------
+
+const kimiIndex = () => join(homedir(), '.kimi-code', 'session_index.jsonl');
+
+function kimiTextParts(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((b: any) => b?.type === 'text' && typeof b.text === 'string')
+    .map((b: any) => b.text)
+    .join('\n')
+    .trim();
+}
+
+async function listKimi(): Promise<ImportEntry[]> {
+  const out: ImportEntry[] = [];
+  let raw = '';
+  try { raw = await fsp.readFile(kimiIndex(), 'utf8'); } catch { return out; }
+  const seen = new Set<string>();
+  const entries = raw.split('\n').map(safe).filter((e): e is Record<string, any> => Boolean(e?.sessionId && e?.sessionDir));
+  for (const idx of entries) {
+    await tick();
+    const sessionId = String(idx.sessionId);
+    if (seen.has(sessionId)) continue;
+    seen.add(sessionId);
+    const wireFile = join(String(idx.sessionDir), 'agents', 'main', 'wire.jsonl');
+    let title = '';
+    const lines = await readHead(wireFile);
+    for (const l of lines) {
+      const ev = safe(l);
+      if (ev?.type !== 'context.append_message') continue;
+      const msg = ev.message;
+      if (msg?.role !== 'user' || msg?.origin?.kind !== 'user') continue;
+      const text = kimiTextParts(msg.content);
+      if (text && !text.startsWith('<system-reminder>')) {
+        title = clip(text);
+        break;
+      }
+    }
+    if (!title || isHubPrompt(title)) continue;
+    let updatedAt = Date.now();
+    try { const st = await fsp.stat(wireFile); updatedAt = st.mtimeMs; } catch { continue; }
+    out.push({ provider: 'kimi', sessionId, cwd: String(idx.workDir || homedir()), title, updatedAt, file: wireFile });
+  }
+  return out;
+}
+
+async function loadKimi(file: string): Promise<Message[]> {
+  const msgs: Message[] = [];
+  let cur: Message | null = null;
+  const toolIdx = new Map<string, Block & { kind: 'tool' }>();
+  let content = '';
+  try { content = await fsp.readFile(file, 'utf8'); } catch { return []; }
+  for (const l of content.split('\n')) {
+    const ev = safe(l);
+    if (ev?.type !== 'context.append_message') continue;
+    const msg = ev.message;
+    if (!msg || typeof msg !== 'object') continue;
+    const ts = typeof ev.time === 'number' ? ev.time : Date.now();
+    if (msg.role === 'user') {
+      if (msg.origin?.kind !== 'user') continue;
+      const text = kimiTextParts(msg.content);
+      if (!text || text.startsWith('<system-reminder>')) continue;
+      cur = null;
+      msgs.push({ id: randomUUID(), role: 'user', blocks: [{ kind: 'text', text }], createdAt: ts });
+      continue;
+    }
+    if (msg.role === 'tool') {
+      const toolId = String(msg.toolCallId ?? msg.tool_call_id ?? '');
+      const existing = toolId ? toolIdx.get(toolId) : undefined;
+      if (existing) {
+        existing.running = false;
+        existing.isError = Boolean(msg.isError ?? msg.is_error);
+        existing.output = kimiTextParts(msg.content);
+      }
+      continue;
+    }
+    if (msg.role === 'assistant') {
+      if (!cur) {
+        cur = { id: randomUUID(), role: 'assistant', provider: 'kimi', blocks: [], createdAt: ts };
+        msgs.push(cur);
+      }
+      if (typeof msg.reasoning_content === 'string' && msg.reasoning_content.trim()) {
+        cur.blocks.push({ kind: 'thinking', text: msg.reasoning_content });
+      }
+      if (Array.isArray(msg.content)) {
+        for (const b of msg.content) {
+          if ((b?.type === 'think' || b?.type === 'thinking') && typeof (b.think ?? b.thinking ?? b.text) === 'string') {
+            cur.blocks.push({ kind: 'thinking', text: String(b.think ?? b.thinking ?? b.text) });
+          } else if (b?.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+            cur.blocks.push({ kind: 'text', text: b.text });
+          }
+        }
+      } else if (typeof msg.content === 'string' && msg.content.trim()) {
+        cur.blocks.push({ kind: 'text', text: msg.content });
+      }
+      const calls = Array.isArray(msg.toolCalls) ? msg.toolCalls : Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+      for (const call of calls) {
+        const id = String(call?.id ?? randomUUID());
+        const name = String(call?.function?.name ?? call?.name ?? 'tool');
+        const rawArgs = call?.function?.arguments ?? call?.arguments ?? call?.input;
+        let input: unknown = rawArgs;
+        if (typeof rawArgs === 'string') {
+          try { input = JSON.parse(rawArgs); } catch { input = rawArgs; }
+        }
+        const tb: Block & { kind: 'tool' } = { kind: 'tool', id, name, input, running: false };
+        cur.blocks.push(tb);
+        toolIdx.set(id, tb);
+      }
+    }
+  }
+  return msgs.filter((x) => x.blocks.length);
+}
+
 // ---- API -----------------------------------------------------------------------------------------
 
 export async function listImportable(): Promise<ImportEntry[]> {
   let all: ImportEntry[] = [];
   try { all = all.concat(await listClaude()); } catch { /* ignorieren */ }
   try { all = all.concat(await listCodex()); } catch { /* ignorieren */ }
+  try { all = all.concat(await listKimi()); } catch { /* ignorieren */ }
   return all.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 600);
 }
 
@@ -222,7 +337,12 @@ export async function loadImportable(entries: ImportEntry[]): Promise<ImportedSe
   for (const e of entries) {
     await tick();
     try {
-      const messages = (e.provider as ProviderId) === 'claude' ? await loadClaude(e.file) : await loadCodex(e.file);
+      const provider = e.provider as ProviderId;
+      const messages = provider === 'claude'
+        ? await loadClaude(e.file)
+        : provider === 'kimi'
+          ? await loadKimi(e.file)
+          : await loadCodex(e.file);
       if (messages.length) out.push({ entry: e, messages });
     } catch { /* defekte Datei überspringen */ }
   }

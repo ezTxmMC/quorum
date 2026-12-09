@@ -11,10 +11,19 @@ export function kimiAlias(id: string): string {
   return legacy ? `kimi-code/${legacy[1]}` : id;
 }
 
+function modelRank(alias: string, legacy: boolean): number {
+  if (legacy) return 90;
+  if (alias === 'kimi-code/k3.1-pro') return 1;
+  if (alias === 'kimi-code/k3.1-pro-highspeed') return 2;
+  if (alias === 'kimi-code/kimi-for-coding') return 3;
+  if (alias === 'kimi-code/kimi-for-coding-highspeed') return 4;
+  return 20;
+}
+
 /**
  * Liest die Modell-Aliase aus `kimi provider list --json`. Die Ausgabe enthält auch Zugangsdaten der Anbieter –
  * deshalb wird ausschließlich der Abschnitt `models` ausgewertet.
- * Effort-Stufen bleiben leer: die CLI nimmt sie nur aus ihrer config.toml, nicht pro Aufruf.
+ * Effort-Stufen bleiben leer: die CLI nimmt sie im Prompt-Modus nur aus ihrer config.toml, nicht pro Aufruf.
  */
 export function parseKimiModels(json: string): ModelInfo[] {
   let models: Record<string, KimiModelEntry>;
@@ -24,11 +33,17 @@ export function parseKimiModels(json: string): ModelInfo[] {
     return [];
   }
   const providers = new Set(Object.values(models).map((entry) => String(entry.provider ?? '')));
-  return Object.entries(models).map(([alias, entry]) => {
-    const name = typeof entry.displayName === 'string' && entry.displayName ? entry.displayName : alias;
-    const label = /^k\d/i.test(name) ? `Kimi ${name}` : name;
-    // Nur bei mehreren eingerichteten Anbietern nach Anbieter gruppieren – sonst wäre die Überschrift bloß Rauschen.
-    const group = providers.size > 1 ? String(entry.provider ?? '').replace(/^managed:/, '') : undefined;
-    return { id: alias, label, efforts: [], group };
-  });
+  return Object.entries(models)
+    .map(([alias, entry]) => {
+      const name = typeof entry.displayName === 'string' && entry.displayName ? entry.displayName : alias;
+      const legacy = /\(retiring\b/i.test(name);
+      const cleanName = name.replace(/\s*\(retiring[^)]*\)/i, '').trim();
+      const label = /^k\d/i.test(cleanName) ? `Kimi ${cleanName}` : cleanName;
+      // Nur bei mehreren eingerichteten Anbietern nach Anbieter gruppieren – sonst wäre die Überschrift bloß Rauschen.
+      const group = providers.size > 1 ? String(entry.provider ?? '').replace(/^managed:/, '') : undefined;
+      return legacy
+        ? { id: alias, label, efforts: [], group, legacy: true }
+        : { id: alias, label, efforts: [], group };
+    })
+    .sort((a, b) => modelRank(a.id, Boolean(a.legacy)) - modelRank(b.id, Boolean(b.legacy)));
 }

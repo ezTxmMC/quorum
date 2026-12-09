@@ -86,6 +86,11 @@ export class KimiParser implements LineParser {
     const role = asString(record.role);
     const type = asString(record.type) ?? asString(record.event);
 
+    // Kimi 2.7+ emits meta frames (`system.version`, `session.resume_hint`) whose `content` is only a CLI hint.
+    if (role === 'meta') {
+      return events;
+    }
+
     if (type === 'error' || record.error) {
       const errorObj = asObject(record.error);
       const message = asString(errorObj?.message) ?? asString(record.message) ?? asString(record.error) ?? 'Kimi Code Fehler';
@@ -127,11 +132,12 @@ export class KimiParser implements LineParser {
 
     if (type === 'assistant' || role === 'assistant') {
       const message = asObject(record.message) ?? record;
-      this.collectContent(message.content, events);
-      const reasoning = asString(message.reasoning_content);
+      const reasoning = asString(message.reasoning_content) ?? asString(message.reasoning) ?? asString(record.reasoning_content);
       if (reasoning) {
         events.push({ type: 'thinking', delta: reasoning });
       }
+      this.collectContent(message.content, events);
+      this.collectToolCalls(message.tool_calls ?? record.tool_calls, events);
       this.collectUsage(record, events);
       return events;
     }
@@ -204,6 +210,18 @@ export class KimiParser implements LineParser {
     }
   }
 
+  private collectToolCalls(toolCalls: unknown, events: HubEvent[]): void {
+    if (!Array.isArray(toolCalls)) {
+      return;
+    }
+    for (const item of toolCalls) {
+      const call = asObject(item);
+      if (call) {
+        this.collectToolStart(call, events);
+      }
+    }
+  }
+
   private collectToolStart(record: JsonObject, events: HubEvent[]): void {
     const id = asString(record.id) ?? asString(record.tool_call_id) ?? `tool-${this.tools.size + 1}`;
     if (this.tools.has(id)) {
@@ -212,7 +230,15 @@ export class KimiParser implements LineParser {
     this.tools.add(id);
     const fn = asObject(record.function);
     const name = asString(record.name) ?? asString(fn?.name) ?? 'tool';
-    const input = record.input ?? record.arguments ?? fn?.arguments;
+    const rawInput = record.input ?? record.arguments ?? fn?.arguments;
+    let input: unknown = rawInput;
+    if (typeof rawInput === 'string') {
+      try {
+        input = JSON.parse(rawInput);
+      } catch {
+        input = rawInput;
+      }
+    }
     events.push({ type: 'tool_start', id, name, input });
   }
 
@@ -232,9 +258,9 @@ export class KimiParser implements LineParser {
     if (!usage) {
       return;
     }
-    const inputTokens = asNumber(usage.input_tokens) ?? asNumber(usage.prompt_tokens);
-    const outputTokens = asNumber(usage.output_tokens) ?? asNumber(usage.completion_tokens);
-    const cachedTokens = asNumber(usage.cache_read_input_tokens) ?? asNumber(usage.cached_tokens);
+    const inputTokens = asNumber(usage.input_tokens) ?? asNumber(usage.prompt_tokens) ?? asNumber(usage.inputOther);
+    const outputTokens = asNumber(usage.output_tokens) ?? asNumber(usage.completion_tokens) ?? asNumber(usage.output);
+    const cachedTokens = asNumber(usage.cache_read_input_tokens) ?? asNumber(usage.cached_tokens) ?? asNumber(usage.inputCacheRead);
     const costUsd = asNumber(record.total_cost_usd) ?? asNumber(record.cost_usd);
     const durationMs = asNumber(record.duration_ms);
     const turns = asNumber(record.num_turns);

@@ -18,20 +18,22 @@ assert.equal(canonicalModel('kimi', 'kimi-code/k3'), 'kimi-code/k3');
 assert.equal(canonicalModel('api', 'kimi-k3.1-pro'), 'kimi-k3.1-pro', 'the Moonshot API keeps its own ids');
 
 const listed = parseKimiModels(JSON.stringify({ providers: { 'managed:kimi-code': { apiKey: 'secret' } }, models: {
-  'kimi-code/k3.1-pro': { provider: 'managed:kimi-code', model: 'k3.1-pro', displayName: 'K3.1 Pro', supportEfforts: ['low', 'high'] },
+  'kimi-code/k3': { provider: 'managed:kimi-code', model: 'k3', displayName: 'K3 (Retiring Dec 18)' },
   'kimi-code/kimi-for-coding': { provider: 'managed:kimi-code', model: 'kimi-for-coding', displayName: 'K2.8 Preview' },
+  'kimi-code/k3.1-pro': { provider: 'managed:kimi-code', model: 'k3.1-pro', displayName: 'K3.1 Pro', supportEfforts: ['low', 'high'] },
   'custom/x': { provider: 'managed:kimi-code', model: 'x' },
 } }));
 assert.deepEqual(listed, [
   { id: 'kimi-code/k3.1-pro', label: 'Kimi K3.1 Pro', efforts: [], group: undefined },
   { id: 'kimi-code/kimi-for-coding', label: 'Kimi K2.8 Preview', efforts: [], group: undefined },
   { id: 'custom/x', label: 'custom/x', efforts: [], group: undefined },
+  { id: 'kimi-code/k3', label: 'Kimi K3', efforts: [], group: undefined, legacy: true },
 ]);
 assert.ok(!JSON.stringify(listed).includes('secret'), 'credentials never leave the parser');
 assert.deepEqual(parseKimiModels('not json'), []);
 assert.equal(parseKimiModels(JSON.stringify({ models: { a: { provider: 'managed:one' }, b: { provider: 'two' } } }))[0].group, 'one', 'several providers are grouped');
 const dynamic = { kimi: { installed: true, models: listed } };
-assert.deepEqual(modelChoices('kimi', dynamic).map((model) => model.id), ['kimi-code/k3.1-pro', 'kimi-code/kimi-for-coding', 'custom/x'], 'the CLI list replaces the built-in fallback');
+assert.deepEqual(modelChoices('kimi', dynamic).map((model) => model.id), ['kimi-code/k3.1-pro', 'kimi-code/kimi-for-coding', 'custom/x', 'kimi-code/k3'], 'the CLI list replaces the built-in fallback');
 assert.ok(modelChoices('kimi', {}).some((model) => model.id === 'kimi-code/k3'), 'fallback list without the CLI');
 assert.deepEqual(modesFor('kimi'), ['ask'], 'prompt mode accepts no permission flags');
 
@@ -102,5 +104,21 @@ assert.ok(events.some((event) => event.type === 'tool_start' && event.id === 'ca
 assert.ok(events.some((event) => event.type === 'tool_end' && event.id === 'call-1' && event.output === 'ok' && !event.isError));
 assert.ok(events.some((event) => event.type === 'text' && event.delta === 'Done!'));
 assert.ok(events.some((event) => event.type === 'usage' && event.inputTokens === 120 && event.outputTokens === 45 && event.cachedTokens === 20));
+
+// Real Kimi Code 2.7.3 stream-json wire format: meta frames, OpenAI-style tool_calls with JSON string arguments, role="tool" and resume_hint.
+const parser27 = new KimiParser();
+const events27 = [
+  ...parser27.push(JSON.stringify({ role: 'meta', type: 'system.version', version: '2.7.3' })),
+  ...parser27.push(JSON.stringify({ role: 'assistant', tool_calls: [{ type: 'function', id: 'tool_abc', function: { name: 'Read', arguments: '{"path":"/tmp/demo.txt"}' } }] })),
+  ...parser27.push(JSON.stringify({ role: 'tool', tool_call_id: 'tool_abc', content: '1\thello kimi' })),
+  ...parser27.push(JSON.stringify({ role: 'assistant', content: 'HELLO KIMI' })),
+  ...parser27.push(JSON.stringify({ role: 'meta', type: 'session.resume_hint', session_id: 'session_real_1', content: 'To resume this session: kimi -r session_real_1' })),
+  ...parser27.end(),
+];
+assert.ok(events27.some((event) => event.type === 'tool_start' && event.id === 'tool_abc' && event.name === 'Read' && event.input?.path === '/tmp/demo.txt'));
+assert.ok(events27.some((event) => event.type === 'tool_end' && event.id === 'tool_abc' && event.output === '1\thello kimi' && !event.isError));
+assert.ok(events27.some((event) => event.type === 'text' && event.delta === 'HELLO KIMI'));
+assert.ok(events27.some((event) => event.type === 'session' && event.sessionId === 'session_real_1'));
+assert.ok(!events27.some((event) => event.type === 'text' && event.delta.includes('To resume this session')), 'meta resume_hint must never render as assistant text');
 
 console.log('Kimi AI & Kimi Code checks passed.');

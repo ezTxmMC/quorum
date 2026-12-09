@@ -182,6 +182,7 @@ export const PROVIDERS: Record<ProviderId, ProviderMeta> = {
       { id: 'models', label: 'Anbieter & Modelle', icon: 'lucide:cpu', args: ['provider', 'list'], hint: 'kimi provider list' },
       { id: 'sessions', label: 'Sitzungen', icon: 'lucide:history', args: ['session', 'list'], hint: 'kimi session list' },
       { id: 'doctor', label: 'Konfiguration prüfen', icon: 'lucide:stethoscope', args: ['doctor'], hint: 'kimi doctor' },
+      { id: 'upgrade', label: 'CLI aktualisieren', icon: 'lucide:arrow-up-circle', args: ['upgrade'], hint: 'kimi upgrade' },
       { id: 'version', label: 'Version', icon: 'lucide:tag', args: ['--version'], hint: 'kimi --version' },
     ],
     features: ['Streaming (stream-json)', 'Kimi K3 / K3.1 Pro (1M Kontext)', 'Modellliste aus der CLI (kimi provider list)', 'Dateien & Shell-Tools', 'Session fortsetzen (--session / --continue)', 'MCP-Server', 'ACP-Kompatibel (kimi acp)'],
@@ -323,7 +324,9 @@ export function defaultVisibleModel(
 export const KIMI_MODELS: ModelInfo[] = [
   { id: 'kimi-code/k3.1-pro', label: 'Kimi K3.1 Pro', efforts: [] },
   { id: 'kimi-code/k3.1-pro-highspeed', label: 'Kimi K3.1 Pro Highspeed', efforts: [] },
-  { id: 'kimi-code/k3', label: 'Kimi K3', efforts: [] },
+  { id: 'kimi-code/kimi-for-coding', label: 'Kimi K2.8 Preview', efforts: [] },
+  { id: 'kimi-code/kimi-for-coding-highspeed', label: 'Kimi K2.7 Code Highspeed', efforts: [] },
+  { id: 'kimi-code/k3', label: 'Kimi K3', efforts: [], legacy: true },
   { id: 'kimi-code/k3-256k', label: 'Kimi K3 256K', efforts: [], legacy: true },
 ];
 
