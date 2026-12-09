@@ -158,28 +158,96 @@ jobs:
             cargo test --locked --manifest-path "$crate/Cargo.toml"
           done
 
-  # Every OS compiles its native chat host and packages, then uploads directly to the pre-created release.
-  build-desktop:
+  # Linux is the primary release target; it publishes directly and unblocks finalization immediately.
+  build-linux:
+    name: Desktop (linux-x64)
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Update package.json version
+        run: npm version "${{ needs.meta.outputs.tag }}" --no-git-tag-version --allow-same-version
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Build Icons & Assets
+        run: npm run icons
+
+      - name: Build Web, Electron & Native Binaries
+        run: npm run build
+
+      - name: Build Linux Packages
+        run: npx electron-builder --linux AppImage deb --x64 --publish never
+
+      - name: Publish Linux Packages to Release
+        if: needs.meta.outputs.should_publish == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          FILES=(release/*.AppImage release/*.deb)
+          if (( ${#FILES[@]} == 0 )); then
+            echo "No Linux release packages found" >&2
+            exit 1
+          fi
+
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+          (cd release && sha256sum *.AppImage *.deb) > checksums-linux-x64.txt
+
+      - name: Upload Linux Checksums
+        if: needs.meta.outputs.should_publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: checksums-linux-x64
+          if-no-files-found: error
+          retention-days: 3
+          path: checksums-linux-x64.txt
+
+  # Windows and macOS build in parallel and upload directly into the same release without blocking Linux or dev-cleanup.
+  build-desktop-other:
     name: Desktop (${{ matrix.name }})
     needs: meta
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x64
-            os: ubuntu-latest
-            package: --linux AppImage deb --x64
-            optional: false
           - name: windows-x64
             os: windows-latest
             package: --win nsis zip --x64
-            optional: true
           - name: macos-arm64
-            os: macos-26
+            os: macos-latest
             package: --mac dmg zip --arm64
-            optional: true
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional }}
+    continue-on-error: true
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -221,13 +289,12 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          FILES=(release/*.AppImage release/*.deb release/*.exe release/*.dmg release/*.zip)
+          FILES=(release/*.exe release/*.dmg release/*.zip)
           if (( ${#FILES[@]} == 0 )); then
             echo "No release packages found for ${MATRIX_NAME}" >&2
             exit 1
           fi
 
-          # Upload immediately so Linux/Windows/macOS users can update without waiting for other platforms.
           for attempt in 1 2 3; do
             if gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber; then
               break
@@ -237,26 +304,6 @@ jobs:
             fi
             sleep $((attempt * 5))
           done
-
-          node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const crypto = require("node:crypto");
-            const lines = process.argv.slice(1).map((file) => {
-              const hash = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-              return `${hash}  ${path.basename(file)}`;
-            });
-            fs.writeFileSync(`checksums-${process.env.MATRIX_NAME}.txt`, lines.join("\n") + "\n");
-          ' "${FILES[@]}"
-
-      - name: Upload Platform Checksums
-        if: needs.meta.outputs.should_publish == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: checksums-${{ matrix.name }}
-          if-no-files-found: error
-          retention-days: 3
-          path: checksums-${{ matrix.name }}.txt
 
   build-remote:
     name: Remote (Android APK & Relay)
@@ -438,9 +485,8 @@ jobs:
 
   publish:
     name: Finalize Release & Prune Old Dev Builds
-    needs: [meta, build-desktop, build-remote]
-    # Run even if an optional matrix leg (Windows/macOS) was cancelled; pruneDevReleases verifies required assets before deleting anything.
-    if: always() && needs.meta.outputs.should_publish == 'true' && needs.meta.result == 'success' && needs.build-desktop.result != 'failure' && needs.build-remote.result == 'success'
+    needs: [meta, build-linux, build-remote]
+    if: needs.meta.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
 
     steps:
