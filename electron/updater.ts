@@ -10,7 +10,7 @@ import { isNewerVersion, parseReleaseTag } from '../shared/updater-version';
 import { dataDir } from './store';
 
 const GITHUB_REPO = 'ezTxmMC/quorum';
-const API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`;
+const API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`;
 let lastEtag: string | undefined;
 let cachedReleases: RawRelease[] | undefined;
 

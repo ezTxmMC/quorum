@@ -99,7 +99,7 @@ fn release_matches_channel(release: &GitHubRelease, channel: &str) -> bool {
     }
 }
 
-pub fn is_newer_version(current_tag: &str, candidate_tag: &str) -> bool {
+pub fn is_newer_version(current_tag: &str, candidate_tag: &str, channel: &str) -> bool {
     let current_norm = current_tag.trim().trim_start_matches(['v', 'V']);
     let candidate_norm = candidate_tag.trim().trim_start_matches(['v', 'V']);
     if current_norm.eq_ignore_ascii_case(candidate_norm) {
@@ -112,18 +112,20 @@ pub fn is_newer_version(current_tag: &str, candidate_tag: &str) -> bool {
     match (cand.major, cand.minor, cand.patch).cmp(&(cur.major, cur.minor, cur.patch)) {
         Ordering::Greater => true,
         Ordering::Less => false,
-        Ordering::Equal => match cand.rank.cmp(&cur.rank) {
-            Ordering::Greater => true,
-            Ordering::Less => false,
-            Ordering::Equal => {
+        Ordering::Equal => {
+            if cand.rank == cur.rank {
                 // Dev builds embed commit hashes (not monotonic numbers), so any distinct newer release tag counts.
                 if cand.rank == 1 {
-                    cand.pre_label != cur.pre_label
-                } else {
-                    cand.pre_label > cur.pre_label
+                    return cand.pre_label != cur.pre_label;
                 }
+                return cand.pre_label > cur.pre_label;
             }
-        },
+            // Explicit channel switch (e.g. from 1.0.0 to 1.0.0-beta.1 or 1.0.0-dev.*) is allowed on the same base version.
+            if channel == "dev" || channel == "beta" {
+                return true;
+            }
+            cand.rank > cur.rank
+        }
     }
 }
 
@@ -146,7 +148,7 @@ pub async fn check_for_update(
             continue;
         };
 
-        if !is_newer_version(current_version, &release.tag_name) {
+        if !is_newer_version(current_version, &release.tag_name, channel) {
             return Ok(None);
         }
 
@@ -651,12 +653,23 @@ mod tests {
 
     #[test]
     fn compares_release_and_prerelease_versions() {
-        assert!(is_newer_version("1.0.0", "1.0.1"));
-        assert!(is_newer_version("1.0.0-beta.1", "1.0.0"));
-        assert!(is_newer_version("1.0.0-dev.aaaa1111", "1.0.0-dev.bbbb2222"));
-        assert!(!is_newer_version("1.0.0", "1.0.0"));
-        assert!(!is_newer_version("1.1.0", "1.0.9"));
-        assert!(!is_newer_version("1.0.0", "1.0.0-dev.12345678"));
+        assert!(is_newer_version("1.0.0", "1.0.1", "release"));
+        assert!(is_newer_version("1.0.0-beta.1", "1.0.0", "release"));
+        assert!(is_newer_version("1.0.0", "1.0.0-beta.1", "beta"));
+        assert!(!is_newer_version("1.0.0-beta.1", "1.0.0-beta.1", "beta"));
+        assert!(is_newer_version(
+            "1.0.0-dev.aaaa1111",
+            "1.0.0-dev.bbbb2222",
+            "dev"
+        ));
+        assert!(is_newer_version(
+            "1.0.0-beta.1",
+            "1.0.0-dev.bbbb2222",
+            "dev"
+        ));
+        assert!(!is_newer_version("1.0.0", "1.0.0", "release"));
+        assert!(!is_newer_version("1.1.0", "1.0.9", "release"));
+        assert!(!is_newer_version("1.0.0", "1.0.0-dev.12345678", "release"));
     }
 
     #[test]

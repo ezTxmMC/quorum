@@ -284,7 +284,9 @@ try {
   assert.equal(isNewerVersion('1.0.0-release.1', '1.0.0', 'release'), true);
   assert.equal(isNewerVersion('v1.0.0', '1.0.0-dev.1faa5830', 'release'), true);
   assert.equal(isNewerVersion('v1.0.0', '1.0.0-beta.4', 'release'), true);
-  assert.equal(isNewerVersion('1.0.0-beta.2', '1.0.0', 'beta'), false);
+  assert.equal(isNewerVersion('1.0.0-beta.1', '1.0.0', 'beta'), true);
+  assert.equal(isNewerVersion('1.0.0-beta.1', '1.0.0-beta.1', 'beta'), false);
+  assert.equal(isNewerVersion('0.9.9-beta.2', '1.0.0', 'beta'), false);
   assert.equal(isNewerVersion('1.0.1-beta.1', '1.0.0', 'beta'), true);
   assert.equal(isNewerVersion('1.0.0-beta.5', '1.0.0-beta.4', 'beta'), true);
   assert.equal(isNewerVersion('1.0.0-dev.aaaaaaaa', '1.0.0-dev.bbbbbbbb', 'dev'), true);

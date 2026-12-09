@@ -73,10 +73,7 @@ export function isNewerVersion(remoteTag: string, currentVersion: string, target
   }
 
   if (targetChannel === 'beta') {
-    if (remote.channel === 'release') {
-      return baseDiff >= 0;
-    }
-    return current.channel === 'dev' ? baseDiff >= 0 : baseDiff > 0;
+    return baseDiff >= 0;
   }
 
   return baseDiff >= 0;
