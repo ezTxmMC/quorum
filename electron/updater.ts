@@ -353,13 +353,13 @@ async function desktopIntegrationSettled(appImage: string, since: number): Promi
   if (!starters.length || !(await integrationDaemonRuns())) {
     return;
   }
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + 1_000;
   while (Date.now() < deadline) {
     const stats = await Promise.all(starters.map((file) => fsp.stat(file).catch(() => undefined)));
     if (stats.some((stat) => stat && stat.mtimeMs >= since)) {
       return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
@@ -464,7 +464,7 @@ async function installAppImage(filePath: string, language: string): Promise<bool
     const relaunchScript = join(dataDir(), 'updates', 'apply-update.sh');
     const scriptContent = `#!/usr/bin/env bash
 app="$1"; pid="$2"; shift 2
-for _ in $(seq 1 900); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+for _ in $(seq 1 1800); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
 if kill -0 "$pid" 2>/dev/null; then exit 0; fi
 setsid "$app" "$@" >/dev/null 2>&1 &
 `;

@@ -1,4 +1,4 @@
-name: Release & Dev Pipeline
+name: Quorum CI & Release Pipeline
 
 on:
   push:
@@ -8,6 +8,7 @@ on:
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
       - '[0-9]*.[0-9]*.[0-9]*'
+  pull_request:
   workflow_dispatch:
     inputs:
       channel:
@@ -23,16 +24,17 @@ on:
 permissions:
   contents: write
 
-# Serialize publishing and cleanup, including manual and tag-triggered runs.
-# Do not interrupt an upload and leave the previous usable release removed.
+# Serialize publishing and cleanup so releases never race; PRs cancel superseded runs.
 concurrency:
-  group: quorum-releases
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('quorum-pr-{0}', github.head_ref) || 'quorum-releases' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   meta:
+    name: Prepare Release Metadata
     runs-on: ubuntu-latest
     outputs:
+      should_publish: ${{ steps.meta.outputs.should_publish }}
       tag: ${{ steps.meta.outputs.tag }}
       channel: ${{ steps.meta.outputs.channel }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
@@ -52,10 +54,18 @@ jobs:
       - name: Determine Tag, Channel & Release Info
         id: meta
         run: |
-          set -e
-          REF_NAME="${GITHUB_REF_NAME}"
+          set -euo pipefail
           EVENT="${GITHUB_EVENT_NAME}"
+          if [ "$EVENT" = "pull_request" ]; then
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "tag=1.0.0-pr.${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
+            echo "channel=dev" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "title=PR Build" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
+          REF_NAME="${GITHUB_REF_NAME}"
           if [ "$EVENT" = "workflow_dispatch" ]; then
             CHANNEL="${{ inputs.channel }}"
             TAG=$(node scripts/release.ts next "$CHANNEL")
@@ -71,7 +81,6 @@ jobs:
               CHANNEL="release"
             fi
           else
-            # Push auf master/main -> Dev-Channel (jeder erfolgreiche Commit: 1.0.0-dev.<8-commit-chars>)
             CHANNEL="dev"
             TAG=$(node scripts/release.ts next dev)
           fi
@@ -91,17 +100,15 @@ jobs:
             TITLE="Quorum ${TAG}"
           fi
 
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "channel=$CHANNEL" >> $GITHUB_OUTPUT
-          echo "is_prerelease=$IS_PRERELEASE" >> $GITHUB_OUTPUT
-          echo "title=$TITLE" >> $GITHUB_OUTPUT
-
-          echo "==> Target Tag: $TAG"
-          echo "==> Channel: $CHANNEL"
-          echo "==> Prerelease: $IS_PRERELEASE"
-          echo "==> Title: $TITLE"
+          echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          echo "==> Target Tag: $TAG | Channel: $CHANNEL | Prerelease: $IS_PRERELEASE | Title: $TITLE"
 
       - name: Create GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -121,8 +128,39 @@ jobs:
               $PR_ARG
           fi
 
-  # The native chat host must be compiled on its target platform, so every OS builds its own packages.
-  build:
+  ci:
+    name: Lint, Typecheck & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: 'rustfmt, clippy'
+      - uses: biomejs/setup-biome@v2
+        with:
+          version: '2.3.13'
+      - run: npm ci
+      - run: npm run lint && npm run typecheck
+      - run: npm test && npm run test:integration
+      - run: npm run build
+      - run: xvfb-run -a npm run test:ide-ui
+      - run: |
+          for crate in native/chat-host native/quorum-core native/updater native/quorum-relay mobile/quorum-remote/rust; do
+            cargo fmt --manifest-path "$crate/Cargo.toml" --check
+            cargo clippy --locked --manifest-path "$crate/Cargo.toml" --all-targets -- -D warnings
+            cargo test --locked --manifest-path "$crate/Cargo.toml"
+          done
+
+  # Every OS compiles its native chat host and packages, then uploads directly to the pre-created release.
+  build-desktop:
+    name: Desktop (${{ matrix.name }})
     needs: meta
     strategy:
       fail-fast: false
@@ -141,7 +179,6 @@ jobs:
             package: --mac dmg zip --arm64
             optional: true
     runs-on: ${{ matrix.os }}
-    # Windows and macOS packages are new: a failure there must not block the Linux release.
     continue-on-error: ${{ matrix.optional }}
     defaults:
       run:
@@ -161,44 +198,22 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Update package.json version
-        run: |
-          npm version "${{ needs.meta.outputs.tag }}" --no-git-tag-version --allow-same-version
+        run: npm version "${{ needs.meta.outputs.tag }}" --no-git-tag-version --allow-same-version
 
       - name: Install Dependencies
-        run: |
-          npm ci
+        run: npm ci
 
       - name: Build Icons & Assets
-        run: |
-          npm run icons
+        run: npm run icons
 
-      - name: Build Web & Electron
-        run: |
-          npm run build
-
-      - name: Verify Plan and IDE Core
-        if: runner.os == 'Linux'
-        run: |
-          npm run test:plan-core
-          npm run test:plan-cli
-          npm run test:lsp-core
-          npm run test:lsp-servers
-          npm run test:workspace-search
-          npm run test:chat-host
-          npm run test:chat-recovery
-          npm run test:chat-manager
-          npm run test:chat-provider-worker
-          npm run test:chat-lifecycle
-          npm run test:chat-persistence
-          npm run test:chat-runtime
-          cargo fmt --manifest-path native/chat-host/Cargo.toml --check
-          cargo clippy --manifest-path native/chat-host/Cargo.toml --all-targets -- -D warnings
+      - name: Build Web, Electron & Native Binaries
+        run: npm run build
 
       - name: Build Packages
-        run: |
-          npx electron-builder ${{ matrix.package }} --publish never
+        run: npx electron-builder ${{ matrix.package }} --publish never
 
       - name: Publish Platform Packages to Release
+        if: needs.meta.outputs.should_publish == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
@@ -212,7 +227,7 @@ jobs:
             exit 1
           fi
 
-          # Publish immediately so users on this OS can update without waiting for other platforms.
+          # Upload immediately so Linux/Windows/macOS users can update without waiting for other platforms.
           for attempt in 1 2 3; do
             if gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber; then
               break
@@ -235,6 +250,7 @@ jobs:
           ' "${FILES[@]}"
 
       - name: Upload Platform Checksums
+        if: needs.meta.outputs.should_publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: checksums-${{ matrix.name }}
@@ -243,6 +259,7 @@ jobs:
           path: checksums-${{ matrix.name }}.txt
 
   build-remote:
+    name: Remote (Android APK & Relay)
     needs: meta
     runs-on: ubuntu-latest
     defaults:
@@ -302,7 +319,6 @@ jobs:
       - name: Setup Rust & Android Targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: 'rustfmt, clippy'
           targets: 'aarch64-linux-android,x86_64-linux-android'
 
       - name: Cache Cargo & Gradle
@@ -317,14 +333,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-quorum-remote-
 
-      - name: Verify & Build Quorum Relay
-        run: |
-          for crate in native/quorum-relay mobile/quorum-remote/rust; do
-            cargo fmt --manifest-path "$crate/Cargo.toml" --check
-            cargo clippy --locked --manifest-path "$crate/Cargo.toml" --all-targets -- -D warnings
-            cargo test --locked --manifest-path "$crate/Cargo.toml"
-          done
-          cargo build --locked --release --manifest-path native/quorum-relay/Cargo.toml
+      - name: Build Quorum Relay
+        run: cargo build --locked --release --manifest-path native/quorum-relay/Cargo.toml
 
       - name: Prepare Android Release Keystore
         env:
@@ -336,7 +346,7 @@ jobs:
             chmod 600 "${KEYSTORE_FILE}"
             echo "QUORUM_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
           else
-            echo "::warning::QUORUM_KEYSTORE_BASE64 secret is not configured; APK will use an ephemeral debug key and in-place updates will fail."
+            echo "::warning::QUORUM_KEYSTORE_BASE64 secret is not configured; APK will use an ephemeral debug key."
           fi
 
       - name: Build Quorum Remote Android APK
@@ -359,6 +369,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/quorum-release.jks"
 
       - name: Publish Remote Packages to Release
+        if: needs.meta.outputs.should_publish == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
@@ -383,6 +394,7 @@ jobs:
           (cd release && sha256sum "Quorum-Remote-${RELEASE_TAG}-android.apk" "quorum-relay-${RELEASE_TAG}-linux-x64") > checksums-remote.txt
 
       - name: Upload Remote Checksums
+        if: needs.meta.outputs.should_publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: checksums-remote
@@ -390,10 +402,45 @@ jobs:
           retention-days: 3
           path: checksums-remote.txt
 
+      - name: Upload PR APK Artifact
+        if: needs.meta.outputs.should_publish != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Quorum-Remote-android-apk
+          if-no-files-found: error
+          retention-days: 7
+          path: mobile/quorum-remote/dist/Quorum-Remote-android.apk
+
+  build-tauri:
+    name: Tauri (${{ matrix.os }})
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: 'rustfmt'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci
+      - run: npm run build:tauri-assets && npm run build:web
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol
+
   publish:
-    needs: [meta, build, build-remote]
+    name: Finalize Release & Prune Old Dev Builds
+    needs: [meta, build-desktop, build-remote]
     # Run even if an optional matrix leg (Windows/macOS) was cancelled; pruneDevReleases verifies required assets before deleting anything.
-    if: always() && needs.meta.result == 'success' && needs.build.result != 'failure' && needs.build-remote.result == 'success'
+    if: always() && needs.meta.outputs.should_publish == 'true' && needs.meta.result == 'success' && needs.build-desktop.result != 'failure' && needs.build-remote.result == 'success'
     runs-on: ubuntu-latest
 
     steps:

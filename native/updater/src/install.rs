@@ -9,9 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 const EXIT_TIMEOUT: Duration = Duration::from_secs(90);
-const INTEGRATION_TIMEOUT: Duration = Duration::from_secs(30);
+const INTEGRATION_TIMEOUT: Duration = Duration::from_millis(1000);
 const EXIT_POLL: Duration = Duration::from_millis(20);
-const INTEGRATION_POLL: Duration = Duration::from_millis(100);
+const INTEGRATION_POLL: Duration = Duration::from_millis(50);
 /// Linux EXDEV errno when renaming across distinct filesystems.
 const EXDEV: i32 = 18;
 /// The kernel truncates process names to 15 characters, so this is all that is left of `appimagelauncherd`.

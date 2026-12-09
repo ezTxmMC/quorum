@@ -25,7 +25,15 @@ fn main() -> ExitCode {
     let worker = thread::spawn({
         let job = Arc::clone(&job);
         let phase = Arc::clone(&phase);
-        move || install::run(&job, |next| *phase.lock().unwrap() = next)
+        move || {
+            install::run(&job, |next| {
+                // Start the updated app immediately once the swap is done instead of waiting for GUI teardown.
+                if next == Phase::Done {
+                    restart(&job);
+                }
+                *phase.lock().unwrap() = next;
+            })
+        }
     });
     // Without a display the update still has to happen, so a window that fails to open is not an error.
     let _ = window::show(Arc::clone(&phase), job.language);
@@ -35,13 +43,12 @@ fn main() -> ExitCode {
     if outcome == Phase::Cancelled {
         return ExitCode::SUCCESS;
     }
+    if outcome == Phase::Done {
+        return ExitCode::SUCCESS;
+    }
     // After a failed swap the target is still the old version: starting it beats leaving the user without an app.
     restart(&job);
-    if outcome == Phase::Done {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    ExitCode::FAILURE
 }
 
 fn restart(job: &Job) {

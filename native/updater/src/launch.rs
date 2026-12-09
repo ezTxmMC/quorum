@@ -72,10 +72,10 @@ pub fn start(target: &Path, arguments: &[OsString]) -> bool {
         .arg(target)
         .args(arguments);
     if let Some(mut child) = spawn(scoped, &environment) {
-        // Kurz auf sofortige systemd-run-Fehler prüfen, ohne bei erfolgreichem Start unnötig lange zu warten.
+        // Kurz auf sofortige systemd-run-Fehler prüfen, ohne den Neustart auszubremsen.
         let mut failed = false;
-        for _ in 0..6 {
-            thread::sleep(Duration::from_millis(25));
+        for _ in 0..3 {
+            thread::sleep(Duration::from_millis(20));
             match child.try_wait() {
                 Ok(Some(status)) if !status.success() => {
                     failed = true;
