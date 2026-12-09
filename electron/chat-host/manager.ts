@@ -62,22 +62,24 @@ export class ChatHostManager {
     await this.loadTombstones();
     await fs.mkdir(this.root, { recursive: true, mode: 0o700 });
     const directories = await fs.readdir(this.root, { withFileTypes: true });
-    for (const entry of directories) {
-      if (!entry.isDirectory() || entry.isSymbolicLink() || !ID.test(entry.name) || this.jobs.has(entry.name)) { continue; }
+    const candidates = directories.filter(
+      (entry) => entry.isDirectory() && !entry.isSymbolicLink() && ID.test(entry.name) && !this.jobs.has(entry.name),
+    );
+    await Promise.all(candidates.map(async (entry) => {
       try {
         const job = JSON.parse(await fs.readFile(join(this.root, entry.name, 'meta.json'), 'utf8')) as ChatJob;
-        if (job.runId !== entry.name || !job.state || typeof job.createdAt !== 'number') { continue; }
+        if (job.runId !== entry.name || !job.state || typeof job.createdAt !== 'number') { return; }
         if (job.chatId && this.forgottenChats.has(job.chatId)) { job.forgotten = true; job.snapshot = undefined; }
         this.jobs.set(job.runId, job);
         if (job.forgotten) { await this.cancel(job.runId); }
       } catch { /* Incomplete or foreign directories are never started or interpreted as commands. */ }
-    }
+    }));
     return (await this.list()).filter((job) => !job.forgotten).map((job) => job.acknowledged ? { ...job, snapshot: undefined } : job);
   }
 
   async list(): Promise<ChatJob[]> {
-    for (const job of this.jobs.values()) {
-      if (terminal(job.state) && job.state.status !== 'interrupted') { continue; }
+    const activeJobs = [...this.jobs.values()].filter((job) => !terminal(job.state) || job.state.status === 'interrupted');
+    await Promise.all(activeJobs.map(async (job) => {
       try { job.state = JSON.parse(await fs.readFile(join(this.directory(job.runId), 'state.json'), 'utf8')) as ChatJobState; }
       catch { /* Keep the last known state across an atomic update. */ }
       if (!terminal(job.state) && Date.now() - job.state.heartbeat > 15_000 && !this.starting.has(job.runId)) {
@@ -94,7 +96,7 @@ export class ChatHostManager {
         }
         if (!alive) { job.state = { ...job.state, status: 'interrupted' }; }
       }
-    }
+    }));
     return [...this.jobs.values()].sort((left, right) => left.createdAt - right.createdAt);
   }
 

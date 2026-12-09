@@ -73,24 +73,36 @@ export async function installTauri(api: TauriApi) {
   };
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
-  let writes = Promise.resolve<unknown>(undefined);
+  let pendingWrite: unknown = null;
+  let hasPendingWrite = false;
+  let activeWrite: Promise<void> | null = null;
   let closing = false;
+  const drainWrites = async () => {
+    while (hasPendingWrite) {
+      const next = pendingWrite;
+      pendingWrite = null;
+      hasPendingWrite = false;
+      const bytes = encoder.encode(JSON.stringify(next));
+      await api.core.invoke('save_profile', bytes);
+      const settings = (next as { settings?: unknown })?.settings;
+      await dispatch('store:ack', [{ settings, completed: collectCompletedWorkers(next) }]);
+    }
+  };
   const controls: Record<string, (...args: unknown[]) => Promise<unknown>> = {
     'store:load': async () => {
       const raw = await api.core.invoke<ArrayBuffer>('load_profile');
       const profile = JSON.parse(decoder.decode(new Uint8Array(raw))) as { settings?: unknown };
-      await dispatch('store:adopt', [{ settings: profile.settings }]);
+      // Einstellungen im Hintergrund an den Sidecar übergeben, damit das erste UI-Render nicht darauf wartet.
+      void dispatch('store:adopt', [{ settings: profile.settings }]).catch(() => {});
       return profile;
     },
     'store:save': (profile) => {
-      const pending = writes.then(async () => {
-        const bytes = encoder.encode(JSON.stringify(profile));
-        await api.core.invoke('save_profile', bytes);
-        const settings = (profile as { settings?: unknown })?.settings;
-        await dispatch('store:ack', [{ settings, completed: collectCompletedWorkers(profile) }]);
-      });
-      writes = pending.catch(() => {});
-      return pending;
+      pendingWrite = profile;
+      hasPendingWrite = true;
+      if (!activeWrite) {
+        activeWrite = drainWrites().finally(() => { activeWrite = null; });
+      }
+      return activeWrite;
     },
     'win:state': state,
     'win:theme': async () => {},

@@ -191,6 +191,7 @@ const fallbackList = (s: ChatSession, settings: Persisted['settings']) => (
 
 let autoImporting = false;
 let lastRemote: Persisted | null = null;
+let lastSavedData: Persisted | null = null;
 const localMultiIds = new Set<string>();
 /** Zeitpunkt des letzten Leseversuchs der Limit-Werte je Anbieter (auch fehlgeschlagene) – verhindert Endlos-Nachlesen. */
 const limitsTriedAt = new Map<string, number>();
@@ -295,8 +296,24 @@ export const useHub = create<State>((set, get) => {
       data.sessions = data.sessions.filter((x) => x.messages.length > 0);
       data.multiRuns = data.multiRuns.map((r) => (r.status === 'running' ? { ...r, status: 'stopped', turns: r.turns.map((t) => ({ ...t, running: false })) } : r));
       set({ data, ready: true });
+      lastSavedData = data;
       markProfileReady();
-      enabledProviders(data.settings.providerOrder, data.settings.disabledProviders).forEach((id) => void get().refreshStatus(id));
+      // Primären Anbieter sofort abfragen, die übrigen kurz nach dem ersten Paint entkoppelt laden.
+      const enabled = enabledProviders(data.settings.providerOrder, data.settings.disabledProviders);
+      const primaryProvider = data.settings.lastChat?.provider ?? data.settings.defaultProvider;
+      const ordered = primaryProvider && enabled.includes(primaryProvider)
+        ? [primaryProvider, ...enabled.filter((id) => id !== primaryProvider)]
+        : enabled;
+      if (ordered[0]) {
+        void get().refreshStatus(ordered[0]);
+      }
+      if (ordered.length > 1) {
+        setTimeout(() => {
+          for (const id of ordered.slice(1)) {
+            void get().refreshStatus(id);
+          }
+        }, 150);
+      }
     },
 
     async refreshStatus(id, force) {
@@ -315,6 +332,7 @@ export const useHub = create<State>((set, get) => {
         const multiRuns = remote.multiRuns.map((r) => localMulti.get(r.id) ?? r);
         const next = { ...remote, sessions, multiRuns };
         lastRemote = next; // vor den Subscribern setzen, damit das Ergebnis nicht zurückgespeichert/-gesendet wird
+        lastSavedData = next;
         return { data: next };
       });
     },
@@ -931,6 +949,14 @@ async function reconnectChats(): Promise<void> {
   }
 }
 
+async function persistSnapshot(snapshot: Persisted): Promise<void> {
+  if (snapshot === lastSavedData) {
+    return;
+  }
+  await hub.save(snapshot);
+  lastSavedData = snapshot;
+}
+
 export function wireEvents(): () => void {
   const a = hub.onRun((p) => {
     const collect = collectors.get(p.runId);
@@ -939,7 +965,16 @@ export function wireEvents(): () => void {
   });
   const prepareClose = hub.onPrepareClose((token) => {
     flush();
-    void hub.save(useHub.getState().data).then(() => hub.readyClose(token), (error: unknown) => hub.readyClose(token, String(error)));
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
+    const snapshot = useHub.getState().data;
+    if (snapshot === lastSavedData) {
+      void hub.readyClose(token);
+      return;
+    }
+    void persistSnapshot(snapshot).then(() => hub.readyClose(token), (error: unknown) => hub.readyClose(token, String(error)));
   });
   const batch = hub.onRunBatch((events) => {
     for (const entry of events) {
@@ -973,7 +1008,7 @@ export function wirePersistence(): () => void {
     saveTimer = setTimeout(() => {
       saveTimer = undefined;
       dirty = false;
-      const run = () => void hub.save(useHub.getState().data);
+      const run = () => void persistSnapshot(useHub.getState().data);
       if ('requestIdleCallback' in window) (window as unknown as { requestIdleCallback: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback(run, { timeout: 2000 });
       else run();
     }, ms);
@@ -984,7 +1019,7 @@ export function wirePersistence(): () => void {
     flush();
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined; }
     dirty = false;
-    void hub.save(useHub.getState().data);
+    void persistSnapshot(useHub.getState().data);
   };
   const onVis = () => { if (document.visibilityState === 'hidden') flushNow(); };
   window.addEventListener('beforeunload', flushNow);
@@ -995,12 +1030,12 @@ export function wirePersistence(): () => void {
     // Nur lokal gestartete Läufe drosseln; ein Fenster, das einen fremden Multi-Lauf nur spiegelt, speichert normal.
     const busy = Object.keys(s.runs).length > 0 || s.data.multiRuns.some((r) => r.status === 'running' && localMultiIds.has(r.id));
     // Lauf beendet, aber ein langsamer Speichertimer aus der Streaming-Phase steht noch: jetzt zeitnah speichern.
-    if (saveTimer && saveSlow && !busy) { clearTimeout(saveTimer); arm(700); return; }
+    if (saveTimer && saveSlow && !busy) { clearTimeout(saveTimer); arm(800); return; }
     if (s.data === prev.data || s.data === lastRemote) return;
     // Drosselung statt Entprellung: Beim Streaming wird nur selten gespeichert (der Klon großer Daten über IPC blockiert die Oberfläche),
-    // im Leerlauf fast sofort. Das eigentliche Speichern läuft, wenn der Browser Luft hat.
+    // im Leerlauf nach kurzer Bündelung. Das eigentliche Speichern läuft, wenn der Browser Luft hat.
     if (saveTimer) return;
-    arm(busy ? 15000 : 700);
+    arm(busy ? 15000 : 1000);
   });
   return () => {
     unsub();

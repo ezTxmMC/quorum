@@ -10,7 +10,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 const EXIT_TIMEOUT: Duration = Duration::from_secs(90);
 const INTEGRATION_TIMEOUT: Duration = Duration::from_secs(30);
-const POLL: Duration = Duration::from_millis(100);
+const EXIT_POLL: Duration = Duration::from_millis(20);
+const INTEGRATION_POLL: Duration = Duration::from_millis(100);
+/// Linux EXDEV errno when renaming across distinct filesystems.
+const EXDEV: i32 = 18;
 /// The kernel truncates process names to 15 characters, so this is all that is left of `appimagelauncherd`.
 const INTEGRATION_DAEMON: &str = "appimagelaunche";
 
@@ -122,15 +125,21 @@ fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        thread::sleep(POLL);
+        thread::sleep(EXIT_POLL);
     }
     true
 }
 
-/// Copies next to the target and renames, so the target is never a half-written file.
+/// Replaces the target atomically: uses an instant rename on the same filesystem and falls back to copy+rename on EXDEV.
 pub fn swap(source: &Path, target: &Path) -> io::Result<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
+    }
+    fs::set_permissions(source, fs::Permissions::from_mode(0o755))?;
+    match fs::rename(source, target) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.raw_os_error() == Some(EXDEV) => {}
+        Err(error) => return Err(error),
     }
     let mut staged = target.as_os_str().to_owned();
     staged.push(".new");
@@ -182,8 +191,13 @@ fn integration_daemon_runs() -> bool {
         return false;
     };
     entries.filter_map(Result::ok).any(|entry| {
-        fs::read_to_string(entry.path().join("comm"))
-            .is_ok_and(|name| name.trim() == INTEGRATION_DAEMON)
+        let is_pid = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
+        is_pid
+            && fs::read_to_string(entry.path().join("comm"))
+                .is_ok_and(|name| name.trim() == INTEGRATION_DAEMON)
     })
 }
 
@@ -198,7 +212,7 @@ fn wait_for_integration(directory: &Path, target: &Path, since: SystemTime, time
         if starters.iter().any(|starter| rewritten(starter, since)) {
             return;
         }
-        thread::sleep(POLL * 4);
+        thread::sleep(INTEGRATION_POLL);
     }
 }
 

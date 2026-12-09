@@ -89,12 +89,38 @@ export function defaults(): Persisted {
 export function load(): Persisted {
   const base = defaults();
   try {
-    if (!existsSync(file())) return base;
+    if (!existsSync(file())) {
+      lastPersistedData = base;
+      return base;
+    }
     const raw = JSON.parse(readFileSync(file(), 'utf8')) as Partial<Persisted>;
-    return { ...base, ...raw, settings: { ...base.settings, ...raw.settings, providerDefaults: { ...base.settings.providerDefaults, ...raw.settings?.providerDefaults } } };
+    const merged = { ...base, ...raw, settings: { ...base.settings, ...raw.settings, providerDefaults: { ...base.settings.providerDefaults, ...raw.settings?.providerDefaults } } };
+    lastPersistedData = merged;
+    return merged;
   } catch {
     // Unlesbare hub.json: Kopie sichern, bevor der nächste Speichervorgang sie durch Standardwerte ersetzt.
     try { copyFileSync(file(), join(dataDir(), `hub.corrupt-${Date.now()}.json`)); } catch { /* nichts zu sichern */ }
+    lastPersistedData = base;
+    return base;
+  }
+}
+
+export async function loadAsync(): Promise<Persisted> {
+  const base = defaults();
+  try {
+    const target = file();
+    const content = await fsp.readFile(target, 'utf8');
+    const raw = JSON.parse(content) as Partial<Persisted>;
+    const merged = { ...base, ...raw, settings: { ...base.settings, ...raw.settings, providerDefaults: { ...base.settings.providerDefaults, ...raw.settings?.providerDefaults } } };
+    lastPersistedData = merged;
+    return merged;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      lastPersistedData = base;
+      return base;
+    }
+    try { await fsp.copyFile(file(), join(dataDir(), `hub.corrupt-${Date.now()}.json`)); } catch { /* nichts zu sichern */ }
+    lastPersistedData = base;
     return base;
   }
 }
@@ -106,6 +132,7 @@ let writeSeq = 0;
 /** Zählt synchrone Schreibvorgänge, damit ein noch laufendes asynchrones Speichern seinen älteren Stand verwirft. */
 let syncGeneration = 0;
 let lastSync: Persisted | null = null;
+let lastPersistedData: Persisted | null = null;
 let lastSaveError: unknown;
 const saveWaiters: { resolve: () => void; reject: (error: unknown) => void }[] = [];
 
@@ -130,6 +157,7 @@ async function flushSave(): Promise<void> {
         flushSaveSync(lastSync);
         continue;
       }
+      lastPersistedData = d;
       lastSaveError = undefined;
       notifySaved(d);
     } catch (error) {
@@ -164,6 +192,9 @@ export function waitForSave(): Promise<void> {
 }
 
 export function save(data: Persisted): void {
+  if (!writing && !pending && data === lastPersistedData) {
+    return;
+  }
   pending = data;
   if (!writing) void flushSave();
 }
@@ -171,14 +202,22 @@ export function save(data: Persisted): void {
 /** Beim Beenden: den neuesten Stand synchron schreiben, damit nichts aus der Warteschlange verloren geht. */
 export function flushSaveSync(latest?: Persisted): boolean {
   const d = latest ?? pending;
+  const hadQueued = pending !== null || writing;
   pending = null;
-  if (!d) return true;
+  if (!d) {
+    return true;
+  }
+  // Ist exakt dieser Stand bereits auf der Platte und kein asynchroner Write offen, entfällt ein doppeltes 144-MB-Schreiben.
+  if (!hadQueued && d === lastPersistedData && !lastSaveError) {
+    return true;
+  }
   syncGeneration += 1;
   lastSync = d;
   try {
     const tmp = file() + '.sync.tmp';
     writeFileSync(tmp, JSON.stringify(d));
     renameSync(tmp, file());
+    lastPersistedData = d;
     lastSaveError = undefined;
     notifySaved(d);
     return true;

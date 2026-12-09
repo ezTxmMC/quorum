@@ -1,5 +1,5 @@
 import { app, shell } from 'electron';
-import { createReadStream, promises as fsp } from 'node:fs';
+import { createWriteStream, promises as fsp } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -10,7 +10,9 @@ import { isNewerVersion, parseReleaseTag } from '../shared/updater-version';
 import { dataDir } from './store';
 
 const GITHUB_REPO = 'ezTxmMC/quorum';
-const API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases`;
+const API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`;
+let lastEtag: string | undefined;
+let cachedReleases: RawRelease[] | undefined;
 
 let state: UpdateState = {
   status: 'idle',
@@ -96,14 +98,19 @@ export async function checkUpdate(channel: UpdateChannel = 'release'): Promise<U
   emitStatus();
 
   try {
-    const res = await fetch(API_URL, {
-      headers: {
-        'Accept': 'application/vnd.github.v3+json',
-        'User-Agent': 'Quorum-Desktop-App',
-      },
-    });
+    const headers: Record<string, string> = {
+      'Accept': 'application/vnd.github.v3+json',
+      'User-Agent': 'Quorum-Desktop-App',
+    };
+    if (lastEtag && cachedReleases) {
+      headers['If-None-Match'] = lastEtag;
+    }
+    const res = await fetch(API_URL, { headers });
 
-    if (!res.ok) {
+    let releases: RawRelease[];
+    if (res.status === 304 && cachedReleases) {
+      releases = cachedReleases;
+    } else if (!res.ok) {
       if (res.status === 404) {
         state = {
           ...state,
@@ -114,9 +121,14 @@ export async function checkUpdate(channel: UpdateChannel = 'release'): Promise<U
         return state;
       }
       throw new Error(`GitHub API Fehler (${res.status}): ${res.statusText}`);
+    } else {
+      releases = (await res.json()) as RawRelease[];
+      const etag = res.headers.get('etag');
+      if (etag) {
+        lastEtag = etag;
+        cachedReleases = releases;
+      }
     }
-
-    const releases = (await res.json()) as RawRelease[];
     const validReleases = releases.filter((r) => !r.draft && r.tag_name);
 
     // Filtere nach gewähltem Kanal
@@ -195,13 +207,6 @@ export async function checkUpdate(channel: UpdateChannel = 'release'): Promise<U
 /** Release, zu dem die heruntergeladene Datei gehört. */
 let downloadedTag: string | undefined;
 
-function sha256(file: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = createHash('sha256');
-    createReadStream(file).on('error', reject).on('data', (chunk) => hash.update(chunk)).on('end', () => resolve(hash.digest('hex')));
-  });
-}
-
 export async function downloadUpdate(): Promise<boolean> {
   const asset = state.updateInfo?.asset;
   if (!asset?.downloadUrl) {
@@ -233,7 +238,8 @@ export async function downloadUpdate(): Promise<boolean> {
     if (!reader) throw new Error('Konnte Download-Strom nicht initialisieren.');
 
     const tempFile = targetFile + '.part';
-    const fileHandle = await fsp.open(tempFile, 'w');
+    const writer = createWriteStream(tempFile, { highWaterMark: 1024 * 1024 });
+    const hash = asset.digest?.startsWith('sha256:') ? createHash('sha256') : null;
 
     let transferred = 0;
     let lastTime = Date.now();
@@ -245,13 +251,21 @@ export async function downloadUpdate(): Promise<boolean> {
         const { done, value } = await reader.read();
         if (done) break;
         if (value) {
-          await fileHandle.write(value);
+          hash?.update(value);
+          if (!writer.write(value)) {
+            await new Promise<void>((resolve, reject) => {
+              const onDrain = () => { writer.off('error', onError); resolve(); };
+              const onError = (err: Error) => { writer.off('drain', onDrain); reject(err); };
+              writer.once('drain', onDrain);
+              writer.once('error', onError);
+            });
+          }
           transferred += value.length;
           bytesSinceLast += value.length;
 
           const now = Date.now();
           const elapsed = now - lastTime;
-          if (elapsed >= 500) {
+          if (elapsed >= 200) {
             bytesPerSecond = Math.round((bytesSinceLast / elapsed) * 1000);
             bytesSinceLast = 0;
             lastTime = now;
@@ -260,12 +274,18 @@ export async function downloadUpdate(): Promise<boolean> {
           }
         }
       }
-    } finally {
-      await fileHandle.close();
+      await new Promise<void>((resolve, reject) => {
+        writer.once('error', reject);
+        writer.end(() => resolve());
+      });
+    } catch (error) {
+      writer.destroy();
+      await fsp.rm(tempFile, { force: true }).catch(() => undefined);
+      throw error;
     }
 
-    // Nur eine Datei installieren, die der von GitHub gemeldeten Prüfsumme entspricht.
-    if (asset.digest?.startsWith('sha256:') && (await sha256(tempFile)) !== asset.digest.slice(7).toLowerCase()) {
+    // Prüfsumme wurde on-the-fly berechnet – spart das erneute Lesen von ~160 MB nach dem Download.
+    if (hash && asset.digest && hash.digest('hex') !== asset.digest.slice(7).toLowerCase()) {
       await fsp.rm(tempFile, { force: true });
       throw new Error('Die Prüfsumme des Downloads stimmt nicht – Update verworfen.');
     }
@@ -378,11 +398,16 @@ function bundledUpdater(): string {
  */
 async function handOverToUpdater(filePath: string, target: string, binLink: string, language: string, switches: string[]): Promise<boolean> {
   // Aus dem AppImage heraus würde das Programm mit dem Ende der App seine eigene Datei verlieren, deshalb läuft eine Kopie.
+  const source = bundledUpdater();
   const copy = join(dataDir(), 'updates', 'quorum-updater');
   try {
     await fsp.mkdir(dirname(copy), { recursive: true });
-    await fsp.copyFile(bundledUpdater(), copy);
-    await fsp.chmod(copy, 0o755);
+    const [srcStat, dstStat] = await Promise.all([fsp.stat(source), fsp.stat(copy).catch(() => undefined)]);
+    if (!dstStat || dstStat.size !== srcStat.size || Math.floor(dstStat.mtimeMs) !== Math.floor(srcStat.mtimeMs)) {
+      await fsp.copyFile(source, copy);
+      await fsp.chmod(copy, 0o755);
+      await fsp.utimes(copy, srcStat.atime, srcStat.mtime).catch(() => undefined);
+    }
   } catch {
     return false;
   }
@@ -414,16 +439,24 @@ async function installAppImage(filePath: string, language: string): Promise<bool
       emitStatus();
       const started = Date.now();
       await fsp.mkdir(join(target, '..'), { recursive: true });
-      // Umbenennen ersetzt nur den Verzeichniseintrag: die laufende App behält ihre alte Datei, bis sie endet.
-      await fsp.copyFile(filePath, `${target}.new`);
-      await fsp.chmod(`${target}.new`, 0o755);
-      await fsp.rename(`${target}.new`, target);
+      // Auf demselben Dateisystem ersetzt rename sofort ohne 160-MB-Kopie; nur bei EXDEV über .new kopieren.
+      await fsp.chmod(filePath, 0o755);
+      try {
+        await fsp.rename(filePath, target);
+      } catch (renameErr) {
+        if ((renameErr as NodeJS.ErrnoException)?.code !== 'EXDEV') {
+          throw renameErr;
+        }
+        await fsp.copyFile(filePath, `${target}.new`);
+        await fsp.chmod(`${target}.new`, 0o755);
+        await fsp.rename(`${target}.new`, target);
+        await fsp.rm(filePath, { force: true });
+      }
       installedAppImage = target;
       await fsp.mkdir(join(binLink, '..'), { recursive: true });
       await fsp.rm(binLink, { force: true });
       await fsp.symlink(target, binLink).catch(() => undefined);
       await desktopIntegrationSettled(target, started);
-      await fsp.rm(filePath, { force: true });
     }
 
     // Die neue App kann erst starten, wenn diese beendet ist (nur eine Instanz). Bricht der Nutzer das Beenden ab,

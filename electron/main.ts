@@ -38,7 +38,7 @@ import { registerWorkflowIpc } from './workflows/ipc';
 import { register3dIpc } from './3d/ipc';
 import { cancelAllChatModeling } from './3d/chat-model';
 import { scheduler } from './runtimes/scheduler';
-import { dataDir, flushSaveSync, load, onSaved, readHardwareAcceleration, save, setDataDirResolver, syncHardwareAcceleration, waitForSave } from './store';
+import { dataDir, flushSaveSync, loadAsync, onSaved, readHardwareAcceleration, save, setDataDirResolver, syncHardwareAcceleration, waitForSave } from './store';
 import { HELP, isTerminalMode, parseArgs, type CliArgs } from '../cli/args';
 import { execFile, spawn } from 'node:child_process';
 import { createTerminal, killAllTerminals, killTerminal, killTerminalsOf, listShells, resizeTerminal, writeTerminal } from './terminal';
@@ -422,19 +422,25 @@ function registerIpc() {
   scheduler.configure(data.settings.localRuntime);
   ipcMain.handle('store:load', () => data);
   ipcMain.handle('store:save', async (e, d: Persisted) => {
-    // Turns aus der Kommandozeile, die gerade übernommen wurden, dürfen durch einen älteren Stand des Fensters nicht verloren gehen.
-    const cutoff = Date.now() - 60_000;
-    recentInbox = recentInbox.filter((r) => r.at > cutoff);
-    let merged = d;
-    for (const r of recentInbox) merged = applyInbox(merged, r.entry);
-    const changed = merged !== d;
-    d = merged;
+    const prevSettings = data?.settings;
+    let changed = false;
+    if (recentInbox.length > 0) {
+      // Turns aus der Kommandozeile, die gerade übernommen wurden, dürfen durch einen älteren Stand des Fensters nicht verloren gehen.
+      const cutoff = Date.now() - 60_000;
+      recentInbox = recentInbox.filter((r) => r.at > cutoff);
+      let merged = d;
+      for (const r of recentInbox) merged = applyInbox(merged, r.entry);
+      changed = merged !== d;
+      d = merged;
+    }
     data = d; save(d);
-    syncHardwareAcceleration(data.settings.hardwareAcceleration);
-    remoteHost?.configure(data.settings.remote);
-    scheduler.configure(data.settings.localRuntime);
-    registerHotkey();
-    refreshTrayMenu();
+    if (prevSettings !== data.settings) {
+      syncHardwareAcceleration(data.settings.hardwareAcceleration);
+      remoteHost?.configure(data.settings.remote);
+      scheduler.configure(data.settings.localRuntime);
+      registerHotkey();
+      refreshTrayMenu();
+    }
     // Andere Fenster bekommen den neuen Stand; das versteckte Schnell-Prompt-Fenster bekommt keine großen IPC-Klone im Hintergrund.
     broadcastSync(d, changed ? undefined : e.sender);
     await waitForSave();
@@ -692,24 +698,33 @@ else app.on('second-instance', (_e, argv, workingDirectory) => {
 });
 
 registerImageScheme();
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!gotLock) return;
   handleImageScheme();
-  data = load();
+  data = await loadAsync();
   syncHardwareAcceleration(data.settings.hardwareAcceleration);
   // Neustart: angedockte Panels (Terminal, Ordner, Agenten & Aufgaben, Änderungen) starten geschlossen.
   if (data.settings.dock?.panels) for (const p of Object.values(data.settings.dock.panels)) p.visible = false;
   registerIpc();
-  ingestInbox();
-  watchInbox(ingestInbox);
-  createQuickWindow();
-  setupTray();
-  registerHotkey();
+  // Hauptfenster so früh wie möglich erzeugen, bevor Tray, Inbox-Watcher oder das optionale Quick-Fenster gestartet werden.
   if (launch.folder) openFolderWindow(launch.folder, false);
   else if (launch.tray) {
     // Nur im Tray starten. Ist das Tray-Symbol nicht sichtbar, würde die App unsichtbar laufen: dann ein minimiertes Fenster zeigen.
+    setupTray();
     void trayVisible().then((ok) => { if (!tray || !ok) createWindow().once('ready-to-show', function (this: BrowserWindow) { this.minimize(); }); });
-  } else createWindow();
+  } else {
+    createWindow();
+  }
+  if (!tray) setupTray();
+  registerHotkey();
+  ingestInbox();
+  watchInbox(ingestInbox);
+  // Verstecktes Schnell-Prompt-Fenster erst nach dem Start aufwärmen, damit der Cold-Start keinen zweiten Renderer blockiert.
+  setTimeout(() => {
+    if (!quitting && (!quickWin || quickWin.isDestroyed())) {
+      createQuickWindow();
+    }
+  }, 3000);
   // Nach dem Start im Hintergrund prüfen (wenn aktiviert)
   setTimeout(() => {
     if (data?.settings.autoCheckUpdate !== false) void checkUpdate(data?.settings.updateChannel).catch(() => {});

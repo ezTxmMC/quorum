@@ -82,7 +82,10 @@ export class ChatLifecycle {
       await this.options.manager.stopAll();
     }
     this.approved.add(window.id);
-    window.close();
+    if (!window.isDestroyed()) {
+      (window as { hide?: () => void }).hide?.();
+      window.close();
+    }
   }
 
   private async closeWindow(window: BrowserWindow): Promise<void> {
@@ -143,6 +146,12 @@ export class ChatLifecycle {
     await this.options.acknowledge();
     if (choice === 'stop') { await this.options.manager.stopAll(); }
     if (choice === 'keep') { await this.options.manager.prepareDetach(); }
+    // Alle bestätigungspflichtigen Schritte sind durch: Fenster sofort ausblenden, während Cleanup abschließt.
+    for (const window of windows) {
+      if (!window.isDestroyed()) {
+        (window as { hide?: () => void }).hide?.();
+      }
+    }
     this.options.setQuitting(true);
     await this.options.cleanup(choice === 'keep');
     for (const window of windows) { this.approved.add(window.id); }
