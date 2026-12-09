@@ -392,6 +392,8 @@ jobs:
 
   publish:
     needs: [meta, build, build-remote]
+    # Run even if an optional matrix leg (Windows/macOS) was cancelled; pruneDevReleases verifies required assets before deleting anything.
+    if: always() && needs.meta.result == 'success' && needs.build.result != 'failure' && needs.build-remote.result == 'success'
     runs-on: ubuntu-latest
 
     steps:
@@ -415,12 +417,11 @@ jobs:
           cat SHA256SUMS.txt
           gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber
 
-      - name: Retain only the published dev release
-        if: needs.meta.outputs.channel == 'dev'
+      - name: Prune older dev releases and dev tags
         uses: actions/github-script@v7
         env:
-          KEEP_DEV_TAG: ${{ needs.meta.outputs.tag }}
+          KEEP_TAG: ${{ needs.meta.outputs.tag }}
         with:
           script: |
             const { pruneDevReleases } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/prune-dev-releases.mjs`);
-            await pruneDevReleases(github, context.repo, process.env.KEEP_DEV_TAG);
+            await pruneDevReleases(github, context.repo, process.env.KEEP_TAG);
