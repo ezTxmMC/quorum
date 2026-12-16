@@ -6,8 +6,8 @@ use crate::theme::with_alpha;
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{
-    badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, island_float, section_card,
-    status_dot,
+    badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, icon_btn_danger, island_float,
+    section_card, status_dot,
 };
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 use serde_json::Value;
@@ -638,9 +638,8 @@ fn render_saved_host_row(
                         .child("Verbinden"),
                 )
                 .child(
-                    icon_btn(theme, 26.0)
+                    icon_btn_danger(theme, 26.0)
                         .id(SharedString::from(format!("rc-saved-rm-{}", host.id)))
-                        .hover(|s| s.bg(theme.bad_soft))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                             this.remote_client.remove_saved_host(&rm_id);
                             cx.notify();

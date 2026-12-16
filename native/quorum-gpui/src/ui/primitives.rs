@@ -74,6 +74,14 @@ pub fn composer_shell(theme: &Theme) -> Div {
 }
 
 pub fn icon_btn(theme: &Theme, size: f32) -> Div {
+    icon_btn_base(theme, size).hover(|s| s.bg(theme.hover).text_color(theme.text))
+}
+
+pub fn icon_btn_danger(theme: &Theme, size: f32) -> Div {
+    icon_btn_base(theme, size).hover(|s| s.bg(theme.bad_soft).text_color(theme.bad))
+}
+
+fn icon_btn_base(theme: &Theme, size: f32) -> Div {
     div()
         .w(px(size))
         .h(px(size))
@@ -84,7 +92,6 @@ pub fn icon_btn(theme: &Theme, size: f32) -> Div {
         .flex_shrink_0()
         .text_color(theme.muted)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.hover).text_color(theme.text))
 }
 
 pub fn btn(theme: &Theme) -> Div {

@@ -1,7 +1,7 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::ui::icons::icon;
-use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, icon_btn, section_card};
+use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, icon_btn_danger, section_card};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 
 pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -143,9 +143,8 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                         ),
                                 )
                                 .child(
-                                    icon_btn(theme, 24.0)
+                                    icon_btn_danger(theme, 24.0)
                                         .id(SharedString::from(format!("wf-del-{}", wf.id)))
-                                        .hover(|s| s.bg(theme.bad_soft))
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.delete_workflow(&del_id, cx);
                                         }))
@@ -318,12 +317,11 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                             ),
                                     )
                                     .child(
-                                        icon_btn(theme, 24.0)
+                                        icon_btn_danger(theme, 24.0)
                                             .id(SharedString::from(format!(
                                                 "wf-rm-node-{}",
                                                 node.id
                                             )))
-                                            .hover(|s| s.bg(theme.bad_soft))
                                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                                 this.remove_workflow_node(&wf_rm, &node_rm, cx);
                                             }))

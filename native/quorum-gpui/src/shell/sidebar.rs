@@ -7,7 +7,8 @@ use crate::theme::with_alpha;
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{
-    btn, btn_ghost, btn_primary, h_divider, icon_btn, island, island_float, status_dot,
+    btn, btn_ghost, btn_primary, h_divider, icon_btn, icon_btn_danger, island, island_float,
+    status_dot,
 };
 use gpui::{
     AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, div, prelude::*, px,
@@ -634,9 +635,8 @@ fn render_chat_row(
                             .child(icon("panel-top", 12.0, theme.subtle)),
                     )
                     .child(
-                        icon_btn(theme, 22.0)
+                        icon_btn_danger(theme, 22.0)
                             .id(SharedString::from(format!("del-row-{}", session.id)))
-                            .hover(|s| s.bg(theme.bad_soft))
                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                 this.delete_chat(&sid_del, cx);
                             }))
@@ -1016,9 +1016,8 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                 ),
                         )
                         .child(
-                            icon_btn(theme, 22.0)
+                            icon_btn_danger(theme, 22.0)
                                 .id(SharedString::from(format!("3d-del-{}", proj.id)))
-                                .hover(|s| s.bg(theme.bad_soft))
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.delete_threed_project(&del_id, cx);
                                 }))
