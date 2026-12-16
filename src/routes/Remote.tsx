@@ -1,26 +1,32 @@
 import { useEffect, useState } from 'react';
 import type { RemoteHostStatus } from '@shared/remote';
+import { RemoteClientWorkspace } from '@/components/RemoteClientWorkspace';
 import { RemoteSettingsTab } from '@/components/RemoteSettings';
 import { cx } from '@/components/ui';
 import { hub } from '@/lib/api';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
+import { useRemoteClient } from '@/lib/remoteClient';
 
 const RELEASES_URL = 'https://github.com/ezTxmMC/quorum/releases';
 
+type RemoteTabView = 'client' | 'host';
+
 export function RemotePage() {
-  const [status, setStatus] = useState<RemoteHostStatus | null>(null);
+  const [view, setView] = useState<RemoteTabView>('client');
+  const [hostStatus, setHostStatus] = useState<RemoteHostStatus | null>(null);
+  const clientStatus = useRemoteClient((state) => state.status);
 
   useEffect(() => {
     let alive = true;
     void hub.remoteStatus().then((next) => {
       if (alive) {
-        setStatus(next);
+        setHostStatus(next);
       }
     }).catch(() => {});
     const off = hub.onRemoteStatus((next) => {
       if (alive) {
-        setStatus(next);
+        setHostStatus(next);
       }
     });
     return () => {
@@ -29,60 +35,75 @@ export function RemotePage() {
     };
   }, []);
 
-  const connectedCount = status?.clients.length ?? 0;
-  const pendingCount = status?.pendingPairs.length ?? 0;
+  const connectedClients = hostStatus?.clients.length ?? 0;
+  const pendingPairs = hostStatus?.pendingPairs.length ?? 0;
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-4xl space-y-6 px-6 py-8">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="grid size-10 place-items-center rounded-lumen-lg border border-edge bg-surface text-accent">
-              <Icon name="lucide:smartphone" size={20} />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-[20px] font-semibold tracking-tight">{t('Quorum Remote')}</h1>
-                <span className={cx(
-                  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
-                  connectedCount > 0
-                    ? 'bg-ok/15 text-ok'
-                    : status?.listening
-                      ? 'bg-accent/15 text-accent'
-                      : 'bg-surface text-subtle',
-                )}>
-                  <span className={cx(
-                    'size-1.5 rounded-full',
-                    connectedCount > 0 ? 'bg-ok' : status?.listening ? 'bg-accent' : 'bg-subtle',
-                  )} />
-                  {connectedCount > 0
-                    ? `${connectedCount} ${connectedCount === 1 ? t('Gerät verbunden') : t('Geräte verbunden')}`
-                    : status?.listening
-                      ? t('Bereit für Verbindungen')
-                      : t('Deaktiviert')}
-                </span>
-                {pendingCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-warn/15 px-2.5 py-0.5 text-[11px] font-medium text-warn">
-                    {pendingCount} {t('Anfrage offen')}
-                  </span>
-                )}
-              </div>
-              <p className="text-[12.5px] text-muted">
-                {t('Steuere und spiegle deine Desktop-Chats direkt von der Quorum Remote Android-App.')}
-              </p>
-            </div>
-          </div>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-edge/80 px-4 py-2">
+        <div className="inline-flex rounded-lumen border border-edge bg-surface/70 p-0.5">
           <button
             type="button"
-            className="btn !gap-2 text-[12px]"
-            onClick={() => void hub.openExternal(RELEASES_URL)}
+            className={cx(
+              'flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-[12px] font-medium transition-colors',
+              view === 'client' ? 'bg-active text-fg' : 'text-muted hover:text-fg',
+            )}
+            onClick={() => setView('client')}
           >
-            <Icon name="lucide:download" size={14} />
-            <span>{t('Android-App laden')}</span>
+            <Icon name="lucide:monitor" size={13} />
+            <span>{t('Mit Host verbinden')}</span>
+            {clientStatus.phase === 'connected' && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-ok/15 px-1.5 py-0.5 text-[10px] text-ok">
+                <span className="size-1.5 rounded-full bg-ok" />
+                {clientStatus.hostName}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={cx(
+              'flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-[12px] font-medium transition-colors',
+              view === 'host' ? 'bg-active text-fg' : 'text-muted hover:text-fg',
+            )}
+            onClick={() => setView('host')}
+          >
+            <Icon name="lucide:radio" size={13} />
+            <span>{t('Dieser PC (Host)')}</span>
+            {pendingPairs > 0 ? (
+              <span className="rounded-full bg-warn/20 px-1.5 py-0.5 text-[10px] font-semibold text-warn">
+                {pendingPairs}
+              </span>
+            ) : connectedClients > 0 ? (
+              <span className="rounded-full bg-ok/15 px-1.5 py-0.5 text-[10px] font-semibold text-ok">
+                {connectedClients}
+              </span>
+            ) : hostStatus?.listening ? (
+              <span className="size-1.5 rounded-full bg-accent" />
+            ) : null}
           </button>
         </div>
 
-        <RemoteSettingsTab />
+        <button
+          type="button"
+          className="btn !gap-1.5 !py-1 text-[11.5px]"
+          onClick={() => void hub.openExternal(RELEASES_URL)}
+        >
+          <Icon name="lucide:smartphone" size={13} />
+          <span>{t('Android-App laden')}</span>
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1">
+        {view === 'client' ? (
+          <RemoteClientWorkspace />
+        ) : (
+          <div className="h-full overflow-y-auto">
+            <div className="mx-auto max-w-4xl px-6 py-6">
+              <RemoteSettingsTab />
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

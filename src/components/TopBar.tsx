@@ -6,6 +6,7 @@ import { hub } from '@/lib/api';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
 import { useHub, useHubEq } from '@/lib/store';
+import { useRemoteClient } from '@/lib/remoteClient';
 import { PANELS } from './Dock';
 import { Popover, ShortPath, cx } from './ui';
 
@@ -34,20 +35,27 @@ function ModeSlider() {
   const navigate = useNavigate();
   const lastChatId = useRef<string | null>(null);
   const chatMatch = useMatch('/chat/:id');
-  const [remoteBadge, setRemoteBadge] = useState<'none' | 'connected' | 'pending'>('none');
+  const [hostBadge, setHostBadge] = useState<'none' | 'connected' | 'pending'>('none');
+  const clientPhase = useRemoteClient((state) => state.status.phase);
 
   useEffect(() => {
     let alive = true;
     const apply = (status: { clients?: unknown[]; pendingPairs?: unknown[] } | null | undefined) => {
       if (!alive || !status) return;
-      if ((status.pendingPairs?.length ?? 0) > 0) setRemoteBadge('pending');
-      else if ((status.clients?.length ?? 0) > 0) setRemoteBadge('connected');
-      else setRemoteBadge('none');
+      if ((status.pendingPairs?.length ?? 0) > 0) setHostBadge('pending');
+      else if ((status.clients?.length ?? 0) > 0) setHostBadge('connected');
+      else setHostBadge('none');
     };
     void hub.remoteStatus().then(apply).catch(() => {});
     const off = hub.onRemoteStatus(apply);
     return () => { alive = false; off(); };
   }, []);
+
+  const remoteBadge: 'none' | 'connected' | 'pending' = hostBadge === 'pending' || clientPhase === 'pending_confirm'
+    ? 'pending'
+    : hostBadge === 'connected' || clientPhase === 'connected'
+      ? 'connected'
+      : 'none';
 
   if (chatMatch?.params.id) {
     lastChatId.current = chatMatch.params.id;
