@@ -4,7 +4,7 @@ import { setLang, t } from '@/lib/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, Outlet, RouterProvider, createHashRouter, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { Dock, PanelBody } from '@/components/Dock';
-import { IdeSidebar, ThreeDSidebar } from '@/components/ModeSidebars';
+import { ThreeDSidebar } from '@/components/ModeSidebars';
 import { Sidebar } from '@/components/Sidebar';
 import { TopBar } from '@/components/TopBar';
 import { ChatTabs } from '@/components/ChatTabs';
@@ -18,7 +18,6 @@ import { ChatPage } from '@/routes/Chat';
 import { RemotePairBanner } from '@/components/RemoteSettings';
 import { SettingsModal } from '@/components/SettingsModal';
 
-const PlanWorkspace = lazy(() => import('@/routes/plan/PlanWorkspace').then((module) => ({ default: module.PlanWorkspace })));
 const MultiBuilder = lazy(() => import('@/routes/MultiBuilder').then((module) => ({ default: module.MultiBuilder })));
 const MultiRunPage = lazy(() => import('@/routes/MultiRun').then((module) => ({ default: module.MultiRunPage })));
 const ToolsPage = lazy(() => import('@/routes/Tools').then((module) => ({ default: module.ToolsPage })));
@@ -177,7 +176,6 @@ function Shell() {
   const setSettings = useHub.getState().setSettings;
   const location = useLocation();
   const isThreeD = location.pathname.startsWith('/3d');
-  const isIde = location.pathname.startsWith('/plan');
   const roundedFrame = Boolean(window.__TAURI__) && !winState.maximized && !winState.fullscreen;
 
   const clearTimers = useCallback(() => {
@@ -280,9 +278,6 @@ function Shell() {
   const renderSidebar = (props?: { pinned?: boolean; onClose?: () => void }) => {
     if (isThreeD) {
       return <ThreeDSidebar {...props} />;
-    }
-    if (isIde) {
-      return <IdeSidebar {...props} />;
     }
     return <Sidebar {...props} />;
   };
@@ -421,7 +416,6 @@ const router = createHashRouter([
       { path: '/chat/:id', element: <ChatPage /> },
       { path: '/multi', element: <Suspense fallback={<RouteFallback />}><MultiBuilder /></Suspense> },
       { path: '/multi/:id', element: <Suspense fallback={<RouteFallback />}><MultiRunPage /></Suspense> },
-      { path: '/plan', element: <Suspense fallback={<div className="p-4 text-muted">{t('Editor wird geladen …')}</div>}><PlanWorkspace /></Suspense> },
       { path: '/tools', element: <Suspense fallback={<RouteFallback />}><ToolsPage /></Suspense> },
       { path: '/models', element: <Suspense fallback={<RouteFallback />}><ModelsPage /></Suspense> },
       { path: '/workflows', element: <Suspense fallback={<RouteFallback />}><WorkflowsPage /></Suspense> },

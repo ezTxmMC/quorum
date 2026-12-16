@@ -1,4 +1,3 @@
-import { useNavigate } from 'react-router-dom';
 import { useCallback, useEffect, useState } from 'react';
 import type { FsEntry } from '@shared/types';
 import { hub } from '@/lib/api';
@@ -35,12 +34,15 @@ function FileRow({ path, name, depth, onOpen }: { path: string; name: string; de
 
 export function FilesPanel({ cwd }: { cwd: string }) {
   const [cache, setCache] = useState<Record<string, FsEntry[]>>({});
-  const navigate = useNavigate();
   const [error, setError] = useState('');
-  const load = useCallback((d: string) => { void hub.ideList(cwd, d === cwd ? undefined : d.slice(cwd.length).replace(/^[\\/]/, '')).then((entries) => setCache((c) => ({ ...c, [d]: entries.map((entry) => ({ name: entry.name, isDir: entry.isDirectory })) }))).catch((reason: unknown) => setError(String(reason))); }, [cwd]);
+  const load = useCallback((d: string) => {
+    void hub.fsList(d)
+      .then((entries) => setCache((c) => ({ ...c, [d]: entries })))
+      .catch((reason: unknown) => setError(String(reason)));
+  }, []);
   useEffect(() => { setCache({}); setError(''); if (cwd) load(cwd); }, [cwd, load]);
 
-  const open = (path: string) => navigate('/plan', { state: { ideOpen: { root: cwd, path: path.slice(cwd.length).replace(/^[\\/]/, '') } } });
+  const open = (path: string) => { void hub.revealPath(path); };
   if (!cwd) { return <div className="p-4 text-muted">{t('Kein Ordner gewählt.')}</div>; }
 
   return (
@@ -49,7 +51,6 @@ export function FilesPanel({ cwd }: { cwd: string }) {
         <Icon name="lucide:folder" size={14} className="text-muted" /><span className="min-w-0 flex-1 truncate font-medium" title={cwd}>{cwd.split(/[\\/]/).filter(Boolean).pop()}</span>
         <button className="icon-btn" onClick={() => { setCache({}); load(cwd); }} title={t('Aktualisieren')}><Icon name="lucide:refresh-cw" size={13} /></button>
       </div>
-      <p className="border-b border-edge px-3 py-2 text-xs text-muted">Dateien öffnen im IDE-Editor.</p>
       {error && <p role="alert" className="p-2 text-xs text-bad">{error}</p>}
       <div className="min-h-0 flex-1 overflow-auto p-1 text-[12.5px]">
         {cache[cwd]?.map((e) => (e.isDir

@@ -27,9 +27,6 @@ import {
 } from '../electron/providers/ollama-management';
 import { DocumentService } from '../core/ide/documents';
 import { WorkspaceSearch } from '../core/ide/search';
-import { watchDocuments } from '../core/ide/watch';
-import { workspaceRoot } from '../core/ide/paths';
-import { PlanService } from '../core/plan/service';
 import { gitDiff, gitStatus } from '../electron/git';
 import { listImportable, loadImportable } from '../electron/importer';
 import { scanUsage } from '../electron/usage';
@@ -37,8 +34,6 @@ import { chatMode } from '../shared/chat-modes';
 import type { Attachment, MultiStart, Persisted, ProviderId, RunRequest } from '../shared/types';
 import { startMulti, stopMulti, stopMultiTurn } from '../electron/orchestrator';
 import { createTerminal, killAllTerminals, killTerminal, listShells, resizeTerminal, writeTerminal } from '../electron/terminal';
-import { LspManager } from '../core/ide/lsp/manager';
-import { installedServer } from '../core/ide/lsp/servers';
 import { slashCommands } from '../core/ide/composer-files';
 import { openThreeDRoutes } from '../electron/3d/routes';
 import { openWorkflowRoutes } from '../electron/workflows/routes';
@@ -61,9 +56,6 @@ const event = (channel: string, payload?: unknown) => { send({ channel, payload:
 const terminal = { isDestroyed: () => false, send: event };
 const documents = new DocumentService();
 const search = new WorkspaceSearch();
-const watchers = new Map<string, () => void>();
-const plans = new PlanService(join(root, 'plans.sqlite'));
-const lsp = new LspManager((value) => event('lsp:event', value), (language) => installedServer(language, assets));
 const keyUpdate = (id: string, key: string) => {
   if (!/^[\w-]{1,100}$/.test(id)) throw new Error('Ungültige Verbindungs-ID');
   if (key) keys.set(id, key); else keys.delete(id);
@@ -184,21 +176,6 @@ const routes = {
     if (!bin) throw new Error('CLI fehlt');
     return execCli(bin, args, cwd);
   },
-  'ide:root': workspaceRoot,
-  'ide:list': (cwd: string, directory?: string | null) => documents.list(cwd, directory ?? undefined),
-  'ide:read': documents.read.bind(documents),
-  'ide:save': documents.save.bind(documents),
-  'ide:find': (cwd: string, query: string, content: boolean) => content ? search.search(cwd, query) : search.files(cwd, query),
-  'ide:watch': (id: string, cwd: string, paths: string[]) => {
-    watchers.get(id)?.();
-    watchers.set(id, watchDocuments(cwd, paths, (change) => event('ide:change', { id, ...change })));
-  },
-  'ide:unwatch': (id: string) => { watchers.get(id)?.(); watchers.delete(id); },
-  'lsp:start': lsp.start.bind(lsp), 'lsp:stop': lsp.stop.bind(lsp), 'lsp:sync': lsp.sync.bind(lsp),
-  'lsp:close': lsp.closeDocument.bind(lsp), 'lsp:saved': lsp.saved.bind(lsp), 'lsp:request': lsp.request.bind(lsp),
-  'plan:list': plans.list.bind(plans), 'plan:get': plans.get.bind(plans), 'plan:save': plans.save.bind(plans),
-  'plan:ask': plans.ask.bind(plans), 'plan:answer': plans.answer.bind(plans), 'plan:approve': plans.approve.bind(plans),
-  'plan:revoke': plans.revoke.bind(plans), 'plan:archive': plans.archive.bind(plans), 'plan:import': plans.import.bind(plans), 'plan:export': plans.export.bind(plans),
   'fs:files': async (cwd: string, query: string) => (await search.files(cwd, query)).files, 'fs:slash': slashCommands,
   'fs:list': async (dir: string) => (await documents.list(dir)).map((e) => ({ name: e.name, isDir: e.isDirectory })),
   'fs:read': async (path: string) => ({ text: (await documents.read(dirname(path), path)).text, binary: false, truncated: false }),
@@ -231,10 +208,6 @@ lines.on('line', (line) => {
 });
 lines.on('close', () => {
   host.dispose();
-  for (const stop of watchers.values()) {
-    stop();
-  }
   killAllTerminals();
-  plans.close();
-  void Promise.allSettled([shutdownOllama(), lsp.dispose(), remoteHost.dispose()]).finally(() => process.exit(0));
+  void Promise.allSettled([shutdownOllama(), remoteHost.dispose()]).finally(() => process.exit(0));
 });

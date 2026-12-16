@@ -1,7 +1,6 @@
 import { slashCommands } from '../core/ide/composer-files';
 import { ChatLifecycle } from './chat-host/lifecycle';
 import { ChatHostManager } from './chat-host/manager';
-import { registerWorkspaceIpc } from './workspace/ipc';
 import { chatMode } from '../shared/chat-modes';
 import { configureApi, inspectApi } from './providers/api';
 import { discoverLocalServers } from './providers/discover';
@@ -364,7 +363,6 @@ function ingestInbox() {
 
 let chatHosts: ChatHostManager;
 let chatLifecycle: ChatLifecycle | undefined;
-let closeWorkspace: (() => Promise<void>) | undefined;
 let remoteHost: RemoteHost | undefined;
 
 function registerIpc() {
@@ -380,7 +378,7 @@ function registerIpc() {
       cancelAllChatModeling();
       cancelAll();
       killAllTerminals();
-      await Promise.allSettled([keepChats ? Promise.resolve() : shutdownOllama(), scheduler.shutdown(), closeWorkspace?.(), remoteHost?.dispose()]);
+      await Promise.allSettled([keepChats ? Promise.resolve() : shutdownOllama(), scheduler.shutdown(), remoteHost?.dispose()]);
     },
   });
   ipcMain.handle('chat:jobs', () => chatHosts.discover());
@@ -397,9 +395,6 @@ function registerIpc() {
   app.once('will-quit', stopSaved);
   ipcMain.handle('chat:forget', (_event, chatId: string) => chatHosts.forgetChat(chatId));
   ipcMain.handle('chat:stop-all', () => chatHosts.stopAll());
-  const workspace = registerWorkspaceIpc();
-  closeWorkspace = workspace.shutdown;
-  app.once('will-quit', workspace.close);
   ipcMain.handle('launch:take', (e) => { const f = pendingFolder.get(e.sender.id); pendingFolder.delete(e.sender.id); return f ?? null; });
   configureApi(() => data.settings.apiConnections ?? [], apiKey);
   configureAcp(() => data.settings.acpAgents ?? []);

@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 
 const run = promisify(execFile);
-const helpers = new Set(['check-chat-platform.mjs', 'check-lsp-server-relay.mjs']);
+const helpers = new Set(['check-chat-platform.mjs']);
 const files = await readdir(new URL('./', import.meta.url));
 for (const file of files.sort()) {
   if (!/^check-.*\.mjs$/.test(file) || helpers.has(file)) continue;

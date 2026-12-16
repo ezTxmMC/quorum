@@ -10,12 +10,11 @@ import { useRemoteClient } from '@/lib/remoteClient';
 import { PANELS } from './Dock';
 import { Popover, ShortPath, cx } from './ui';
 
-type WorkspaceMode = 'chat' | '3d' | 'ide' | 'remote';
+type WorkspaceMode = 'chat' | '3d' | 'remote';
 
 const WORKSPACE_MODES: { id: WorkspaceMode; label: string; icon: string }[] = [
   { id: 'chat', label: 'Chat', icon: 'lucide:message-square' },
   { id: '3d', label: '3D', icon: 'lucide:cuboid' },
-  { id: 'ide', label: 'IDE', icon: 'lucide:code-2' },
   { id: 'remote', label: 'Remote', icon: 'lucide:smartphone' },
 ];
 
@@ -63,11 +62,9 @@ function ModeSlider() {
 
   const activeMode: WorkspaceMode = location.pathname.startsWith('/3d')
     ? '3d'
-    : location.pathname.startsWith('/plan')
-      ? 'ide'
-      : location.pathname.startsWith('/remote')
-        ? 'remote'
-        : 'chat';
+    : location.pathname.startsWith('/remote')
+      ? 'remote'
+      : 'chat';
 
   const activeIndex = WORKSPACE_MODES.findIndex((item) => item.id === activeMode);
 
@@ -78,10 +75,6 @@ function ModeSlider() {
     markNavDirection(WORKSPACE_MODES.findIndex((item) => item.id === mode) > activeIndex ? 'forward' : 'back');
     if (mode === '3d') {
       navigate('/3d', { viewTransition: true });
-      return;
-    }
-    if (mode === 'ide') {
-      navigate('/plan', { viewTransition: true });
       return;
     }
     if (mode === 'remote') {
@@ -99,11 +92,11 @@ function ModeSlider() {
     <div
       role="tablist"
       aria-label={t('Arbeitsbereich')}
-      className="no-drag relative grid h-7 grid-cols-4 rounded-full border border-edge bg-surface/80 p-0.5"
+      className="no-drag relative grid h-7 grid-cols-3 rounded-full border border-edge bg-surface/80 p-0.5"
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%-4px)/4)] rounded-full border border-edge-strong/70 bg-overlay shadow-xs transition-transform duration-[380ms] ease-[cubic-bezier(0.34,1.36,0.64,1)]"
+        className="pointer-events-none absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%-4px)/3)] rounded-full border border-edge-strong/70 bg-overlay shadow-xs transition-transform duration-[380ms] ease-[cubic-bezier(0.34,1.36,0.64,1)]"
         style={{ transform: `translateX(${activeIndex * 100}%)` }}
       />
       {WORKSPACE_MODES.map((item) => {

@@ -1,9 +1,6 @@
 import type { ChatJob } from './chat-host/types';
 import type { HostInstallPlan } from './cli-packages';
 import type { SandboxProgress, SandboxProvider, SandboxResult, SandboxStatus } from './sandbox';
-import type { LspDocument, LspEvent, LspLanguage, LspReply, LspRequest, LspStatus } from './ide/lsp';
-import type { ApprovalScope, Plan, PlanSaveInput, PlanSnapshot } from './plan/types';
-import type { EditorDocument, WorkspaceEntry, WorkspaceFileResult, WorkspaceSearchResult } from './ide/types';
 import type { AnimationPreview, ToolId, ToolStatus } from './threed';
 import type { ApiConnection, OllamaManagement, OllamaPull } from './connections';
 import type { Attachment, UsageReport, FsEntry, CliCommandResult, GitStatus, ImportEntry, ImportedSession, MultiEnvelope, MultiStart, Persisted, ProviderId, ProviderOptions, ProviderStatus, RunEnvelope, RunRequest, UpdateChannel, UpdateProgress, UpdateState } from './types';
@@ -43,32 +40,6 @@ export function createHub(transport: DesktopTransport) {
     chatStopAll: (): Promise<void> => invoke('chat:stop-all'),
     onChatChanged: (callback: () => void) => sub('chat:changed', callback),
     onRunBatch: (callback: (events: RunEnvelope[]) => void) => sub('hub:batch', callback),
-    ideWatch: (id: string, root: string, paths: string[]): Promise<void> => invoke('ide:watch', id, root, paths),
-    ideUnwatch: (id: string): Promise<void> => invoke('ide:unwatch', id),
-    onFileChange: (callback: (event: { id: string; path: string; error?: string }) => void) => sub('ide:change', callback),
-    ideRoot: (root: string): Promise<string> => invoke('ide:root', root),
-    ideFindFiles: (root: string, query: string): Promise<WorkspaceFileResult> => invoke('ide:find', root, query, false),
-    ideSearch: (root: string, query: string): Promise<WorkspaceSearchResult> => invoke('ide:find', root, query, true),
-    lspStart: (root: string, language: LspLanguage): Promise<LspStatus> => invoke('lsp:start', root, language),
-    lspStop: (root: string, language: LspLanguage): Promise<void> => invoke('lsp:stop', root, language),
-    lspSync: (document: LspDocument): Promise<void> => invoke('lsp:sync', document),
-    lspSaved: (root: string, language: LspLanguage, path: string): Promise<void> => invoke('lsp:saved', root, language, path),
-    lspClose: (root: string, language: LspLanguage, path: string): Promise<void> => invoke('lsp:close', root, language, path),
-    lspRequest: (input: LspRequest): Promise<LspReply> => invoke('lsp:request', input),
-    onLspEvent: (callback: (event: LspEvent) => void) => sub('lsp:event', callback),
-    planAsk: (id: string, revisionId: string, question: string, options: string[] = []): Promise<PlanSnapshot> => invoke('plan:ask', id, revisionId, question, options),
-    planAnswer: (id: string, questionId: string, answer: string): Promise<PlanSnapshot> => invoke('plan:answer', id, questionId, answer),
-    planArchive: (id: string): Promise<PlanSnapshot> => invoke('plan:archive', id),
-    planExport: (id: string): Promise<string> => invoke('plan:export', id),
-    planImport: (root: string, value: unknown): Promise<PlanSnapshot> => invoke('plan:import', root, value),
-    planList: (root?: string): Promise<Plan[]> => invoke('plan:list', root),
-    planGet: (id: string): Promise<PlanSnapshot> => invoke('plan:get', id),
-    planSave: (input: PlanSaveInput): Promise<PlanSnapshot> => invoke('plan:save', input),
-    planApprove: (id: string, revisionId: string, scope: ApprovalScope): Promise<PlanSnapshot> => invoke('plan:approve', id, revisionId, scope),
-    planRevoke: (id: string, approvalId: string): Promise<PlanSnapshot> => invoke('plan:revoke', id, approvalId),
-    ideList: (root: string, path?: string): Promise<WorkspaceEntry[]> => invoke('ide:list', root, path),
-    ideRead: (root: string, path: string): Promise<EditorDocument> => invoke('ide:read', root, path),
-    ideSave: (root: string, path: string, text: string, expectedHash: string): Promise<EditorDocument> => invoke('ide:save', root, path, text, expectedHash),
     apiSetKey: (id: string, key: string): Promise<{ persistent: boolean }> => invoke('api:key', id, key),
     apiHasKey: (id: string): Promise<boolean> => invoke('api:has-key', id),
     apiDiscover: (): Promise<{ name: string; baseUrl: string; models: string[]; needsKey: boolean }[]> => invoke('api:discover'),

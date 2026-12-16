@@ -120,7 +120,7 @@ function switchLanguage(language: 'de' | 'en') {
     return;
   }
   const terminals = Object.values(state.chatTerminals).some(Boolean) || state.data.settings.dock.panels.terminal.visible;
-  if ((state.ideDirty || terminals) && !window.confirm(t('Der Sprachwechsel lädt die Oberfläche neu: offene Terminals werden beendet und ungespeicherte Änderungen im Editor gehen verloren. Fortfahren?'))) {
+  if (terminals && !window.confirm(t('Der Sprachwechsel lädt die Oberfläche neu: offene Terminals werden beendet. Fortfahren?'))) {
     return;
   }
   state.setSettings({ language });
