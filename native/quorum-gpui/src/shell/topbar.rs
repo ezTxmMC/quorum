@@ -72,13 +72,19 @@ pub fn render_topbar(
     div()
         .h(em(44.0))
         .w_full()
-        .bg(theme.base)
         .flex()
         .items_center()
         .justify_between()
         .flex_shrink_0()
-        .on_mouse_down(MouseButton::Left, |_ev: &MouseDownEvent, win, _cx| {
-            win.start_window_move();
+        .on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, win, _cx| {
+            if ev.click_count >= 2 {
+                win.zoom_window();
+            } else {
+                win.start_window_move();
+            }
+        })
+        .on_mouse_down(MouseButton::Right, |ev: &MouseDownEvent, win, _cx| {
+            win.show_window_menu(ev.position);
         })
         .child(
             div()

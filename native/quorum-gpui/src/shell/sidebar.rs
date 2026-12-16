@@ -11,9 +11,21 @@ use crate::ui::primitives::{
     status_dot,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, div, prelude::*,
+    AnyElement, Context, Empty, FontWeight, MouseButton, MouseDownEvent, SharedString, Window, div,
+    prelude::*,
 };
 use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+pub struct SidebarResizeDrag;
+
+struct SidebarResizeGhost;
+
+impl Render for SidebarResizeGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     if app.store.route == Route::Remote {
@@ -57,19 +69,36 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
         .child(
             div()
                 .id("sidebar-resize-handle")
+                .group("sidebar-resize")
                 .w(em(8.0))
                 .h_full()
+                .flex_shrink_0()
                 .cursor_col_resize()
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(|s| s.bg(with_alpha(theme.accent, 0.22)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _ev: &MouseDownEvent, _win, cx| {
+                        cx.stop_propagation();
                         this.sidebar_resizing = true;
                         cx.notify();
                     }),
+                )
+                .on_drag(SidebarResizeDrag, |_, _, _win, cx| {
+                    cx.new(|_| SidebarResizeGhost)
+                })
+                .child(
+                    div()
+                        .w(em(2.0))
+                        .h(em(44.0))
+                        .rounded_full()
+                        .bg(if app.sidebar_resizing {
+                            theme.accent
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .group_hover("sidebar-resize", |s| s.bg(with_alpha(theme.accent, 0.55))),
                 ),
         )
         .into_any_element()

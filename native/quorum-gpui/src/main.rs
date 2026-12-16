@@ -7,6 +7,7 @@ mod ui;
 mod views;
 
 use crate::app::QuorumApp;
+use crate::shell::frame::CLIENT_INSET;
 use crate::theme::rem_size_for_scale;
 use crate::ui::icons::QuorumAssets;
 use gpui::{
@@ -29,10 +30,13 @@ fn main() {
             })
             .detach();
 
-            let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+            let pad = CLIENT_INSET * 2.0;
+            let bounds = Bounds::centered(None, size(px(1360.0) + pad, px(860.0) + pad), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(720.0), px(480.0))),
                 window_decorations: Some(WindowDecorations::Client),
+                is_resizable: true,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Quorum".into()),
                     appears_transparent: true,
@@ -42,6 +46,7 @@ fn main() {
             };
 
             let open_task = cx.open_window(options, |window, cx| {
+                window.set_client_inset(CLIENT_INSET);
                 window.set_rem_size(rem_size_for_scale(cx.text_scale_factor()));
                 let entity = cx.new(QuorumApp::new);
                 let focus = entity.read(cx).focus_handle.clone();

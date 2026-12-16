@@ -1,5 +1,5 @@
 use crate::i18n::Lang;
-use crate::shell::{dock, sidebar, tabs, topbar};
+use crate::shell::{dock, frame, sidebar, tabs, topbar};
 use crate::state::{
     backend::{Backend, BackendEvent},
     catalog::{apply_mode_patch, ordered_providers},
@@ -31,7 +31,7 @@ use crate::views::{
     workflows::render_workflows_view,
 };
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseMoveEvent,
+    Context, CursorStyle, DragMoveEvent, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, Window, div, prelude::*,
 };
 use serde_json::{Value, json};
@@ -2338,38 +2338,31 @@ impl Render for QuorumApp {
             Route::Tools => render_tools_view(self, cx),
         };
 
-        div()
+        let content = div()
             .relative()
             .size_full()
-            .bg(theme.base)
             .text_color(theme.text)
             .font_family(".SystemUIFont")
+            .when(self.sidebar_resizing, |d| d.cursor_col_resize())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_global_keys))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if !this.sidebar_resizing {
-                    return;
-                }
-                if ev.pressed_button != Some(MouseButton::Left) {
-                    this.sidebar_resizing = false;
-                    return;
-                }
-                let scale = this
-                    .cli_scale_override
-                    .unwrap_or_else(|| cx.text_scale_factor())
-                    .clamp(0.75, 3.0);
-                let x: f32 = ev.position.x.into();
-                let vp_w: f32 = window.viewport_size().width.into();
-                let max_w = ((vp_w / scale) * 0.5).clamp(260.0, 520.0);
-                this.sidebar_width = ((x / scale) - 8.0).clamp(220.0, max_w);
-                this.store.data.settings.sidebar_width = Some(this.sidebar_width);
-                this.store.dirty_profile = true;
-                cx.notify();
-            }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _ev: &MouseUpEvent, _win, _cx| {
-                    this.sidebar_resizing = false;
+                cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
+                    if this.sidebar_resizing {
+                        this.sidebar_resizing = false;
+                        cx.notify();
+                    }
+                    this.threed.drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
+                    if this.sidebar_resizing {
+                        this.sidebar_resizing = false;
+                        cx.notify();
+                    }
                     this.threed.drag = None;
                 }),
             )
@@ -2385,6 +2378,24 @@ impl Render for QuorumApp {
                     .px(em(8.0))
                     .pb(em(6.0))
                     .flex()
+                    .on_drag_move(cx.listener(
+                        |this, ev: &DragMoveEvent<sidebar::SidebarResizeDrag>, window, cx| {
+                            cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
+                            let scale = this
+                                .cli_scale_override
+                                .unwrap_or_else(|| cx.text_scale_factor())
+                                .clamp(0.75, 3.0);
+                            let rel_x: f32 = (ev.event.position.x - ev.bounds.origin.x).into();
+                            let body_w: f32 = ev.bounds.size.width.into();
+                            let max_w = ((body_w / scale) * 0.5).clamp(260.0, 520.0);
+                            // Subtract outer body padding (8) + half handle width (4) to track handle center.
+                            this.sidebar_width = ((rel_x / scale) - 12.0).clamp(220.0, max_w);
+                            this.sidebar_resizing = true;
+                            this.store.data.settings.sidebar_width = Some(this.sidebar_width);
+                            this.store.dirty_profile = true;
+                            cx.notify();
+                        },
+                    ))
                     .child(sidebar::render_sidebar(self, cx))
                     .child(
                         island(&theme)
@@ -2508,7 +2519,9 @@ impl Render for QuorumApp {
                         .text_color(theme.text)
                         .child(SharedString::from(msg)),
                 )
-            })
+            });
+
+        frame::wrap_window_frame(&theme, window, content.into_any_element())
     }
 }
 
