@@ -219,7 +219,25 @@ jobs:
             sleep $((attempt * 5))
           done
 
+          (
+            cd release
+            for f in *.exe *.dmg *.zip; do
+              [ -e "$f" ] || continue
+              if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum "$f"
+              else
+                shasum -a 256 "$f"
+              fi
+            done
+          ) > "checksums-${MATRIX_NAME}.txt"
+          gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -O existing-sums.txt 2>/dev/null || true
+          cat existing-sums.txt "checksums-${MATRIX_NAME}.txt" 2>/dev/null | awk 'NF>=2 { sums[$2]=$1 } END { for (f in sums) print sums[f] "  " f }' | sort -k2 > SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber || true
+
           (cd release && sha256sum *.AppImage *.deb) > checksums-linux-x64.txt
+          gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -O existing-sums.txt 2>/dev/null || true
+          cat existing-sums.txt checksums-linux-x64.txt 2>/dev/null | awk 'NF>=2 { sums[$2]=$1 } END { for (f in sums) print sums[f] "  " f }' | sort -k2 > SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber || true
 
       - name: Upload Linux Checksums
         if: needs.meta.outputs.should_publish == 'true'
@@ -303,6 +321,21 @@ jobs:
             fi
             sleep $((attempt * 5))
           done
+
+          (
+            cd release
+            for f in *.exe *.dmg *.zip; do
+              [ -e "$f" ] || continue
+              if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum "$f"
+              else
+                shasum -a 256 "$f"
+              fi
+            done
+          ) > "checksums-${MATRIX_NAME}.txt"
+          gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -O existing-sums.txt 2>/dev/null || true
+          cat existing-sums.txt "checksums-${MATRIX_NAME}.txt" 2>/dev/null | awk 'NF>=2 { sums[$2]=$1 } END { for (f in sums) print sums[f] "  " f }' | sort -k2 > SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber || true
 
   build-remote:
     name: Remote (Android APK & Relay)
@@ -438,6 +471,9 @@ jobs:
           done
 
           (cd release && sha256sum "Quorum-Remote-${RELEASE_TAG}-android.apk" "quorum-relay-${RELEASE_TAG}-linux-x64") > checksums-remote.txt
+          gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -O existing-sums.txt 2>/dev/null || true
+          cat existing-sums.txt checksums-remote.txt 2>/dev/null | awk 'NF>=2 { sums[$2]=$1 } END { for (f in sums) print sums[f] "  " f }' | sort -k2 > SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber || true
 
       - name: Upload Remote Checksums
         if: needs.meta.outputs.should_publish == 'true'
@@ -505,7 +541,8 @@ jobs:
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
-          cat checksums/checksums-*.txt | sort -k2 > SHA256SUMS.txt
+          gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -O existing-sums.txt 2>/dev/null || true
+          cat existing-sums.txt checksums/checksums-*.txt 2>/dev/null | awk 'NF>=2 { sums[$2]=$1 } END { for (f in sums) print sums[f] "  " f }' | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
           gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber
 

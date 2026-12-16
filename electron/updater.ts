@@ -1,18 +1,114 @@
 import { app, shell } from 'electron';
-import { createWriteStream, promises as fsp } from 'node:fs';
+import { createReadStream, createWriteStream, promises as fsp } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import type { UpdateAsset, UpdateChannel, UpdateInfo, UpdateProgress, UpdateState } from '../shared/types';
-import { isNewerVersion, parseReleaseTag } from '../shared/updater-version';
+import { normalizeSha256, parseReleaseTag, parseSha256Sums, shouldOfferUpdate } from '../shared/updater-version';
 import { dataDir } from './store';
 
 const GITHUB_REPO = 'ezTxmMC/quorum';
 const API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`;
 let lastEtag: string | undefined;
 let cachedReleases: RawRelease[] | undefined;
+let cachedAppImageHash: { path: string; mtimeMs: number; sha256: string } | undefined;
+
+interface InstalledUpdateMeta {
+  version: string;
+  sha256: string;
+}
+
+function updateMetaPath(): string {
+  return join(dataDir(), 'update-meta.json');
+}
+
+async function readInstalledMeta(): Promise<InstalledUpdateMeta | undefined> {
+  try {
+    const raw = await fsp.readFile(updateMetaPath(), 'utf8');
+    const parsed = JSON.parse(raw) as Partial<InstalledUpdateMeta>;
+    const sha256 = normalizeSha256(parsed.sha256);
+    if (typeof parsed.version === 'string' && sha256) {
+      return { version: parsed.version, sha256 };
+    }
+  } catch {
+    /* not present yet */
+  }
+  return undefined;
+}
+
+async function saveInstalledMeta(version: string | undefined, sha256: string | undefined): Promise<void> {
+  const cleanHash = normalizeSha256(sha256);
+  if (!version || !cleanHash) {
+    return;
+  }
+  try {
+    await fsp.mkdir(dataDir(), { recursive: true });
+    await fsp.writeFile(
+      updateMetaPath(),
+      JSON.stringify({ version: version.replace(/^v/i, ''), sha256: cleanHash }),
+      'utf8',
+    );
+  } catch {
+    /* non-critical metadata */
+  }
+}
+
+function sha256File(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.once('error', reject);
+    stream.once('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+async function resolveLocalSha256(currentVersion: string): Promise<string | undefined> {
+  const appImagePath = process.env.APPIMAGE;
+  if (appImagePath) {
+    try {
+      const stat = await fsp.stat(appImagePath);
+      if (cachedAppImageHash && cachedAppImageHash.path === appImagePath && cachedAppImageHash.mtimeMs === stat.mtimeMs) {
+        return cachedAppImageHash.sha256;
+      }
+      const sha256 = await sha256File(appImagePath);
+      cachedAppImageHash = { path: appImagePath, mtimeMs: stat.mtimeMs, sha256 };
+      return sha256;
+    } catch {
+      /* fall through to metadata */
+    }
+  }
+  const meta = await readInstalledMeta();
+  if (meta && meta.version === currentVersion.replace(/^v/i, '')) {
+    return meta.sha256;
+  }
+  return undefined;
+}
+
+async function resolveRemoteSha256(release: RawRelease, asset: UpdateAsset): Promise<string | undefined> {
+  const fromDigest = normalizeSha256(asset.digest);
+  if (fromDigest) {
+    return fromDigest;
+  }
+  const sumsAsset = (release.assets ?? []).find((entry) => entry.name.toUpperCase() === 'SHA256SUMS.TXT');
+  if (!sumsAsset?.browser_download_url) {
+    return undefined;
+  }
+  try {
+    const res = await fetch(sumsAsset.browser_download_url, {
+      headers: { 'User-Agent': 'Quorum-Desktop-App' },
+    });
+    if (!res.ok) {
+      return undefined;
+    }
+    const text = await res.text();
+    return parseSha256Sums(text, asset.name);
+  } catch {
+    return undefined;
+  }
+}
 
 let state: UpdateState = {
   status: 'idle',
@@ -157,9 +253,15 @@ export async function checkUpdate(channel: UpdateChannel = 'release'): Promise<U
     }
 
     const latest = chosen.release;
-    const asset = chosen.asset;
+    const asset = { ...chosen.asset };
     const p = parseTag(latest.tag_name);
     const releaseChannel = p?.channel ?? 'release';
+
+    const remoteSha256 = await resolveRemoteSha256(latest, asset);
+    if (remoteSha256) {
+      asset.digest = `sha256:${remoteSha256}`;
+    }
+    const localSha256 = await resolveLocalSha256(state.currentVersion);
 
     const info: UpdateInfo = {
       version: latest.tag_name.replace(/^v/, ''),
@@ -171,7 +273,13 @@ export async function checkUpdate(channel: UpdateChannel = 'release'): Promise<U
       asset,
     };
 
-    const hasNewer = isNewerVersion(latest.tag_name, state.currentVersion, channel);
+    const hasNewer = shouldOfferUpdate({
+      remoteTag: latest.tag_name,
+      currentVersion: state.currentVersion,
+      targetChannel: channel,
+      remoteSha256,
+      localSha256,
+    });
 
     if (hasNewer) {
       state = {
@@ -204,8 +312,9 @@ export async function checkUpdate(channel: UpdateChannel = 'release'): Promise<U
   }
 }
 
-/** Release, zu dem die heruntergeladene Datei gehört. */
+/** Release und Prüfsumme, zu denen die heruntergeladene Datei gehört. */
 let downloadedTag: string | undefined;
+let downloadedSha256: string | undefined;
 
 export async function downloadUpdate(): Promise<boolean> {
   const asset = state.updateInfo?.asset;
@@ -239,7 +348,7 @@ export async function downloadUpdate(): Promise<boolean> {
 
     const tempFile = targetFile + '.part';
     const writer = createWriteStream(tempFile, { highWaterMark: 1024 * 1024 });
-    const hash = asset.digest?.startsWith('sha256:') ? createHash('sha256') : null;
+    const hash = createHash('sha256');
 
     let transferred = 0;
     let lastTime = Date.now();
@@ -285,12 +394,15 @@ export async function downloadUpdate(): Promise<boolean> {
     }
 
     // Prüfsumme wurde on-the-fly berechnet – spart das erneute Lesen von ~160 MB nach dem Download.
-    if (hash && asset.digest && hash.digest('hex') !== asset.digest.slice(7).toLowerCase()) {
+    const actualSha256 = hash.digest('hex');
+    const expectedSha256 = normalizeSha256(asset.digest);
+    if (expectedSha256 && actualSha256 !== expectedSha256) {
       await fsp.rm(tempFile, { force: true });
       throw new Error('Die Prüfsumme des Downloads stimmt nicht – Update verworfen.');
     }
     await fsp.rename(tempFile, targetFile);
     downloadedTag = state.updateInfo?.tag;
+    downloadedSha256 = actualSha256;
 
     // Auf Linux ausführbar machen
     if (process.platform === 'linux') {
@@ -492,12 +604,18 @@ export async function installUpdate(language: 'de' | 'en' = 'en'): Promise<boole
     return false;
   }
 
-  // Seit dem Download kann eine neuere Version gefunden worden sein: dann nicht stillschweigend die ältere installieren.
-  if (downloadedTag && state.updateInfo?.tag && downloadedTag !== state.updateInfo.tag) {
+  // Seit dem Download kann eine neuere Version oder ein neuer Build derselben Version erschienen sein.
+  const latestDigest = normalizeSha256(state.updateInfo?.asset?.digest);
+  if (
+    (downloadedTag && state.updateInfo?.tag && downloadedTag !== state.updateInfo.tag)
+    || (downloadedSha256 && latestDigest && downloadedSha256 !== latestDigest)
+  ) {
     state = { ...state, status: 'available', downloadPath: undefined, error: undefined };
     emitStatus();
     return false;
   }
+
+  await saveInstalledMeta(state.updateInfo?.version, downloadedSha256 ?? latestDigest);
 
   if (process.platform === 'linux' && installedAppImage) {
     return installAppImage(filePath, language);
