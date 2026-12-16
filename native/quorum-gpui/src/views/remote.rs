@@ -1,0 +1,1099 @@
+use crate::app::QuorumApp;
+use crate::i18n::tr;
+use crate::state::remote_client::{RemoteClientMode, RemoteClientStatus, SavedRemoteHost};
+use crate::state::store::SettingsTab;
+use crate::theme::with_alpha;
+use crate::ui::brand::provider_dot;
+use crate::ui::primitives::{
+    badge, btn, btn_danger, btn_ghost, btn_primary, island_float, section_card, status_dot,
+};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteSubTab {
+    Client,
+    Host,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteConnMode {
+    Direct,
+    Relay,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteAuthMode {
+    Password,
+    Code,
+}
+
+pub struct RemoteUiState {
+    pub sub_tab: RemoteSubTab,
+    pub conn_mode: RemoteConnMode,
+    pub auth_mode: RemoteAuthMode,
+    pub client_status: RemoteClientStatus,
+    pub client_state: Option<Value>,
+    pub client_session_id: Option<String>,
+}
+
+impl RemoteUiState {
+    pub fn new() -> Self {
+        Self {
+            sub_tab: RemoteSubTab::Client,
+            conn_mode: RemoteConnMode::Direct,
+            auth_mode: RemoteAuthMode::Password,
+            client_status: RemoteClientStatus::Disconnected,
+            client_state: None,
+            client_session_id: None,
+        }
+    }
+}
+
+pub fn render_remote_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let lang = app.lang;
+    let sub = app.remote_ui.sub_tab;
+    let pending_count = app.store.remote_host.pending_pairs.len();
+    let client_connected = matches!(
+        app.remote_ui.client_status,
+        RemoteClientStatus::Connected { .. }
+    );
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(
+            div()
+                .w_full()
+                .px(px(16.0))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(theme.border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .p(px(3.0))
+                        .rounded(theme.radius)
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            btn_ghost(theme)
+                                .id("remote-sub-client")
+                                .bg(if sub == RemoteSubTab::Client {
+                                    theme.overlay
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_color(if sub == RemoteSubTab::Client {
+                                    theme.text
+                                } else {
+                                    theme.muted
+                                })
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.remote_ui.sub_tab = RemoteSubTab::Client;
+                                    cx.notify();
+                                }))
+                                .child(tr(lang, "Mit Host verbinden"))
+                                .when(client_connected, |d| d.child(status_dot(theme.ok, px(6.0)))),
+                        )
+                        .child(
+                            btn_ghost(theme)
+                                .id("remote-sub-host")
+                                .bg(if sub == RemoteSubTab::Host {
+                                    theme.overlay
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_color(if sub == RemoteSubTab::Host {
+                                    theme.text
+                                } else {
+                                    theme.muted
+                                })
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.remote_ui.sub_tab = RemoteSubTab::Host;
+                                    this.refresh_remote_host(cx);
+                                }))
+                                .child(tr(lang, "Dieser PC (Host)"))
+                                .when(pending_count > 0, |d| {
+                                    d.child(badge(
+                                        theme,
+                                        pending_count.to_string(),
+                                        theme.warn,
+                                        theme.warn_soft,
+                                    ))
+                                }),
+                        ),
+                )
+                .child(
+                    btn(theme)
+                        .id("remote-open-settings")
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.open_settings(SettingsTab::Remote, cx);
+                        }))
+                        .child("Host-Einstellungen"),
+                ),
+        )
+        .child(if sub == RemoteSubTab::Client {
+            render_client_workspace(app, cx)
+        } else {
+            render_host_live_panel(app, cx)
+        })
+        .into_any_element()
+}
+
+fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    if let RemoteClientStatus::Connected { host_name, via } = &app.remote_ui.client_status {
+        return render_connected_remote_chats(app, host_name, via, cx);
+    }
+
+    let theme = &app.theme;
+    let lang = app.lang;
+    let conn_mode = app.remote_ui.conn_mode;
+    let auth_mode = app.remote_ui.auth_mode;
+    let saved = app.remote_client.saved_hosts.clone();
+
+    div()
+        .id("remote-client-setup-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(760.0))
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(render_client_status_banner(app, cx))
+                .when(!saved.is_empty(), |d| {
+                    d.child(
+                        section_card(theme)
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child("Gespeicherte Hosts"),
+                            )
+                            .children(
+                                saved
+                                    .into_iter()
+                                    .map(|host| render_saved_host_row(app, host, cx)),
+                            ),
+                    )
+                })
+                .child(
+                    section_card(theme)
+                        .child(
+                            div().flex().items_center().justify_between().child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(
+                                        "Neue Verbindung zu einer anderen Quorum-Desktop-Instanz",
+                                    ),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    btn(theme)
+                                        .id("rc-mode-direct")
+                                        .bg(if conn_mode == RemoteConnMode::Direct {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .text_color(if conn_mode == RemoteConnMode::Direct {
+                                            theme.accent
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.remote_ui.conn_mode = RemoteConnMode::Direct;
+                                            cx.notify();
+                                        }))
+                                        .child(tr(lang, "Direkt (LAN)")),
+                                )
+                                .child(
+                                    btn(theme)
+                                        .id("rc-mode-relay")
+                                        .bg(if conn_mode == RemoteConnMode::Relay {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .text_color(if conn_mode == RemoteConnMode::Relay {
+                                            theme.accent
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.remote_ui.conn_mode = RemoteConnMode::Relay;
+                                            cx.notify();
+                                        }))
+                                        .child(tr(lang, "Relay-Server")),
+                                ),
+                        )
+                        .when(conn_mode == RemoteConnMode::Direct, |d| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(field_label(theme, "IP-Adresse / Hostname"))
+                                            .child(app.remote_host_input.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(120.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(field_label(theme, "Port"))
+                                            .child(app.remote_port_input.clone()),
+                                    ),
+                            )
+                        })
+                        .when(conn_mode == RemoteConnMode::Relay, |d| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(field_label(theme, "Relay-URL"))
+                                            .child(app.remote_relay_url_input.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(180.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(field_label(theme, "Relay-Code"))
+                                            .child(app.remote_relay_code_input.clone()),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    btn(theme)
+                                        .id("rc-auth-password")
+                                        .bg(if auth_mode == RemoteAuthMode::Password {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .text_color(if auth_mode == RemoteAuthMode::Password {
+                                            theme.accent
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.remote_ui.auth_mode = RemoteAuthMode::Password;
+                                            cx.notify();
+                                        }))
+                                        .child(tr(lang, "Passwort (ohne Code)")),
+                                )
+                                .child(
+                                    btn(theme)
+                                        .id("rc-auth-code")
+                                        .bg(if auth_mode == RemoteAuthMode::Code {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .text_color(if auth_mode == RemoteAuthMode::Code {
+                                            theme.accent
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.remote_ui.auth_mode = RemoteAuthMode::Code;
+                                            cx.notify();
+                                        }))
+                                        .child(tr(lang, "Code / Popup")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(field_label(
+                                            theme,
+                                            if auth_mode == RemoteAuthMode::Password {
+                                                "Host-Passwort (Argon2id)"
+                                            } else {
+                                                "6-stelliger Kopplungscode (optional)"
+                                            },
+                                        ))
+                                        .child(if auth_mode == RemoteAuthMode::Password {
+                                            app.remote_pair_password_input.clone()
+                                        } else {
+                                            app.remote_pair_code_input.clone()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(210.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(field_label(theme, "Gerätename"))
+                                        .child(app.remote_device_name_input.clone()),
+                                ),
+                        )
+                        .child(
+                            div().flex().justify_end().child(
+                                btn_primary(theme)
+                                    .id("rc-connect-btn")
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.connect_remote_from_form(cx);
+                                    }))
+                                    .child(tr(lang, "Verbinden")),
+                            ),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    match &app.remote_ui.client_status {
+        RemoteClientStatus::Disconnected => div().into_any_element(),
+        RemoteClientStatus::Connecting { label } => div()
+            .w_full()
+            .p(px(12.0))
+            .rounded(theme.radius)
+            .bg(theme.accent_soft)
+            .border_1()
+            .border_color(with_alpha(theme.accent, 0.35))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme.accent)
+                    .child(SharedString::from(format!("Verbinde mit {label} …"))),
+            )
+            .child(
+                btn_ghost(theme)
+                    .id("rc-cancel-connecting")
+                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                        this.disconnect_remote_client(cx);
+                    }))
+                    .child("Abbrechen"),
+            )
+            .into_any_element(),
+        RemoteClientStatus::PendingConfirm {
+            confirm_code,
+            host_name,
+        } => div()
+            .w_full()
+            .p(px(14.0))
+            .rounded(theme.radius)
+            .bg(theme.warn_soft)
+            .border_1()
+            .border_color(with_alpha(theme.warn, 0.4))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.warn)
+                            .child(SharedString::from(format!(
+                                "Bestätigung auf „{host_name}“ ausstehend"
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(22.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.text)
+                            .child(SharedString::from(confirm_code.clone())),
+                    ),
+            )
+            .child(
+                btn(theme)
+                    .id("rc-cancel-pending")
+                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                        this.disconnect_remote_client(cx);
+                    }))
+                    .child("Abbrechen"),
+            )
+            .into_any_element(),
+        RemoteClientStatus::Error { message } => div()
+            .w_full()
+            .p(px(12.0))
+            .rounded(theme.radius)
+            .bg(theme.bad_soft)
+            .border_1()
+            .border_color(with_alpha(theme.bad, 0.35))
+            .text_size(px(12.5))
+            .text_color(theme.bad)
+            .child(SharedString::from(message.clone()))
+            .into_any_element(),
+        RemoteClientStatus::Connected { .. } => div().into_any_element(),
+    }
+}
+
+fn render_saved_host_row(
+    app: &QuorumApp,
+    host: SavedRemoteHost,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let subtitle = match &host.mode {
+        RemoteClientMode::Direct { host: h, port } => format!("LAN · {h}:{port}"),
+        RemoteClientMode::Relay { code, .. } => format!("Relay · {code}"),
+    };
+    let host_connect = host.clone();
+    let rm_id = host.id.clone();
+
+    div()
+        .w_full()
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(theme.radius_sm)
+        .bg(theme.overlay)
+        .border_1()
+        .border_color(theme.border)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .truncate()
+                        .child(SharedString::from(host.label.clone())),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.subtle)
+                        .child(SharedString::from(subtitle)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    btn_primary(theme)
+                        .id(SharedString::from(format!("rc-saved-conn-{}", host.id)))
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.connect_saved_remote_host(&host_connect, cx);
+                        }))
+                        .child("Verbinden"),
+                )
+                .child(
+                    btn_ghost(theme)
+                        .id(SharedString::from(format!("rc-saved-rm-{}", host.id)))
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.remote_client.remove_saved_host(&rm_id);
+                            cx.notify();
+                        }))
+                        .child("✕"),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_connected_remote_chats(
+    app: &QuorumApp,
+    host_name: &str,
+    via: &str,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let sessions = app
+        .remote_ui
+        .client_state
+        .as_ref()
+        .and_then(|s| s["sessions"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let selected_id = app.remote_ui.client_session_id.clone().or_else(|| {
+        sessions
+            .first()
+            .and_then(|s| s["id"].as_str().map(ToOwned::to_owned))
+    });
+    let detail_messages = selected_id
+        .as_deref()
+        .and_then(|sid| {
+            app.remote_ui
+                .client_state
+                .as_ref()?
+                .get("details")?
+                .get(sid)
+        })
+        .and_then(|d| d["messages"].as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .px(px(14.0))
+                .py(px(8.0))
+                .bg(theme.ok_soft)
+                .border_b_1()
+                .border_color(with_alpha(theme.ok, 0.28))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(status_dot(theme.ok, px(8.0)))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(SharedString::from(format!(
+                                    "Verbunden mit {host_name} ({via})"
+                                ))),
+                        ),
+                )
+                .child(
+                    btn_danger(theme)
+                        .id("rc-disconnect-btn")
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.disconnect_remote_client(cx);
+                        }))
+                        .child("Trennen"),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(
+                    div()
+                        .id("rc-sessions-col")
+                        .w(px(260.0))
+                        .h_full()
+                        .border_r_1()
+                        .border_color(theme.border)
+                        .p(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .overflow_y_scroll()
+                        .child(
+                            btn_primary(theme)
+                                .id("rc-new-remote-chat")
+                                .w_full()
+                                .on_click(cx.listener(|this, _ev, _win, _cx| {
+                                    this.remote_client
+                                        .send_command(serde_json::json!({ "kind": "new_session" }));
+                                }))
+                                .child("+ Neuer Remote-Chat"),
+                        )
+                        .children(sessions.into_iter().map(|s| {
+                            let id = s["id"].as_str().unwrap_or_default().to_owned();
+                            let title = s["title"].as_str().unwrap_or("Chat").to_owned();
+                            let prov = s["provider"].as_str().unwrap_or("claude").to_owned();
+                            let active = selected_id.as_deref() == Some(id.as_str());
+                            let click_id = id.clone();
+                            div()
+                                .id(SharedString::from(format!("rc-sess-{id}")))
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(theme.radius_sm)
+                                .bg(if active {
+                                    theme.active
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .hover(|st| st.bg(theme.hover))
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.remote_ui.client_session_id = Some(click_id.clone());
+                                    this.remote_client.send_select_session(&click_id);
+                                    cx.notify();
+                                }))
+                                .child(provider_dot(&prov, 7.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(12.0))
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(SharedString::from(title)),
+                                )
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id("rc-messages-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .p(px(16.0))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .children(detail_messages.into_iter().map(|msg| {
+                                    let role = msg["role"].as_str().unwrap_or("assistant");
+                                    let text = msg["blocks"]
+                                        .as_array()
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter_map(|b| b["text"].as_str())
+                                                .collect::<Vec<_>>()
+                                                .join("\n")
+                                        })
+                                        .unwrap_or_default();
+                                    div()
+                                        .w_full()
+                                        .p(px(10.0))
+                                        .rounded(theme.radius_sm)
+                                        .bg(if role == "user" {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .text_size(px(13.0))
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(text))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .p(px(10.0))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().flex_1().child(app.remote_chat_input.clone()))
+                                .child(
+                                    btn_primary(theme)
+                                        .id("rc-send-msg")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.send_remote_chat_prompt(cx);
+                                        }))
+                                        .child("Senden"),
+                                ),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let host = &app.store.remote_host;
+
+    div()
+        .id("remote-host-live-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(760.0))
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    section_card(theme)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(status_dot(
+                                            if host.listening {
+                                                theme.ok
+                                            } else {
+                                                theme.subtle
+                                            },
+                                            px(9.0),
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(14.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child(if host.listening {
+                                                    "Remote-Host aktiv"
+                                                } else {
+                                                    "Remote-Host gestoppt"
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .when(host.has_password, |d| {
+                                            d.child(badge(
+                                                theme,
+                                                "Passwort aktiv (Argon2id)",
+                                                theme.ok,
+                                                theme.ok_soft,
+                                            ))
+                                        })
+                                        .child(
+                                            btn(theme)
+                                                .id("host-live-refresh")
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.refresh_remote_host(cx);
+                                                }))
+                                                .child("↻"),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .p(px(12.0))
+                                .rounded(theme.radius_sm)
+                                .bg(theme.overlay)
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(field_label(theme, "Aktueller Kopplungscode"))
+                                        .child(
+                                            div()
+                                                .font_family("JetBrains Mono")
+                                                .text_size(px(24.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(theme.accent)
+                                                .child(SharedString::from(
+                                                    if host.pairing_code.is_empty() {
+                                                        "------".to_owned()
+                                                    } else {
+                                                        host.pairing_code.clone()
+                                                    },
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    btn(theme)
+                                        .id("host-regen-code")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.regenerate_remote_code(cx);
+                                        }))
+                                        .child("Neuer Code"),
+                                ),
+                        )
+                        .when(!host.addresses.is_empty(), |d| {
+                            d.child(div().flex().flex_wrap().gap(px(6.0)).children(
+                                host.addresses.iter().map(|ip| {
+                                    badge(
+                                        theme,
+                                        format!("{ip}:{}", host.port),
+                                        theme.text,
+                                        theme.overlay,
+                                    )
+                                }),
+                            ))
+                        }),
+                )
+                .when(!host.pending_pairs.is_empty(), |d| {
+                    d.child(
+                        section_card(theme)
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.warn)
+                                    .child("Offene Kopplungsanfragen"),
+                            )
+                            .children(host.pending_pairs.iter().map(|req| {
+                                let rid_ok = req.request_id.clone();
+                                let rid_no = req.request_id.clone();
+                                div()
+                                    .w_full()
+                                    .p(px(10.0))
+                                    .rounded(theme.radius_sm)
+                                    .bg(theme.warn_soft)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.text)
+                                                    .child(SharedString::from(
+                                                        req.device_name.clone(),
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(px(12.0))
+                                                    .text_color(theme.warn)
+                                                    .child(SharedString::from(format!(
+                                                        "Code: {} · via {}",
+                                                        req.confirm_code, req.via
+                                                    ))),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap(px(6.0))
+                                            .child(
+                                                btn_primary(theme)
+                                                    .id(SharedString::from(format!(
+                                                        "pair-ok-{}",
+                                                        req.request_id
+                                                    )))
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            this.respond_remote_pair(
+                                                                &rid_ok, true, cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child("Zulassen"),
+                                            )
+                                            .child(
+                                                btn_danger(theme)
+                                                    .id(SharedString::from(format!(
+                                                        "pair-no-{}",
+                                                        req.request_id
+                                                    )))
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            this.respond_remote_pair(
+                                                                &rid_no, false, cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child("Ablehnen"),
+                                            ),
+                                    )
+                            })),
+                    )
+                })
+                .child(
+                    section_card(theme)
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(SharedString::from(format!(
+                                    "Aktive Verbindungen ({})",
+                                    host.clients.len()
+                                ))),
+                        )
+                        .when(host.clients.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.subtle)
+                                    .child("Derzeit kein Remote-Gerät verbunden."),
+                            )
+                        })
+                        .children(host.clients.iter().map(|c| {
+                            div()
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(theme.radius_sm)
+                                .bg(theme.overlay)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(c.device_name.clone())),
+                                )
+                                .child(badge(theme, c.via.clone(), theme.ok, theme.ok_soft))
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
+pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let Some(req) = app.store.remote_host.pending_pairs.first() else {
+        return div().into_any_element();
+    };
+    let theme = &app.theme;
+    let rid_ok = req.request_id.clone();
+    let rid_no = req.request_id.clone();
+
+    island_float(theme)
+        .absolute()
+        .top(px(56.0))
+        .right(px(18.0))
+        .w(px(340.0))
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child("Remote-Kopplungsanfrage"),
+                )
+                .child(badge(
+                    theme,
+                    req.confirm_code.clone(),
+                    theme.warn,
+                    theme.warn_soft,
+                )),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.muted)
+                .child(SharedString::from(format!(
+                    "„{}“ möchte sich verbinden ({}).",
+                    req.device_name, req.via
+                ))),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(6.0))
+                .child(
+                    btn_danger(theme)
+                        .id("banner-pair-deny")
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.respond_remote_pair(&rid_no, false, cx);
+                        }))
+                        .child("Ablehnen"),
+                )
+                .child(
+                    btn_primary(theme)
+                        .id("banner-pair-allow")
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.respond_remote_pair(&rid_ok, true, cx);
+                        }))
+                        .child("Zulassen"),
+                ),
+        )
+        .into_any_element()
+}
+
+fn field_label(theme: &crate::theme::Theme, text: &'static str) -> AnyElement {
+    div()
+        .text_size(px(11.0))
+        .text_color(theme.subtle)
+        .child(text)
+        .into_any_element()
+}

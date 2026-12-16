@@ -11,6 +11,7 @@ native/bin/
 
 native/quorum-core/target/
 native/quorum-desktop/target/
+native/quorum-gpui/target/
 
 native/quorum-desktop/vendor/xattr/Cargo.lock
 

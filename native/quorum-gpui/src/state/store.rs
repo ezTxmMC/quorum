@@ -1,0 +1,664 @@
+use crate::state::catalog::{enabled_providers, models_for_provider};
+use crate::state::models::{
+    Block, ChatSession, FsEntry, ImportEntry, Message, MessageUsage, PersistedData,
+    ProviderOptions, ProviderStatus, QueuedMessage, RemoteHostStatus, ThreeDProjectInfo,
+    UsageReport, WorkflowDef,
+};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Chat,
+    ThreeD,
+    Remote,
+    Workflows,
+    Models,
+    Tools,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockPanel {
+    Files,
+    Agents,
+    Changes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Chat,
+    Providers,
+    Terminal,
+    Remote,
+    Usage,
+    Updates,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveRun {
+    pub run_id: String,
+    pub session_id: String,
+    pub message_id: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TerminalState {
+    pub open: bool,
+    pub term_id: Option<String>,
+    pub output: String,
+    pub exited: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GitChangeState {
+    pub branch: String,
+    pub files: Vec<(String, String)>,
+    pub diff: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UpdaterViewState {
+    pub status: String,
+    pub current_version: String,
+    pub channel: String,
+    pub latest_version: Option<String>,
+    pub error: Option<String>,
+}
+
+pub struct AppStore {
+    pub data: PersistedData,
+    pub route: Route,
+    pub active_session_id: Option<String>,
+    pub open_tabs: Vec<String>,
+    pub statuses: HashMap<String, ProviderStatus>,
+    pub runs: HashMap<String, ActiveRun>,
+    pub queued: HashMap<String, Vec<QueuedMessage>>,
+    pub remote_host: RemoteHostStatus,
+    pub usage_report: Option<UsageReport>,
+    pub updater: UpdaterViewState,
+    pub threed_projects: Vec<ThreeDProjectInfo>,
+    pub active_threed_id: Option<String>,
+    pub workflows: Vec<WorkflowDef>,
+    pub active_workflow_id: Option<String>,
+    pub active_dock: Option<DockPanel>,
+    pub options_open: bool,
+    pub settings_tab: Option<SettingsTab>,
+    pub import_modal_open: bool,
+    pub import_entries: Vec<ImportEntry>,
+    pub terminal_by_chat: HashMap<String, TerminalState>,
+    pub files_cache: HashMap<String, Vec<FsEntry>>,
+    pub git_changes: GitChangeState,
+    pub collapsed_groups: HashSet<String>,
+    pub expanded_thinking: HashSet<String>,
+    pub toast: Option<String>,
+    pub dirty_profile: bool,
+    pub profile_read_only: bool,
+}
+
+impl AppStore {
+    pub fn new(mut data: PersistedData) -> Self {
+        if data.settings.default_cwd.is_empty()
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            data.settings.default_cwd = home.to_string_lossy().into_owned();
+        }
+        let first_id = data.sessions.first().map(|s| s.id.clone());
+        let open_tabs = first_id.iter().cloned().collect();
+        Self {
+            updater: UpdaterViewState {
+                status: "idle".to_owned(),
+                current_version: env!("CARGO_PKG_VERSION").to_owned(),
+                channel: data.settings.update_channel.clone(),
+                ..Default::default()
+            },
+            data,
+            route: Route::Chat,
+            active_session_id: first_id,
+            open_tabs,
+            statuses: HashMap::new(),
+            runs: HashMap::new(),
+            queued: HashMap::new(),
+            remote_host: RemoteHostStatus::default(),
+            usage_report: None,
+            threed_projects: Vec::new(),
+            active_threed_id: None,
+            workflows: Vec::new(),
+            active_workflow_id: None,
+            active_dock: None,
+            options_open: false,
+            settings_tab: None,
+            import_modal_open: false,
+            import_entries: Vec::new(),
+            terminal_by_chat: HashMap::new(),
+            files_cache: HashMap::new(),
+            git_changes: GitChangeState::default(),
+            collapsed_groups: HashSet::new(),
+            expanded_thinking: HashSet::new(),
+            toast: None,
+            dirty_profile: false,
+            profile_read_only: false,
+        }
+    }
+
+    pub fn active_session(&self) -> Option<&ChatSession> {
+        let id = self.active_session_id.as_deref()?;
+        self.data.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn active_session_mut(&mut self) -> Option<&mut ChatSession> {
+        let id = self.active_session_id.clone()?;
+        self.data.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn is_session_running(&self, session_id: &str) -> bool {
+        self.runs.values().any(|r| r.session_id == session_id)
+    }
+
+    pub fn active_run_id(&self, session_id: &str) -> Option<String> {
+        self.runs
+            .values()
+            .find(|r| r.session_id == session_id)
+            .map(|r| r.run_id.clone())
+    }
+
+    pub fn create_session(&mut self, cwd: Option<String>, provider: Option<String>) -> String {
+        let enabled = enabled_providers(
+            &self.data.settings.provider_order,
+            &self.data.settings.disabled_providers,
+        );
+        let chosen_provider = provider
+            .or_else(|| {
+                if enabled
+                    .iter()
+                    .any(|&p| p == self.data.settings.default_provider)
+                {
+                    Some(self.data.settings.default_provider.clone())
+                } else {
+                    enabled.first().map(|p| (*p).to_owned())
+                }
+            })
+            .unwrap_or_else(|| "claude".to_owned());
+
+        let mut options = self
+            .data
+            .settings
+            .provider_defaults
+            .get(&chosen_provider)
+            .cloned()
+            .unwrap_or_default();
+        if options.model.is_none() {
+            let models = models_for_provider(
+                &chosen_provider,
+                &self.statuses,
+                &self.data.settings.hidden_models,
+                self.data.settings.show_older_models.unwrap_or(false),
+            );
+            options.model = models.first().map(|m| m.id.clone());
+        }
+        if options.chat_mode.is_none() {
+            options.chat_mode = Some("agent".to_owned());
+        }
+
+        let resolved_cwd = cwd
+            .filter(|c| !c.trim().is_empty())
+            .or_else(|| self.active_session().map(|s| s.cwd.clone()))
+            .filter(|c| !c.trim().is_empty())
+            .or_else(|| self.data.recent_projects.first().cloned())
+            .unwrap_or_else(|| self.data.settings.default_cwd.clone());
+
+        let id = Uuid::new_v4().to_string();
+        let now = now_ms();
+        let session = ChatSession {
+            id: id.clone(),
+            title: "Neuer Chat".to_owned(),
+            cwd: resolved_cwd,
+            provider: chosen_provider,
+            options,
+            pinned: Some(false),
+            provider_sessions: HashMap::new(),
+            messages: Vec::new(),
+            created_at: now,
+            updated_at: now,
+            extra: HashMap::new(),
+        };
+        self.data.sessions.insert(0, session);
+        self.select_session(&id, true);
+        self.dirty_profile = true;
+        id
+    }
+
+    pub fn select_session(&mut self, session_id: &str, open_tab: bool) {
+        self.active_session_id = Some(session_id.to_owned());
+        self.route = Route::Chat;
+        if open_tab && !self.open_tabs.iter().any(|t| t == session_id) {
+            self.open_tabs.push(session_id.to_owned());
+        }
+    }
+
+    pub fn close_tab(&mut self, session_id: &str) {
+        self.open_tabs.retain(|t| t != session_id);
+        if self.active_session_id.as_deref() == Some(session_id) {
+            self.active_session_id = self
+                .open_tabs
+                .last()
+                .cloned()
+                .or_else(|| self.data.sessions.first().map(|s| s.id.clone()));
+        }
+    }
+
+    pub fn toggle_pin(&mut self, session_id: &str) {
+        let Some(session) = self.data.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return;
+        };
+        let next = !session.pinned.unwrap_or(false);
+        session.pinned = Some(next);
+        self.dirty_profile = true;
+    }
+
+    pub fn delete_session(&mut self, session_id: &str) {
+        self.data.sessions.retain(|s| s.id != session_id);
+        self.open_tabs.retain(|t| t != session_id);
+        self.queued.remove(session_id);
+        self.runs.retain(|_, r| r.session_id != session_id);
+        if self.active_session_id.as_deref() == Some(session_id) {
+            self.active_session_id = self
+                .open_tabs
+                .last()
+                .cloned()
+                .or_else(|| self.data.sessions.first().map(|s| s.id.clone()));
+        }
+        self.dirty_profile = true;
+    }
+
+    pub fn prepare_send(&mut self, session_id: &str, text: String) -> Option<(ActiveRun, Value)> {
+        let now = now_ms();
+        let user_msg_id = Uuid::new_v4().to_string();
+        let asst_msg_id = Uuid::new_v4().to_string();
+        let run_id = Uuid::new_v4().to_string();
+
+        let session = self.data.sessions.iter_mut().find(|s| s.id == session_id)?;
+        if session.messages.is_empty()
+            && (session.title.is_empty() || session.title == "Neuer Chat")
+        {
+            session.title = clip_title(&text);
+        }
+        session.messages.push(Message {
+            id: user_msg_id,
+            role: "user".to_owned(),
+            provider: None,
+            model: None,
+            blocks: vec![Block::Text { text: text.clone() }],
+            created_at: now,
+            ..Default::default()
+        });
+        let provider = session.provider.clone();
+        let model = session.options.model.clone();
+        let cwd = session.cwd.clone();
+        let resume_id = session.provider_sessions.get(&provider).cloned();
+        let options = session.options.clone();
+        session.messages.push(Message {
+            id: asst_msg_id.clone(),
+            role: "assistant".to_owned(),
+            provider: Some(provider.clone()),
+            model,
+            blocks: Vec::new(),
+            created_at: now,
+            ..Default::default()
+        });
+        session.updated_at = now;
+        let snapshot = serde_json::to_value(session).ok();
+
+        let run = ActiveRun {
+            run_id: run_id.clone(),
+            session_id: session_id.to_owned(),
+            message_id: asst_msg_id.clone(),
+        };
+        self.runs.insert(run_id.clone(), run.clone());
+        self.dirty_profile = true;
+
+        let mut req = json!({
+            "runId": run_id,
+            "provider": provider,
+            "cwd": cwd,
+            "prompt": text,
+            "options": options,
+            "chatId": session_id,
+            "messageId": asst_msg_id,
+        });
+        if let Some(sid) = resume_id {
+            req["resume"] = json!({ "sessionId": sid });
+        }
+        if let Some(snap) = snapshot {
+            req["chatSnapshot"] = snap;
+        }
+        Some((run, req))
+    }
+
+    /// Applies one HubEvent from the chat worker to the corresponding session message.
+    /// Returns Some(session_id) when a run has completed so queued prompts can drain.
+    pub fn apply_run_event(&mut self, run_id: &str, event: &Value) -> Option<String> {
+        let route = self.runs.get(run_id).cloned()?;
+        let event_type = event["type"].as_str().unwrap_or_default();
+        let Some(session) = self
+            .data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == route.session_id)
+        else {
+            if event_type == "done" {
+                self.runs.remove(run_id);
+            }
+            return None;
+        };
+
+        if event_type == "session" {
+            if let Some(sid) = event["sessionId"].as_str() {
+                session
+                    .provider_sessions
+                    .insert(session.provider.clone(), sid.to_owned());
+                self.dirty_profile = true;
+            }
+            return None;
+        }
+
+        let Some(message) = session
+            .messages
+            .iter_mut()
+            .find(|m| m.id == route.message_id)
+        else {
+            if event_type == "done" {
+                self.runs.remove(run_id);
+            }
+            return None;
+        };
+
+        match event_type {
+            "text" => {
+                if let Some(delta) = event["delta"].as_str() {
+                    if let Some(Block::Text { text }) = message.blocks.last_mut() {
+                        text.push_str(delta);
+                    } else {
+                        message.blocks.push(Block::Text {
+                            text: delta.to_owned(),
+                        });
+                    }
+                }
+            }
+            "thinking" => {
+                if let Some(delta) = event["delta"].as_str() {
+                    if let Some(Block::Thinking { text }) = message.blocks.last_mut() {
+                        text.push_str(delta);
+                    } else {
+                        message.blocks.push(Block::Thinking {
+                            text: delta.to_owned(),
+                        });
+                    }
+                }
+            }
+            "tool_start" => {
+                let id = event["id"].as_str().unwrap_or_default().to_owned();
+                let name = event["name"].as_str().unwrap_or("tool").to_owned();
+                message.blocks.push(Block::Tool {
+                    id,
+                    name,
+                    input: event["input"].clone(),
+                    output: None,
+                    running: Some(true),
+                    is_error: Some(false),
+                    extra: HashMap::new(),
+                });
+            }
+            "tool_end" => {
+                let id = event["id"].as_str().unwrap_or_default();
+                for block in &mut message.blocks {
+                    if let Block::Tool {
+                        id: tid,
+                        output,
+                        running,
+                        is_error,
+                        ..
+                    } = block
+                        && tid == id
+                    {
+                        *running = Some(false);
+                        *output = event["output"].as_str().map(ToOwned::to_owned);
+                        *is_error = Some(event["isError"].as_bool().unwrap_or(false));
+                        break;
+                    }
+                }
+            }
+            "usage" => {
+                let current = message.usage.get_or_insert_with(MessageUsage::default);
+                if let Some(v) = event["inputTokens"].as_u64() {
+                    current.input_tokens = Some(v);
+                }
+                if let Some(v) = event["outputTokens"].as_u64() {
+                    current.output_tokens = Some(v);
+                }
+                if let Some(v) = event["cachedTokens"].as_u64() {
+                    current.cached_tokens = Some(v);
+                }
+                if let Some(v) = event["costUsd"].as_f64() {
+                    current.cost_usd = Some(v);
+                }
+                if let Some(v) = event["durationMs"].as_u64() {
+                    current.duration_ms = Some(v);
+                }
+            }
+            "notice" => {
+                if event["level"].as_str() == Some("error")
+                    && let Some(text) = event["text"].as_str()
+                {
+                    message.error = Some(text.to_owned());
+                }
+            }
+            "done" => {
+                if !event["ok"].as_bool().unwrap_or(true)
+                    && let Some(err) = event["error"].as_str()
+                    && !err.is_empty()
+                {
+                    message.error = Some(err.to_owned());
+                }
+                for block in &mut message.blocks {
+                    if let Block::Tool { running, .. } = block {
+                        *running = Some(false);
+                    }
+                }
+                session.updated_at = now_ms();
+                self.runs.remove(run_id);
+                self.dirty_profile = true;
+                return Some(route.session_id);
+            }
+            _ => {}
+        }
+        session.updated_at = now_ms();
+        self.dirty_profile = true;
+        None
+    }
+
+    pub fn filtered_sessions(&self, query: &str) -> Vec<&ChatSession> {
+        let needle = query.trim().to_lowercase();
+        let mut list: Vec<&ChatSession> = self
+            .data
+            .sessions
+            .iter()
+            .filter(|s| {
+                if self.data.hidden.iter().any(|h| h == &s.cwd) {
+                    return false;
+                }
+                if needle.is_empty() {
+                    return true;
+                }
+                s.title.to_lowercase().contains(&needle)
+                    || s.cwd.to_lowercase().contains(&needle)
+                    || s.provider.to_lowercase().contains(&needle)
+            })
+            .collect();
+
+        let sort_by = self
+            .data
+            .settings
+            .chat_list
+            .sort_by
+            .as_deref()
+            .unwrap_or("updated");
+        let asc = self.data.settings.chat_list.sort_order.as_deref() == Some("asc");
+
+        list.sort_by(|a, b| {
+            let ord = match sort_by {
+                "created" => a.created_at.cmp(&b.created_at),
+                "title" => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                "messages" => a.messages.len().cmp(&b.messages.len()),
+                _ => a.updated_at.cmp(&b.updated_at),
+            };
+            if asc { ord } else { ord.reverse() }
+        });
+        list
+    }
+
+    pub fn update_active_options(&mut self, patch: impl FnOnce(&mut ProviderOptions)) {
+        let Some(session) = self.active_session_mut() else {
+            return;
+        };
+        patch(&mut session.options);
+        session.updated_at = now_ms();
+        self.dirty_profile = true;
+    }
+
+    pub fn build_remote_snapshot(&self) -> Value {
+        let host_name = std::env::var("HOSTNAME")
+            .or_else(|_| std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_owned()))
+            .unwrap_or_else(|_| "Quorum Desktop".to_owned());
+
+        let mut sessions = Vec::with_capacity(self.data.sessions.len());
+        let mut details = serde_json::Map::new();
+
+        for s in &self.data.sessions {
+            let running = self.is_session_running(&s.id);
+            let queued_list = self.queued.get(&s.id).cloned().unwrap_or_default();
+            sessions.push(json!({
+                "id": s.id,
+                "title": s.title,
+                "cwd": s.cwd,
+                "provider": s.provider,
+                "model": s.options.model,
+                "modelLabel": s.options.model.clone().unwrap_or_else(|| s.provider.clone()),
+                "effort": s.options.effort,
+                "speed": s.options.speed,
+                "ultracode": s.options.ultracode.unwrap_or(false),
+                "chatMode": s.options.chat_mode.clone().unwrap_or_else(|| "agent".to_owned()),
+                "permissionMode": crate::state::catalog::current_mode_id(&s.provider, &s.options),
+                "pinned": s.pinned.unwrap_or(false),
+                "updatedAt": s.updated_at,
+                "createdAt": s.created_at,
+                "messageCount": s.messages.len(),
+                "running": running,
+                "compacting": false,
+                "queuedCount": queued_list.len(),
+            }));
+            details.insert(
+                s.id.clone(),
+                json!({
+                    "id": s.id,
+                    "messages": s.messages,
+                    "queued": queued_list,
+                }),
+            );
+        }
+
+        json!({
+            "hostName": host_name,
+            "updatedAt": now_ms(),
+            "sessions": sessions,
+            "details": details,
+            "providers": [],
+            "projects": self.data.recent_projects,
+            "limits": [],
+        })
+    }
+}
+
+pub fn clip_title(text: &str) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = flat.chars();
+    let clipped: String = chars.by_ref().take(54).collect();
+    if chars.next().is_some() {
+        return format!("{clipped}…");
+    }
+    if clipped.is_empty() {
+        return "Neuer Chat".to_owned();
+    }
+    clipped
+}
+
+pub fn format_ago(ts: u64) -> String {
+    let now = now_ms();
+    let mins = now.saturating_sub(ts) / 60_000;
+    if mins < 1 {
+        return "jetzt".to_owned();
+    }
+    if mins < 60 {
+        return format!("{mins}m");
+    }
+    let hours = mins / 60;
+    if hours < 24 {
+        return format!("{hours}h");
+    }
+    format!("{}d", hours / 24)
+}
+
+pub fn short_path(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_sends_streams_and_finishes_chat_run() {
+        let mut store = AppStore::new(PersistedData::default());
+        let sid = store.create_session(Some("/tmp/demo".to_owned()), Some("kimi".to_owned()));
+        let (run, req) = match store.prepare_send(&sid, "Hallo Quorum".to_owned()) {
+            Some(pair) => pair,
+            None => panic!("expected prepared run"),
+        };
+        assert_eq!(req["provider"], "kimi");
+        assert!(store.is_session_running(&sid));
+
+        store.apply_run_event(
+            &run.run_id,
+            &json!({ "type": "thinking", "delta": "Plan..." }),
+        );
+        store.apply_run_event(&run.run_id, &json!({ "type": "text", "delta": "Hallo " }));
+        store.apply_run_event(&run.run_id, &json!({ "type": "text", "delta": "Welt!" }));
+        let done = store.apply_run_event(&run.run_id, &json!({ "type": "done", "ok": true }));
+        assert_eq!(done.as_deref(), Some(sid.as_str()));
+        assert!(!store.is_session_running(&sid));
+
+        let session = match store.active_session() {
+            Some(s) => s,
+            None => panic!("expected active session"),
+        };
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[1].blocks.len(), 2);
+    }
+}

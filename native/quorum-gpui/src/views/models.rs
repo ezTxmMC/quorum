@@ -1,0 +1,206 @@
+use crate::app::QuorumApp;
+use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, section_card};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+
+pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let py_ready = app
+        .py_status
+        .as_ref()
+        .and_then(|v| v["ready"].as_bool())
+        .unwrap_or(false);
+
+    div()
+        .id("models-view-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(860.0))
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    section_card(theme)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(14.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child("Lokale KI-Laufzeit (Python · llama.cpp · Diffusers)"),
+                                        )
+                                        .child(badge(
+                                            theme,
+                                            if py_ready { "Bereit" } else { "Nicht eingerichtet" },
+                                            if py_ready { theme.ok } else { theme.warn },
+                                            if py_ready { theme.ok_soft } else { theme.warn_soft },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(6.0))
+                                        .child(
+                                            btn(theme)
+                                                .id("models-refresh-btn")
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.refresh_local_models(cx);
+                                                }))
+                                                .child("↻ Aktualisieren"),
+                                        )
+                                        .when(!py_ready, |d| {
+                                            d.child(
+                                                btn_primary(theme)
+                                                    .id("models-py-setup")
+                                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                        this.setup_python_env(cx);
+                                                    }))
+                                                    .child("Einrichten"),
+                                            )
+                                        }),
+                                ),
+                        ),
+                )
+                .child(
+                    section_card(theme)
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child("Hugging Face durchsuchen"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(div().flex_1().child(app.hf_query_input.clone()))
+                                .child(
+                                    btn_primary(theme)
+                                        .id("hf-search-btn")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.search_hf_models(cx);
+                                        }))
+                                        .child("Suchen"),
+                                ),
+                        )
+                        .children(app.hf_results.iter().take(15).map(|item| {
+                            let repo = item["id"].as_str().unwrap_or_default().to_owned();
+                            let downloads = item["downloads"].as_u64().unwrap_or(0);
+                            let dl_repo = repo.clone();
+                            div()
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(theme.radius_sm)
+                                .bg(theme.overlay)
+                                .border_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .text_color(theme.text)
+                                                .truncate()
+                                                .child(SharedString::from(repo.clone())),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(theme.subtle)
+                                                .child(SharedString::from(format!(
+                                                    "{downloads} Downloads"
+                                                ))),
+                                        ),
+                                )
+                                .child(
+                                    btn(theme)
+                                        .id(SharedString::from(format!("hf-dl-{repo}")))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.download_hf_model(&dl_repo, cx);
+                                        }))
+                                        .child("Laden"),
+                                )
+                        })),
+                )
+                .child(
+                    section_card(theme)
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(SharedString::from(format!(
+                                    "Installierte lokale Modelle ({})",
+                                    app.local_models.len()
+                                ))),
+                        )
+                        .when(app.local_models.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.subtle)
+                                    .child("Noch keine lokalen Modelle installiert."),
+                            )
+                        })
+                        .children(app.local_models.iter().map(|m| {
+                            let id = m["id"].as_str().unwrap_or_default().to_owned();
+                            let name = m["name"]
+                                .as_str()
+                                .or_else(|| m["id"].as_str())
+                                .unwrap_or("Modell")
+                                .to_owned();
+                            let del_id = id.clone();
+                            div()
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(theme.radius_sm)
+                                .bg(theme.overlay)
+                                .border_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(name)),
+                                )
+                                .child(
+                                    btn_danger(theme)
+                                        .id(SharedString::from(format!("loc-rm-{id}")))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.delete_local_model(&del_id, cx);
+                                        }))
+                                        .child("Löschen"),
+                                )
+                        })),
+                ),
+        )
+        .into_any_element()
+}

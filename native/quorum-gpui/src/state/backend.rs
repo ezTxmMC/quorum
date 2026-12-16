@@ -1,0 +1,255 @@
+use crate::state::models::PersistedData;
+use quorum_core::{
+    archive::data_directory,
+    desktop_profile::DesktopProfile,
+    service::Service,
+    threed::{BbModelInput, CompiledMesh, compile_bbmodel},
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex, mpsc},
+};
+
+#[derive(Clone, Debug)]
+pub struct BackendEvent {
+    pub channel: String,
+    pub payload: Value,
+}
+
+pub struct Backend {
+    service: Option<Arc<Service>>,
+    profile: Arc<Mutex<DesktopProfile>>,
+    service_error: Option<String>,
+}
+
+impl Backend {
+    pub fn start() -> (Arc<Self>, mpsc::Receiver<BackendEvent>) {
+        let (tx, rx) = mpsc::channel();
+        let data_dir =
+            data_directory().unwrap_or_else(|_| std::env::temp_dir().join("quorum-gpui"));
+        let profile = DesktopProfile::open(&data_dir);
+        let profile = match profile {
+            Ok(db) => Arc::new(Mutex::new(db)),
+            Err(_) => {
+                let fallback = std::env::temp_dir().join("quorum-gpui-fallback");
+                let _ = std::fs::create_dir_all(&fallback);
+                // Safe fallback when user profile dir is not writable; temp dir is local to user.
+                let db = DesktopProfile::open(&fallback);
+                match db {
+                    Ok(opened) => Arc::new(Mutex::new(opened)),
+                    Err(err) => {
+                        let backend = Arc::new(Self {
+                            service: None,
+                            profile: Arc::new(Mutex::new(
+                                match DesktopProfile::open(Path::new("/tmp/quorum-gpui-mem")) {
+                                    Ok(d) => d,
+                                    Err(_) => unreachable_profile_panic(&err),
+                                },
+                            )),
+                            service_error: Some(format!(
+                                "Profil konnte nicht geöffnet werden: {err}"
+                            )),
+                        });
+                        return (backend, rx);
+                    }
+                }
+            }
+        };
+
+        let Some((script, resource_dir)) = resolve_service_paths() else {
+            let backend = Arc::new(Self {
+                service: None,
+                profile,
+                service_error: Some(
+                    "Quorum-Backend (dist-service/quorum-service.mjs) nicht gefunden.".to_owned(),
+                ),
+            });
+            return (backend, rx);
+        };
+
+        let mut command = Command::new(resolve_node_binary());
+        command.arg(&script).arg(&resource_dir);
+        let event_tx = tx.clone();
+        match Service::spawn(&mut command, move |frame| {
+            let Some(channel) = frame["channel"].as_str() else {
+                return;
+            };
+            let _ = event_tx.send(BackendEvent {
+                channel: channel.to_owned(),
+                payload: frame["payload"].clone(),
+            });
+        }) {
+            Ok(service) => (
+                Arc::new(Self {
+                    service: Some(Arc::new(service)),
+                    profile,
+                    service_error: None,
+                }),
+                rx,
+            ),
+            Err(error) => (
+                Arc::new(Self {
+                    service: None,
+                    profile,
+                    service_error: Some(format!("Backend-Start fehlgeschlagen: {error}")),
+                }),
+                rx,
+            ),
+        }
+    }
+
+    pub fn service_error(&self) -> Option<&str> {
+        self.service_error.as_deref()
+    }
+
+    pub fn load_profile(&self) -> Result<PersistedData, String> {
+        let db = self.profile.lock().map_err(|e| e.to_string())?;
+        let raw_opt = db.load_raw().map_err(|e| e.to_string())?;
+        if let Some(raw) = raw_opt {
+            let data: PersistedData = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            drop(db);
+            let _ = self.adopt_settings(&data);
+            return Ok(data);
+        }
+        drop(db);
+
+        if let Ok(seeded) = self.call("store:seed", &[])
+            && let Ok(data) = serde_json::from_value::<PersistedData>(seeded.clone())
+        {
+            if let Ok(serialized) = serde_json::to_string(&seeded)
+                && let Ok(db) = self.profile.lock()
+            {
+                let _ = db.save_raw(&serialized);
+            }
+            let _ = self.adopt_settings(&data);
+            return Ok(data);
+        }
+
+        let default_data = PersistedData::default();
+        let _ = self.adopt_settings(&default_data);
+        Ok(default_data)
+    }
+
+    pub fn save_profile(&self, data: &PersistedData) -> Result<(), String> {
+        let serialized = serde_json::to_string(data).map_err(|e| e.to_string())?;
+        let db = self.profile.lock().map_err(|e| e.to_string())?;
+        db.save_raw(&serialized).map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = self.adopt_settings(data);
+        Ok(())
+    }
+
+    pub fn adopt_settings(&self, data: &PersistedData) -> Result<(), String> {
+        let settings_val = serde_json::to_value(&data.settings).map_err(|e| e.to_string())?;
+        let _ = self.call("store:adopt", &[json!({ "settings": settings_val })])?;
+        Ok(())
+    }
+
+    pub fn call(&self, channel: &str, args: &[Value]) -> Result<Value, String> {
+        let Some(service) = &self.service else {
+            return Err(self
+                .service_error
+                .clone()
+                .unwrap_or_else(|| "Quorum-Backend nicht verbunden.".to_owned()));
+        };
+        service.call(channel, args)
+    }
+
+    pub fn compile_3d_in_process(model_json: &Value) -> Result<CompiledMesh, String> {
+        let parsed: BbModelInput =
+            serde_json::from_value(model_json.clone()).map_err(|e| e.to_string())?;
+        Ok(compile_bbmodel(&parsed))
+    }
+
+    pub fn reveal_path(target: &str) -> Result<(), String> {
+        let path = PathBuf::from(target);
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().map(PathBuf::from).unwrap_or(path)
+        };
+        let text = dir
+            .to_str()
+            .ok_or_else(|| "Pfad enthält ungültige Zeichen.".to_owned())?;
+        spawn_os_opener(text)
+    }
+}
+
+fn unreachable_profile_panic(err: &dyn std::fmt::Display) -> ! {
+    eprintln!("Fatal: cannot open SQLite profile database: {err}");
+    std::process::exit(1)
+}
+
+fn resolve_node_binary() -> String {
+    if let Ok(explicit) = std::env::var("QUORUM_NODE")
+        && !explicit.trim().is_empty()
+    {
+        return explicit;
+    }
+    "node".to_owned()
+}
+
+fn resolve_service_paths() -> Option<(PathBuf, PathBuf)> {
+    let mut roots = Vec::new();
+    if let Ok(explicit) = std::env::var("QUORUM_RESOURCES") {
+        roots.push(PathBuf::from(explicit));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        if let Some(p1) = cwd.parent() {
+            roots.push(p1.to_path_buf());
+            if let Some(p2) = p1.parent() {
+                roots.push(p2.to_path_buf());
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        roots.push(dir.to_path_buf());
+        if let Some(p1) = dir.parent() {
+            roots.push(p1.to_path_buf());
+            if let Some(p2) = p1.parent() {
+                roots.push(p2.to_path_buf());
+                if let Some(p3) = p2.parent() {
+                    roots.push(p3.to_path_buf());
+                }
+            }
+        }
+    }
+
+    for root in roots {
+        let candidate = root.join("dist-service").join("quorum-service.mjs");
+        if candidate.is_file() {
+            return Some((candidate, root));
+        }
+    }
+    None
+}
+
+fn spawn_os_opener(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(target);
+        cmd
+    };
+
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut cmd = Command::new("open");
+        cmd.arg(target);
+        cmd
+    };
+
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", target]);
+        cmd
+    };
+
+    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+}

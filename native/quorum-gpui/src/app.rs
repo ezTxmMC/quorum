@@ -1,0 +1,2444 @@
+use crate::i18n::Lang;
+use crate::shell::{dock, sidebar, tabs, topbar};
+use crate::state::{
+    backend::{Backend, BackendEvent},
+    catalog::{apply_mode_patch, ordered_providers},
+    models::{
+        ChatSession, FsEntry, ImportEntry, ProviderStatus, QueuedMessage, RemoteHostStatus,
+        ThreeDProjectInfo, UsageReport, WorkflowDef, WorkflowNode,
+    },
+    remote_client::{
+        RemoteClientController, RemoteClientEvent, RemoteClientMode, RemoteClientStatus,
+        RemoteConnectRequest, SavedRemoteHost,
+    },
+    store::{AppStore, DockPanel, Route, SettingsTab, now_ms},
+};
+use crate::theme::{Theme, ThemeMode};
+use crate::ui::{
+    picker::{ModelPickerProps, render_model_picker},
+    primitives::{island, island_float},
+    text_input::TextInput,
+};
+use crate::views::{
+    chat::{render_chat_view, render_import_modal},
+    models::render_models_view,
+    remote::{
+        RemoteAuthMode, RemoteConnMode, RemoteUiState, render_pair_banner, render_remote_view,
+    },
+    settings::render_settings_modal,
+    threed::{ThreeDDetail, ThreeDState, render_threed_view},
+    tools::render_tools_view,
+    workflows::render_workflows_view,
+};
+use gpui::{
+    Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseMoveEvent,
+    MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, Window, div, prelude::*, px,
+};
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+pub struct QuorumApp {
+    pub store: AppStore,
+    pub backend: Arc<Backend>,
+    pub backend_rx: mpsc::Receiver<BackendEvent>,
+    pub remote_client: RemoteClientController,
+    pub remote_rx: mpsc::Receiver<RemoteClientEvent>,
+    pub remote_tx: mpsc::Sender<RemoteClientEvent>,
+    pub theme: Theme,
+    pub lang: Lang,
+    pub focus_handle: FocusHandle,
+
+    pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    pub sidebar_resizing: bool,
+    pub sidebar_search: Entity<TextInput>,
+    pub sidebar_view_menu_open: bool,
+    pub tools_menu_open: bool,
+    pub chat_scroll: ScrollHandle,
+
+    pub composer: Entity<TextInput>,
+    pub attachments: Vec<String>,
+    pub model_picker_open: bool,
+    pub picker_provider: String,
+    pub picker_search: Entity<TextInput>,
+    pub mode_popover_open: bool,
+    pub effort_popover_open: bool,
+    pub system_prompt_input: Entity<TextInput>,
+    pub extra_args_input: Entity<TextInput>,
+    pub terminal_input: Entity<TextInput>,
+
+    pub threed: ThreeDState,
+    pub threed_prompt: Entity<TextInput>,
+
+    pub remote_ui: RemoteUiState,
+    pub remote_host_input: Entity<TextInput>,
+    pub remote_port_input: Entity<TextInput>,
+    pub remote_relay_url_input: Entity<TextInput>,
+    pub remote_relay_code_input: Entity<TextInput>,
+    pub remote_device_name_input: Entity<TextInput>,
+    pub remote_pair_code_input: Entity<TextInput>,
+    pub remote_pair_password_input: Entity<TextInput>,
+    pub remote_chat_input: Entity<TextInput>,
+    pub host_port_input: Entity<TextInput>,
+    pub host_relay_url_input: Entity<TextInput>,
+    pub host_relay_code_input: Entity<TextInput>,
+    pub host_password_input: Entity<TextInput>,
+
+    pub wf_input: Entity<TextInput>,
+    pub wf_running_id: Option<String>,
+    pub wf_events: Vec<String>,
+
+    pub py_status: Option<Value>,
+    pub hf_query_input: Entity<TextInput>,
+    pub hf_results: Vec<Value>,
+    pub local_models: Vec<Value>,
+
+    pub tools_provider: String,
+    pub tools_cmd_input: Entity<TextInput>,
+    pub tools_output: String,
+
+    pub settings_cwd_input: Entity<TextInput>,
+    pub settings_shell_input: Entity<TextInput>,
+    pub usage_loading: bool,
+
+    pub last_save_at: Instant,
+    pub last_remote_push_at: Instant,
+    pub toast_until: Option<Instant>,
+    pub cli_theme_override: Option<String>,
+    pub cli_view_override: Option<String>,
+}
+
+impl QuorumApp {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let (backend, backend_rx) = Backend::start();
+        let persisted = crate::state::models::PersistedData::default();
+        let theme = Theme::build(ThemeMode::Dark, &persisted.settings.accent);
+        let lang = Lang::from_code(&persisted.settings.language);
+        let sidebar_width = 272.0;
+        let sidebar_open = true;
+        let default_cwd = persisted.settings.default_cwd.clone();
+        let default_shell = String::new();
+        let host_port = "3847".to_owned();
+        let host_relay_url = String::new();
+        let host_relay_code = String::new();
+        let initial_provider = persisted.settings.default_provider.clone();
+
+        let store = AppStore::new(persisted);
+        let (remote_tx, remote_rx) = mpsc::channel();
+        let weak = cx.entity().downgrade();
+
+        let sidebar_search = cx.new(|cx| {
+            let weak_s = weak.clone();
+            TextInput::new(cx, theme, "Chats durchsuchen …").on_change(move |_t, _w, cx| {
+                let _ = weak_s.update(cx, |_app, cx| cx.notify());
+            })
+        });
+        let picker_search = cx.new(|cx| {
+            let weak_p = weak.clone();
+            TextInput::new(cx, theme, "Modelle filtern …").on_change(move |_t, _w, cx| {
+                let _ = weak_p.update(cx, |_app, cx| cx.notify());
+            })
+        });
+        let composer = cx.new(|cx| {
+            let weak_c = weak.clone();
+            TextInput::new(
+                cx,
+                theme,
+                "Nachricht schreiben … (Shift+Enter für Zeilenumbruch)",
+            )
+            .multiline(true)
+            .borderless(true)
+            .on_submit(move |_text, _win, cx| {
+                let _ = weak_c.update(cx, |app, cx| app.submit_composer(cx));
+            })
+        });
+        let system_prompt_input =
+            cx.new(|cx| TextInput::new(cx, theme, "Optionaler System-Prompt"));
+        let extra_args_input = cx.new(|cx| TextInput::new(cx, theme, "z. B. --verbose"));
+        let terminal_input = cx.new(|cx| {
+            let weak_t = weak.clone();
+            TextInput::new(cx, theme, "Shell-Befehl eingeben …").on_submit(move |_t, _w, cx| {
+                let _ = weak_t.update(cx, |app, cx| app.send_terminal_command(cx));
+            })
+        });
+        let threed_prompt = cx.new(|cx| {
+            let weak_3 = weak.clone();
+            TextInput::new(cx, theme, "3D-Modell beschreiben oder anpassen …").on_submit(
+                move |_t, _w, cx| {
+                    let _ = weak_3.update(cx, |app, cx| app.run_threed_prompt(cx));
+                },
+            )
+        });
+
+        let remote_host_input = cx.new(|cx| TextInput::new(cx, theme, "192.168.1.42"));
+        let remote_port_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, theme, "3847");
+            input.set_text("3847", cx);
+            input
+        });
+        let remote_relay_url_input =
+            cx.new(|cx| TextInput::new(cx, theme, "wss://relay.example.com"));
+        let remote_relay_code_input = cx.new(|cx| TextInput::new(cx, theme, "ABCD-1234"));
+        let remote_device_name_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, theme, "Quorum Desktop");
+            input.set_text("Quorum Desktop", cx);
+            input
+        });
+        let remote_pair_code_input = cx.new(|cx| TextInput::new(cx, theme, "6-stelliger Code"));
+        let remote_pair_password_input =
+            cx.new(|cx| TextInput::new(cx, theme, "Host-Passwort").password(true));
+        let remote_chat_input = cx.new(|cx| {
+            let weak_r = weak.clone();
+            TextInput::new(cx, theme, "Remote-Nachricht schreiben …").on_submit(
+                move |_t, _w, cx| {
+                    let _ = weak_r.update(cx, |app, cx| app.send_remote_chat_prompt(cx));
+                },
+            )
+        });
+        let host_port_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, theme, "3847");
+            input.set_text(host_port, cx);
+            input
+        });
+        let host_relay_url_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, theme, "wss://relay.example.com");
+            input.set_text(host_relay_url, cx);
+            input
+        });
+        let host_relay_code_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, theme, "Relay-Code");
+            input.set_text(host_relay_code, cx);
+            input
+        });
+        let host_password_input = cx
+            .new(|cx| TextInput::new(cx, theme, "Neues Host-Passwort (mind. 4 Z.)").password(true));
+
+        let wf_input = cx.new(|cx| TextInput::new(cx, theme, "Eingabetext für Workflow-Start …"));
+        let hf_query_input = cx.new(|cx| {
+            let weak_hf = weak.clone();
+            TextInput::new(cx, theme, "z. B. Qwen2.5-Coder GGUF").on_submit(move |_t, _w, cx| {
+                let _ = weak_hf.update(cx, |app, cx| app.search_hf_models(cx));
+            })
+        });
+        let tools_cmd_input = cx.new(|cx| TextInput::new(cx, theme, "z. B. --version"));
+        let settings_cwd_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, theme, "/pfad/zum/projekt");
+            input.set_text(default_cwd, cx);
+            input
+        });
+        let settings_shell_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, theme, "/bin/bash oder /bin/zsh");
+            input.set_text(default_shell, cx);
+            input
+        });
+
+        let mut app = Self {
+            store,
+            backend,
+            backend_rx,
+            remote_client: RemoteClientController::new(),
+            remote_rx,
+            remote_tx,
+            theme,
+            lang,
+            focus_handle: cx.focus_handle(),
+            sidebar_open,
+            sidebar_width,
+            sidebar_resizing: false,
+            sidebar_search,
+            sidebar_view_menu_open: false,
+            tools_menu_open: false,
+            chat_scroll: ScrollHandle::new(),
+            composer,
+            attachments: Vec::new(),
+            model_picker_open: false,
+            picker_provider: initial_provider,
+            picker_search,
+            mode_popover_open: false,
+            effort_popover_open: false,
+            system_prompt_input,
+            extra_args_input,
+            terminal_input,
+            threed: ThreeDState::new(),
+            threed_prompt,
+            remote_ui: RemoteUiState::new(),
+            remote_host_input,
+            remote_port_input,
+            remote_relay_url_input,
+            remote_relay_code_input,
+            remote_device_name_input,
+            remote_pair_code_input,
+            remote_pair_password_input,
+            remote_chat_input,
+            host_port_input,
+            host_relay_url_input,
+            host_relay_code_input,
+            host_password_input,
+            wf_input,
+            wf_running_id: None,
+            wf_events: Vec::new(),
+            py_status: None,
+            hf_query_input,
+            hf_results: Vec::new(),
+            local_models: Vec::new(),
+            tools_provider: "claude".to_owned(),
+            tools_cmd_input,
+            tools_output: String::new(),
+            settings_cwd_input,
+            settings_shell_input,
+            usage_loading: false,
+            last_save_at: Instant::now(),
+            last_remote_push_at: Instant::now(),
+            toast_until: None,
+            cli_theme_override: None,
+            cli_view_override: None,
+        };
+
+        app.apply_cli_overrides(cx);
+        app.load_profile_async(cx);
+        app.start_event_loop(cx);
+        app.bootstrap_backend_queries(cx);
+        app
+    }
+
+    fn load_profile_async(&self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.load_profile() })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(data) => app.hydrate_loaded_profile(data, cx),
+                Err(err) => {
+                    eprintln!("Quorum GPUI load_profile error: {err}");
+                    app.store.profile_read_only = true;
+                    app.set_toast(format!("Profil nur lesend (Ladefehler): {err}"), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn hydrate_loaded_profile(
+        &mut self,
+        mut persisted: crate::state::models::PersistedData,
+        cx: &mut Context<Self>,
+    ) {
+        if persisted.settings.default_cwd.is_empty()
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            persisted.settings.default_cwd = home.to_string_lossy().into_owned();
+        }
+        let theme_choice = self
+            .cli_theme_override
+            .clone()
+            .unwrap_or_else(|| persisted.settings.theme.clone());
+        let mode = if theme_choice.eq_ignore_ascii_case("light") {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        self.theme = Theme::build(mode, &persisted.settings.accent);
+        self.lang = Lang::from_code(&persisted.settings.language);
+        self.sidebar_width = persisted
+            .settings
+            .sidebar_width
+            .unwrap_or(272.0)
+            .clamp(220.0, 520.0);
+        self.sidebar_open = persisted.settings.sidebar_pinned;
+        self.picker_provider = persisted.settings.default_provider.clone();
+
+        let default_cwd = persisted.settings.default_cwd.clone();
+        let default_shell = persisted
+            .settings
+            .terminal
+            .shell
+            .clone()
+            .unwrap_or_default();
+        let host_port = persisted.settings.remote.port.unwrap_or(3847).to_string();
+        let host_relay_url = persisted
+            .settings
+            .remote
+            .relay_url
+            .clone()
+            .unwrap_or_default();
+        let host_relay_code = persisted
+            .settings
+            .remote
+            .relay_code
+            .clone()
+            .unwrap_or_default();
+        let first_id = persisted.sessions.first().map(|s| s.id.clone());
+
+        self.store.data = persisted;
+        if self.store.active_session_id.is_none()
+            && let Some(fid) = first_id
+        {
+            self.store.active_session_id = Some(fid.clone());
+            self.store.open_tabs = vec![fid];
+        }
+        self.store.updater.channel = self.store.data.settings.update_channel.clone();
+
+        self.settings_cwd_input
+            .update(cx, |i, cx| i.set_text(default_cwd, cx));
+        self.settings_shell_input
+            .update(cx, |i, cx| i.set_text(default_shell, cx));
+        self.host_port_input
+            .update(cx, |i, cx| i.set_text(host_port, cx));
+        self.host_relay_url_input
+            .update(cx, |i, cx| i.set_text(host_relay_url, cx));
+        self.host_relay_code_input
+            .update(cx, |i, cx| i.set_text(host_relay_code, cx));
+        self.sync_option_inputs_from_active(cx);
+        self.propagate_theme_to_inputs(cx);
+
+        if let Some(view) = self.cli_view_override.clone() {
+            self.apply_initial_view(&view, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_cli_overrides(&mut self, cx: &mut Context<Self>) {
+        let args: Vec<String> = std::env::args().collect();
+        let mut iter = args.iter().skip(1);
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--theme" => {
+                    if let Some(val) = iter.next() {
+                        self.cli_theme_override = Some(val.clone());
+                        self.set_theme_mode(val, cx);
+                    }
+                }
+                "--view" => {
+                    if let Some(val) = iter.next() {
+                        self.cli_view_override = Some(val.clone());
+                        self.apply_initial_view(val, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_initial_view(&mut self, spec: &str, cx: &mut Context<Self>) {
+        match spec {
+            "3d" => self.navigate(Route::ThreeD, cx),
+            "remote" => self.navigate(Route::Remote, cx),
+            "remote:host" => {
+                self.remote_ui.sub_tab = crate::views::remote::RemoteSubTab::Host;
+                self.navigate(Route::Remote, cx);
+            }
+            "workflows" => self.navigate(Route::Workflows, cx),
+            "models" => self.navigate(Route::Models, cx),
+            "tools" => self.navigate(Route::Tools, cx),
+            "picker" => self.open_model_picker(cx),
+            "settings:general" => self.open_settings(SettingsTab::General, cx),
+            "settings:providers" => self.open_settings(SettingsTab::Providers, cx),
+            "settings:remote" => self.open_settings(SettingsTab::Remote, cx),
+            "settings:usage" => self.open_settings(SettingsTab::Usage, cx),
+            "settings:updates" => self.open_settings(SettingsTab::Updates, cx),
+            "dock:changes" => self.toggle_dock(DockPanel::Changes, cx),
+            "terminal" => self.toggle_terminal(cx),
+            _ => {}
+        }
+    }
+
+    fn start_event_loop(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let next_delay = this
+                    .update(cx, |app, cx| app.poll_tick(cx))
+                    .unwrap_or(Duration::ZERO);
+                if next_delay.is_zero() {
+                    break;
+                }
+                cx.background_executor().timer(next_delay).await;
+            }
+        })
+        .detach();
+    }
+
+    fn poll_tick(&mut self, cx: &mut Context<Self>) -> Duration {
+        let mut dirty = false;
+
+        while let Ok(ev) = self.backend_rx.try_recv() {
+            self.handle_backend_event(ev, cx);
+            dirty = true;
+        }
+        while let Ok(ev) = self.remote_rx.try_recv() {
+            self.handle_remote_client_event(ev);
+            dirty = true;
+        }
+
+        let rotating_3d = self.threed.auto_rotate && self.store.route == Route::ThreeD;
+        if rotating_3d {
+            self.threed.yaw += 0.015;
+            dirty = true;
+        }
+
+        if let Some(until) = self.toast_until
+            && Instant::now() >= until
+        {
+            self.toast_until = None;
+            self.store.toast = None;
+            dirty = true;
+        }
+
+        if self.store.dirty_profile
+            && !self.store.profile_read_only
+            && self.store.runs.is_empty()
+            && self.last_save_at.elapsed() >= Duration::from_millis(1200)
+        {
+            self.store.dirty_profile = false;
+            self.last_save_at = Instant::now();
+            let snapshot = self.store.data.clone();
+            let backend = Arc::clone(&self.backend);
+            std::thread::spawn(move || {
+                let _ = backend.save_profile(&snapshot);
+            });
+        }
+
+        let has_remote_clients =
+            self.store.remote_host.listening && !self.store.remote_host.clients.is_empty();
+        if has_remote_clients && self.last_remote_push_at.elapsed() >= Duration::from_millis(900) {
+            self.last_remote_push_at = Instant::now();
+            let snap = self.store.build_remote_snapshot();
+            let backend = Arc::clone(&self.backend);
+            std::thread::spawn(move || {
+                let _ = backend.call("remote:push-state", &[snap]);
+            });
+        }
+
+        if dirty {
+            cx.notify();
+        }
+
+        // Adaptive tick keeps 60fps responsiveness during streaming/3D and near-0% CPU while idle.
+        if !self.store.runs.is_empty() || rotating_3d || self.wf_running_id.is_some() {
+            return Duration::from_millis(16);
+        }
+        if dirty || has_remote_clients || self.store.dirty_profile || self.toast_until.is_some() {
+            return Duration::from_millis(40);
+        }
+        Duration::from_millis(120)
+    }
+
+    fn bootstrap_backend_queries(&mut self, cx: &mut Context<Self>) {
+        if let Some(err) = self.backend.service_error().map(ToOwned::to_owned) {
+            self.set_toast(err, cx);
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("chat:attach", &[json!({})]);
+        });
+        self.detect_providers(cx);
+        self.refresh_remote_host(cx);
+        self.refresh_threed_projects(cx);
+        self.refresh_workflows(cx);
+    }
+
+    fn handle_backend_event(&mut self, ev: BackendEvent, cx: &mut Context<Self>) {
+        match ev.channel.as_str() {
+            "hub:batch" => {
+                if let Some(arr) = ev.payload.as_array() {
+                    for item in arr {
+                        if let Some(run_id) = item["runId"].as_str()
+                            && let Some(done_sid) =
+                                self.store.apply_run_event(run_id, &item["event"])
+                        {
+                            self.drain_next_queued(&done_sid, cx);
+                        }
+                    }
+                } else if let Some(events) = ev.payload["events"].as_array() {
+                    let top_run = ev.payload["runId"].as_str();
+                    for item in events {
+                        let run_id = item["runId"].as_str().or(top_run).unwrap_or_default();
+                        let inner = if item.get("event").is_some() {
+                            &item["event"]
+                        } else {
+                            item
+                        };
+                        if !run_id.is_empty()
+                            && let Some(done_sid) = self.store.apply_run_event(run_id, inner)
+                        {
+                            self.drain_next_queued(&done_sid, cx);
+                        }
+                    }
+                }
+            }
+            "chat:event" => {
+                let Some(run_id) = ev.payload["runId"].as_str() else {
+                    return;
+                };
+                if let Some(done_sid) = self.store.apply_run_event(run_id, &ev.payload["event"]) {
+                    self.drain_next_queued(&done_sid, cx);
+                }
+            }
+            "remote:status" => {
+                if let Ok(st) = serde_json::from_value::<RemoteHostStatus>(ev.payload) {
+                    self.store.remote_host = st;
+                }
+            }
+            "remote:command" => {
+                self.handle_incoming_remote_command(&ev.payload, cx);
+            }
+            "term:data" => {
+                let tid = ev.payload["id"].as_str().unwrap_or_default();
+                let data = ev.payload["data"].as_str().unwrap_or_default();
+                let cleaned = strip_ansi(data);
+                for term in self.store.terminal_by_chat.values_mut() {
+                    if term.term_id.as_deref() == Some(tid) {
+                        term.output.push_str(&cleaned);
+                        if term.output.len() > 24_000 {
+                            let trim = term.output.len() - 16_000;
+                            let safe = term.output.ceil_char_boundary(trim);
+                            term.output.drain(..safe);
+                        }
+                    }
+                }
+            }
+            "term:exit" => {
+                let tid = ev.payload["id"].as_str().unwrap_or_default();
+                for term in self.store.terminal_by_chat.values_mut() {
+                    if term.term_id.as_deref() == Some(tid) {
+                        term.exited = true;
+                    }
+                }
+            }
+            "3d:event" => {
+                if let Some(text) = ev.payload["event"]["text"]
+                    .as_str()
+                    .or_else(|| ev.payload["event"]["delta"].as_str())
+                {
+                    self.threed.log.push(text.to_owned());
+                }
+                if ev.payload["event"]["type"].as_str() == Some("done") {
+                    self.threed.running = false;
+                    if let Some(id) = self.store.active_threed_id.clone() {
+                        self.load_threed_project(&id, cx);
+                    }
+                }
+            }
+            "wf:event" => {
+                let summary = ev.payload.to_string();
+                self.wf_events.push(summary);
+                if ev.payload["type"].as_str() == Some("done") {
+                    self.wf_running_id = None;
+                }
+            }
+            "update:status" => {
+                if let Some(s) = ev.payload["status"].as_str() {
+                    self.store.updater.status = s.to_owned();
+                }
+                if let Some(v) = ev.payload["latestVersion"].as_str() {
+                    self.store.updater.latest_version = Some(v.to_owned());
+                }
+                if let Some(err) = ev.payload["error"].as_str() {
+                    self.store.updater.error = Some(err.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_remote_client_event(&mut self, ev: RemoteClientEvent) {
+        match ev {
+            RemoteClientEvent::Status(status) => {
+                if matches!(status, RemoteClientStatus::Disconnected) {
+                    self.remote_ui.client_state = None;
+                }
+                self.remote_ui.client_status = status;
+            }
+            RemoteClientEvent::State(state) => {
+                if self.remote_ui.client_session_id.is_none()
+                    && let Some(first) = state["sessions"][0]["id"].as_str()
+                {
+                    self.remote_ui.client_session_id = Some(first.to_owned());
+                    self.remote_client.send_select_session(first);
+                }
+                self.remote_ui.client_state = Some(state);
+            }
+            RemoteClientEvent::ProfileUpdated(profile) => {
+                self.remote_client.upsert_saved_host(profile);
+            }
+        }
+    }
+
+    fn handle_incoming_remote_command(&mut self, payload: &Value, cx: &mut Context<Self>) {
+        let cmd = &payload["command"];
+        match cmd["kind"].as_str().unwrap_or_default() {
+            "new_session" => {
+                let cwd = cmd["cwd"].as_str().map(ToOwned::to_owned);
+                let provider = cmd["provider"].as_str().map(ToOwned::to_owned);
+                self.new_chat(cwd, provider, cx);
+            }
+            "send" => {
+                let sid = cmd["sessionId"].as_str().unwrap_or_default();
+                let text = cmd["text"].as_str().unwrap_or_default().to_owned();
+                if !sid.is_empty() && !text.trim().is_empty() {
+                    self.send_to_session(sid, text, cx);
+                }
+            }
+            "stop" => {
+                if let Some(sid) = cmd["sessionId"].as_str()
+                    && let Some(rid) = self.store.active_run_id(sid)
+                {
+                    self.stop_run(&rid, cx);
+                }
+            }
+            "pin" => {
+                if let Some(sid) = cmd["sessionId"].as_str() {
+                    self.store.toggle_pin(sid);
+                }
+            }
+            "delete" => {
+                if let Some(sid) = cmd["sessionId"].as_str() {
+                    self.delete_chat(sid, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.store.toast = Some(message.into());
+        self.toast_until = Some(Instant::now() + Duration::from_secs(4));
+        cx.notify();
+    }
+
+    pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.store.route = route;
+        match route {
+            Route::ThreeD => self.refresh_threed_projects(cx),
+            Route::Remote => self.refresh_remote_host(cx),
+            Route::Workflows => self.refresh_workflows(cx),
+            Route::Models => self.refresh_local_models(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        self.store.data.settings.sidebar_pinned = self.sidebar_open;
+        self.store.dirty_profile = true;
+        cx.notify();
+    }
+
+    pub fn toggle_group_collapse(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.store.collapsed_groups.remove(key) {
+            self.store.collapsed_groups.insert(key.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub fn new_chat(
+        &mut self,
+        cwd: Option<String>,
+        provider: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.create_session(cwd, provider);
+        self.sync_option_inputs_from_active(cx);
+        cx.notify();
+    }
+
+    pub fn select_chat(&mut self, id: &str, open_tab: bool, cx: &mut Context<Self>) {
+        self.store.select_session(id, open_tab);
+        self.sync_option_inputs_from_active(cx);
+        if let Some(panel) = self.store.active_dock {
+            self.refresh_dock(panel, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn delete_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(run_id) = self.store.active_run_id(id) {
+            self.stop_run(&run_id, cx);
+        }
+        self.store.delete_session(id);
+        cx.notify();
+    }
+
+    pub fn pick_and_create_project_chat(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Projektordner wählen".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(dir) = paths
+                .into_iter()
+                .next()
+                .and_then(|p| p.to_str().map(ToOwned::to_owned))
+            else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                if !app.store.data.recent_projects.contains(&dir) {
+                    app.store.data.recent_projects.insert(0, dir.clone());
+                }
+                app.new_chat(Some(dir), None, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_cwd_for_active_chat(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Arbeitsordner für diesen Chat wählen".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(dir) = paths
+                .into_iter()
+                .next()
+                .and_then(|p| p.to_str().map(ToOwned::to_owned))
+            else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                if let Some(s) = app.store.active_session_mut() {
+                    s.cwd = dir.clone();
+                    s.updated_at = now_ms();
+                    app.store.dirty_profile = true;
+                }
+                if !app.store.data.recent_projects.contains(&dir) {
+                    app.store.data.recent_projects.insert(0, dir);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_default_cwd(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Standard-Projektordner wählen".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(dir) = paths
+                .into_iter()
+                .next()
+                .and_then(|p| p.to_str().map(ToOwned::to_owned))
+            else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.store.data.settings.default_cwd = dir.clone();
+                app.settings_cwd_input
+                    .update(cx, |i, cx| i.set_text(dir, cx));
+                app.store.dirty_profile = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_attachments(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Dateien oder Bilder anhängen".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let files: Vec<String> = paths
+                .into_iter()
+                .filter_map(|p| p.to_str().map(ToOwned::to_owned))
+                .collect();
+            if files.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.attachments.extend(files);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_model_picker(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.store.active_session() {
+            self.picker_provider = s.provider.clone();
+        }
+        self.picker_search.update(cx, |input, cx| input.clear(cx));
+        self.model_picker_open = true;
+        self.mode_popover_open = false;
+        self.effort_popover_open = false;
+        cx.notify();
+    }
+
+    pub fn submit_composer(&mut self, cx: &mut Context<Self>) {
+        let raw = self.composer.read(cx).text().trim().to_owned();
+        if raw.is_empty() {
+            return;
+        }
+        self.composer.update(cx, |input, cx| input.clear(cx));
+
+        if let Some(handled) = self.try_slash_command(&raw, cx)
+            && handled
+        {
+            return;
+        }
+
+        let sid = self
+            .store
+            .active_session_id
+            .clone()
+            .unwrap_or_else(|| self.store.create_session(None, None));
+        let mut full_text = raw;
+        if !self.attachments.is_empty() {
+            let list = std::mem::take(&mut self.attachments)
+                .into_iter()
+                .map(|p| format!("[Anhang: {p}]"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            full_text = format!("{list}\n\n{full_text}");
+        }
+        self.send_to_session(&sid, full_text, cx);
+    }
+
+    fn try_slash_command(&mut self, raw: &str, cx: &mut Context<Self>) -> Option<bool> {
+        if !raw.starts_with('/') {
+            return None;
+        }
+        let mut parts = raw.split_whitespace();
+        let cmd = parts.next()?;
+        let arg = parts.next().unwrap_or_default();
+        match cmd {
+            "/new" => {
+                self.new_chat(None, None, cx);
+                Some(true)
+            }
+            "/plan" => {
+                if let Some(prov) = self.store.active_session().map(|s| s.provider.clone()) {
+                    let target = if prov == "antigravity" {
+                        "review"
+                    } else {
+                        "plan"
+                    };
+                    self.store.update_active_options(|opts| {
+                        apply_mode_patch(&prov, target, opts);
+                    });
+                    self.set_toast("Plan-Modus aktiviert.", cx);
+                }
+                Some(true)
+            }
+            "/effort" if !arg.is_empty() => {
+                let next = arg.to_owned();
+                self.store.update_active_options(|opts| {
+                    opts.effort = Some(next);
+                });
+                self.set_toast(format!("Effort gesetzt: {arg}"), cx);
+                Some(true)
+            }
+            "/diff" => {
+                self.toggle_dock(DockPanel::Changes, cx);
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn send_to_session(&mut self, sid: &str, text: String, cx: &mut Context<Self>) {
+        if self.store.is_session_running(sid) {
+            self.store
+                .queued
+                .entry(sid.to_owned())
+                .or_default()
+                .push(QueuedMessage {
+                    id: Uuid::new_v4().to_string(),
+                    text,
+                });
+            cx.notify();
+            return;
+        }
+
+        let Some((_run, req)) = self.store.prepare_send(sid, text) else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("hub:run", &[req]) })
+                .await;
+            if let Err(err) = res {
+                let _ = this.update(cx, |app, cx| {
+                    app.set_toast(format!("Start fehlgeschlagen: {err}"), cx);
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn drain_next_queued(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let next = self.store.queued.get_mut(sid).and_then(|q| {
+            if q.is_empty() {
+                None
+            } else {
+                Some(q.remove(0))
+            }
+        });
+        if let Some(msg) = next {
+            self.send_to_session(sid, msg.text, cx);
+        }
+    }
+
+    pub fn stop_run(&mut self, run_id: &str, cx: &mut Context<Self>) {
+        let rid = run_id.to_owned();
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("hub:cancel", &[Value::String(rid)]);
+        });
+        self.store.runs.remove(run_id);
+        cx.notify();
+    }
+
+    pub fn compact_chat(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let Some(session) = self
+            .store
+            .data
+            .sessions
+            .iter()
+            .find(|s| s.id == sid)
+            .cloned()
+        else {
+            return;
+        };
+        let Ok(val) = serde_json::to_value(&session) else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("chat:compact", &[val]) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => app.set_toast("Verlauf kompaktiert.", cx),
+                Err(err) => app.set_toast(format!("Kompaktierung: {err}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_dock(&mut self, panel: DockPanel, cx: &mut Context<Self>) {
+        if self.store.active_dock == Some(panel) {
+            self.store.active_dock = None;
+            cx.notify();
+            return;
+        }
+        self.store.active_dock = Some(panel);
+        self.refresh_dock(panel, cx);
+        cx.notify();
+    }
+
+    pub fn refresh_dock(&mut self, panel: DockPanel, cx: &mut Context<Self>) {
+        let Some(cwd) = self.store.active_session().map(|s| s.cwd.clone()) else {
+            return;
+        };
+        if cwd.is_empty() {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        match panel {
+            DockPanel::Files => {
+                let target_cwd = cwd.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { backend.call("fs:list", &[Value::String(target_cwd)]) })
+                        .await;
+                    if let Ok(val) = res
+                        && let Ok(entries) = serde_json::from_value::<Vec<FsEntry>>(val)
+                    {
+                        let _ = this.update(cx, |app, cx| {
+                            app.store.files_cache.insert(cwd, entries);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+            DockPanel::Changes => {
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let st = backend.call("git:status", &[Value::String(cwd.clone())])?;
+                            let diff = backend
+                                .call("git:diff", &[Value::String(cwd)])
+                                .unwrap_or(Value::String(String::new()));
+                            Ok::<(Value, Value), String>((st, diff))
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| match res {
+                        Ok((st, diff)) => {
+                            app.store.git_changes.branch =
+                                st["branch"].as_str().unwrap_or_default().to_owned();
+                            app.store.git_changes.files = st["files"]
+                                .as_array()
+                                .map(|arr| {
+                                    arr.iter()
+                                        .map(|f| {
+                                            (
+                                                f["status"].as_str().unwrap_or("M").to_owned(),
+                                                f["path"].as_str().unwrap_or_default().to_owned(),
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            app.store.git_changes.diff = diff
+                                .as_str()
+                                .or_else(|| diff["diff"].as_str())
+                                .unwrap_or_default()
+                                .to_owned();
+                            app.store.git_changes.error = None;
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            app.store.git_changes.error = Some(err);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            DockPanel::Agents => {}
+        }
+    }
+
+    pub fn toggle_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let cwd = self
+            .store
+            .active_session()
+            .map(|s| s.cwd.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+
+        let state = self.store.terminal_by_chat.entry(sid.clone()).or_default();
+        state.open = !state.open;
+        let needs_spawn = state.open && (state.term_id.is_none() || state.exited);
+        if needs_spawn {
+            state.exited = false;
+            let term_id = Uuid::new_v4().to_string();
+            state.term_id = Some(term_id.clone());
+            let shell = self
+                .store
+                .data
+                .settings
+                .terminal
+                .shell
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null);
+            let backend = Arc::clone(&self.backend);
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        backend.call(
+                            "term:create",
+                            &[
+                                Value::String(term_id),
+                                Value::String(cwd),
+                                json!(100),
+                                json!(24),
+                                Value::Null,
+                                shell,
+                            ],
+                        )
+                    })
+                    .await;
+                if let Err(err) = res {
+                    let _ = this.update(cx, |app, cx| {
+                        app.set_toast(format!("Terminal: {err}"), cx);
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub fn send_terminal_command(&mut self, cx: &mut Context<Self>) {
+        let cmd = self.terminal_input.read(cx).text().to_owned();
+        if cmd.is_empty() {
+            return;
+        }
+        self.terminal_input.update(cx, |i, cx| i.clear(cx));
+        let Some(sid) = self.store.active_session_id.as_ref() else {
+            return;
+        };
+        let Some(tid) = self
+            .store
+            .terminal_by_chat
+            .get(sid)
+            .and_then(|t| t.term_id.clone())
+        else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call(
+                "term:write",
+                &[Value::String(tid), Value::String(format!("{cmd}\n"))],
+            );
+        });
+    }
+
+    pub fn open_import_modal(&mut self, cx: &mut Context<Self>) {
+        self.store.import_modal_open = true;
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("import:list", &[]) })
+                .await;
+            if let Ok(val) = res
+                && let Ok(list) = serde_json::from_value::<Vec<ImportEntry>>(val)
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.store.import_entries = list;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn import_single_entry(&mut self, entry: &ImportEntry, cx: &mut Context<Self>) {
+        let Ok(payload) = serde_json::to_value(entry) else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("import:load", &[payload]) })
+                .await;
+            if let Ok(val) = res
+                && let Ok(session) = serde_json::from_value::<ChatSession>(val)
+            {
+                let _ = this.update(cx, |app, cx| {
+                    let id = session.id.clone();
+                    app.store.data.sessions.retain(|s| s.id != id);
+                    app.store.data.sessions.insert(0, session);
+                    app.store.select_session(&id, true);
+                    app.store.import_modal_open = false;
+                    app.store.dirty_profile = true;
+                    app.set_toast("Sitzung importiert.", cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn detect_providers(&mut self, cx: &mut Context<Self>) {
+        for pid in crate::state::catalog::PROVIDER_ORDER {
+            let backend = Arc::clone(&self.backend);
+            let id = pid.to_owned();
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let val = backend.call("provider:status", &[Value::String(id.clone())])?;
+                        let st = serde_json::from_value::<ProviderStatus>(val)
+                            .map_err(|e| e.to_string())?;
+                        Ok::<(String, ProviderStatus), String>((id, st))
+                    })
+                    .await;
+                if let Ok((id, st)) = res {
+                    let _ = this.update(cx, |app, cx| {
+                        app.store.statuses.insert(id, st);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    pub fn refresh_threed_projects(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("3d:list", &[]) })
+                .await;
+            if let Ok(val) = res
+                && let Ok(list) = serde_json::from_value::<Vec<ThreeDProjectInfo>>(val)
+            {
+                let first_id = list.first().map(|p| p.id.clone());
+                let _ = this.update(cx, |app, cx| {
+                    app.store.threed_projects = list;
+                    if app.store.active_threed_id.is_none()
+                        && let Some(fid) = first_id
+                    {
+                        app.load_threed_project(&fid, cx);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn create_threed_project(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    backend.call("3d:create", &[Value::String("Neues 3D-Modell".to_owned())])
+                })
+                .await;
+            if let Ok(val) = res
+                && let Some(id) = val["id"].as_str().map(ToOwned::to_owned)
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.refresh_threed_projects(cx);
+                    app.load_threed_project(&id, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn load_threed_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.store.active_threed_id = Some(id.to_owned());
+        let id_owned = id.to_owned();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("3d:get", &[Value::String(id_owned)]) })
+                .await;
+            if let Ok(val) = res {
+                let mesh = val
+                    .get("model")
+                    .or_else(|| val.get("bbmodel"))
+                    .and_then(|m| Backend::compile_3d_in_process(m).ok())
+                    .map(Arc::new);
+                let render_path = val["renders"]
+                    .as_array()
+                    .and_then(|arr| arr.last())
+                    .and_then(|r| r.as_str().or_else(|| r["path"].as_str()))
+                    .map(ToOwned::to_owned);
+                let detail = ThreeDDetail {
+                    name: val["model"]["name"]
+                        .as_str()
+                        .or_else(|| val["name"].as_str())
+                        .unwrap_or("3D-Projekt")
+                        .to_owned(),
+                    dir: val["exportFile"]
+                        .as_str()
+                        .and_then(|p| std::path::Path::new(p).parent()?.to_str())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    files: json_string_vec(&val["renders"]),
+                    textures: json_string_vec(&val["model"]["textures"]),
+                    animations: json_string_vec(&val["animationPreviews"]),
+                    render_path,
+                    mesh,
+                    history: json_string_vec(&val["history"]),
+                };
+                let _ = this.update(cx, |app, cx| {
+                    app.threed.active = Some(detail);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn delete_threed_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id_owned = id.to_owned();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { backend.call("3d:delete", &[Value::String(id_owned)]) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.threed.active = None;
+                app.store.active_threed_id = None;
+                app.refresh_threed_projects(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn run_threed_prompt(&mut self, cx: &mut Context<Self>) {
+        let prompt = self.threed_prompt.read(cx).text().trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        let Some(project_id) = self.store.active_threed_id.clone() else {
+            self.set_toast("Bitte zuerst ein 3D-Projekt anlegen.", cx);
+            return;
+        };
+        self.threed_prompt.update(cx, |i, cx| i.clear(cx));
+        self.threed.running = true;
+        self.threed.log.push(format!("> {prompt}"));
+        let provider = self.store.data.settings.default_provider.clone();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    backend.call(
+                        "3d:run",
+                        &[
+                            Value::String(project_id),
+                            Value::String(prompt),
+                            json!({ "provider": provider }),
+                            json!(3),
+                        ],
+                    )
+                })
+                .await;
+            if let Err(err) = res {
+                let _ = this.update(cx, |app, cx| {
+                    app.threed.running = false;
+                    app.set_toast(format!("3D-Fehler: {err}"), cx);
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn cancel_threed_run(&mut self, cx: &mut Context<Self>) {
+        let Some(project_id) = self.store.active_threed_id.clone() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("3d:cancel", &[Value::String(project_id)]);
+        });
+        self.threed.running = false;
+        cx.notify();
+    }
+
+    pub fn export_threed_project(&mut self, cx: &mut Context<Self>) {
+        let Some(project_id) = self.store.active_threed_id.clone() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    backend.call(
+                        "3d:export",
+                        &[Value::String(project_id), Value::String("glb".to_owned())],
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => app.set_toast("3D-Projekt exportiert.", cx),
+                Err(err) => app.set_toast(format!("Export: {err}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_remote_host(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("remote:status", &[]) })
+                .await;
+            if let Ok(val) = res
+                && let Ok(st) = serde_json::from_value::<RemoteHostStatus>(val)
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.store.remote_host = st;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn regenerate_remote_code(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { backend.call("remote:regenerate-code", &[]) })
+                .await;
+            let _ = this.update(cx, |app, cx| app.refresh_remote_host(cx));
+        })
+        .detach();
+    }
+
+    pub fn respond_remote_pair(&mut self, request_id: &str, approve: bool, cx: &mut Context<Self>) {
+        let rid = request_id.to_owned();
+        let channel = if approve {
+            "remote:approve"
+        } else {
+            "remote:deny"
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { backend.call(channel, &[Value::String(rid)]) })
+                .await;
+            let _ = this.update(cx, |app, cx| app.refresh_remote_host(cx));
+        })
+        .detach();
+    }
+
+    pub fn connect_remote_from_form(&mut self, cx: &mut Context<Self>) {
+        let mode = match self.remote_ui.conn_mode {
+            RemoteConnMode::Direct => RemoteClientMode::Direct {
+                host: self.remote_host_input.read(cx).text().trim().to_owned(),
+                port: self
+                    .remote_port_input
+                    .read(cx)
+                    .text()
+                    .trim()
+                    .parse::<u16>()
+                    .unwrap_or(3847),
+            },
+            RemoteConnMode::Relay => RemoteClientMode::Relay {
+                url: self
+                    .remote_relay_url_input
+                    .read(cx)
+                    .text()
+                    .trim()
+                    .to_owned(),
+                code: self
+                    .remote_relay_code_input
+                    .read(cx)
+                    .text()
+                    .trim()
+                    .to_owned(),
+            },
+        };
+        let device_name = self.remote_device_name_input.read(cx).text().to_owned();
+        let (code, password) = match self.remote_ui.auth_mode {
+            RemoteAuthMode::Password => (
+                None,
+                Some(self.remote_pair_password_input.read(cx).text().to_owned()),
+            ),
+            RemoteAuthMode::Code => {
+                let c = self
+                    .remote_pair_code_input
+                    .read(cx)
+                    .text()
+                    .trim()
+                    .to_owned();
+                (if c.is_empty() { None } else { Some(c) }, None)
+            }
+        };
+
+        self.remote_client.connect(
+            RemoteConnectRequest {
+                profile_id: None,
+                mode,
+                device_name,
+                code,
+                password,
+                token: None,
+            },
+            self.remote_tx.clone(),
+        );
+        cx.notify();
+    }
+
+    pub fn connect_saved_remote_host(&mut self, host: &SavedRemoteHost, cx: &mut Context<Self>) {
+        self.remote_client.connect(
+            RemoteConnectRequest {
+                profile_id: Some(host.id.clone()),
+                mode: host.mode.clone(),
+                device_name: host.device_name.clone(),
+                code: None,
+                password: None,
+                token: host.token.clone(),
+            },
+            self.remote_tx.clone(),
+        );
+        cx.notify();
+    }
+
+    pub fn disconnect_remote_client(&mut self, cx: &mut Context<Self>) {
+        self.remote_client.disconnect();
+        self.remote_ui.client_status = RemoteClientStatus::Disconnected;
+        self.remote_ui.client_state = None;
+        self.remote_ui.client_session_id = None;
+        cx.notify();
+    }
+
+    pub fn send_remote_chat_prompt(&mut self, cx: &mut Context<Self>) {
+        let text = self.remote_chat_input.read(cx).text().trim().to_owned();
+        let Some(sid) = self.remote_ui.client_session_id.clone() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.remote_chat_input.update(cx, |i, cx| i.clear(cx));
+        self.remote_client.send_command(json!({
+            "kind": "send",
+            "sessionId": sid,
+            "text": text,
+        }));
+    }
+
+    pub fn apply_remote_host_config(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.store.data.clone();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { backend.adopt_settings(&snapshot) })
+                .await;
+            let _ = this.update(cx, |app, cx| app.refresh_remote_host(cx));
+        })
+        .detach();
+    }
+
+    pub fn save_remote_network_settings(&mut self, cx: &mut Context<Self>) {
+        let port = self
+            .host_port_input
+            .read(cx)
+            .text()
+            .trim()
+            .parse::<u16>()
+            .unwrap_or(3847);
+        let relay_url = self.host_relay_url_input.read(cx).text().trim().to_owned();
+        let relay_code = self.host_relay_code_input.read(cx).text().trim().to_owned();
+        self.store.data.settings.remote.port = Some(port);
+        self.store.data.settings.remote.relay_url = if relay_url.is_empty() {
+            None
+        } else {
+            Some(relay_url)
+        };
+        self.store.data.settings.remote.relay_code = if relay_code.is_empty() {
+            None
+        } else {
+            Some(relay_code)
+        };
+        self.store.dirty_profile = true;
+        self.apply_remote_host_config(cx);
+        self.set_toast("Remote-Netzwerk aktualisiert.", cx);
+    }
+
+    pub fn set_remote_host_password(&mut self, pw: Option<String>, cx: &mut Context<Self>) {
+        if let Some(ref p) = pw
+            && p.len() < 4
+        {
+            self.set_toast("Passwort muss mindestens 4 Zeichen haben.", cx);
+            return;
+        }
+        self.host_password_input.update(cx, |i, cx| i.clear(cx));
+        let arg = pw.map(Value::String).unwrap_or(Value::Null);
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("remote:set-password", &[arg]) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.refresh_remote_host(cx);
+                    app.set_toast("Host-Passwort aktualisiert.", cx);
+                }
+                Err(err) => app.set_toast(format!("Passwort-Fehler: {err}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn revoke_remote_device(&mut self, dev_id: &str, cx: &mut Context<Self>) {
+        let id_owned = dev_id.to_owned();
+        self.store
+            .data
+            .settings
+            .remote
+            .trusted_devices
+            .retain(|d| d.id != id_owned);
+        self.store.dirty_profile = true;
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { backend.call("remote:revoke", &[Value::String(id_owned)]) })
+                .await;
+            let _ = this.update(cx, |app, cx| app.refresh_remote_host(cx));
+        })
+        .detach();
+    }
+
+    pub fn refresh_workflows(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("wf:list", &[]) })
+                .await;
+            if let Ok(val) = res
+                && let Ok(list) = serde_json::from_value::<Vec<WorkflowDef>>(val)
+            {
+                let _ = this.update(cx, |app, cx| {
+                    if app.store.active_workflow_id.is_none() {
+                        app.store.active_workflow_id = list.first().map(|w| w.id.clone());
+                    }
+                    app.store.workflows = list;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn create_workflow(&mut self, cx: &mut Context<Self>) {
+        let id = Uuid::new_v4().to_string();
+        let wf = WorkflowDef {
+            id: id.clone(),
+            name: format!("Workflow {}", self.store.workflows.len() + 1),
+            version: 1,
+            updated_at: now_ms(),
+            nodes: vec![
+                WorkflowNode {
+                    id: Uuid::new_v4().to_string(),
+                    kind: "input".to_owned(),
+                    label: "Eingabe".to_owned(),
+                    config: json!({}),
+                    inputs: Vec::new(),
+                },
+                WorkflowNode {
+                    id: Uuid::new_v4().to_string(),
+                    kind: "llm".to_owned(),
+                    label: "KI-Antwort".to_owned(),
+                    config: json!({ "provider": self.store.data.settings.default_provider }),
+                    inputs: Vec::new(),
+                },
+                WorkflowNode {
+                    id: Uuid::new_v4().to_string(),
+                    kind: "output".to_owned(),
+                    label: "Ausgabe".to_owned(),
+                    config: json!({}),
+                    inputs: Vec::new(),
+                },
+            ],
+        };
+        self.store.workflows.insert(0, wf);
+        self.store.active_workflow_id = Some(id.clone());
+        self.save_workflow(&id, cx);
+        cx.notify();
+    }
+
+    pub fn add_workflow_node(
+        &mut self,
+        wf_id: &str,
+        kind: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(wf) = self.store.workflows.iter_mut().find(|w| w.id == wf_id) {
+            wf.nodes.push(WorkflowNode {
+                id: Uuid::new_v4().to_string(),
+                kind: kind.to_owned(),
+                label: label.to_owned(),
+                config: json!({}),
+                inputs: Vec::new(),
+            });
+            wf.updated_at = now_ms();
+        }
+        cx.notify();
+    }
+
+    pub fn remove_workflow_node(&mut self, wf_id: &str, node_id: &str, cx: &mut Context<Self>) {
+        if let Some(wf) = self.store.workflows.iter_mut().find(|w| w.id == wf_id) {
+            wf.nodes.retain(|n| n.id != node_id);
+        }
+        cx.notify();
+    }
+
+    pub fn save_workflow(&mut self, wf_id: &str, cx: &mut Context<Self>) {
+        let Some(wf) = self.store.workflows.iter().find(|w| w.id == wf_id).cloned() else {
+            return;
+        };
+        let Ok(val) = serde_json::to_value(&wf) else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("wf:save", &[val]) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => app.set_toast("Workflow gespeichert.", cx),
+                Err(err) => app.set_toast(format!("Workflow-Speichern: {err}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_workflow(&mut self, wf_id: &str, cx: &mut Context<Self>) {
+        let id = wf_id.to_owned();
+        self.store.workflows.retain(|w| w.id != id);
+        if self.store.active_workflow_id.as_deref() == Some(wf_id) {
+            self.store.active_workflow_id = self.store.workflows.first().map(|w| w.id.clone());
+        }
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("wf:delete", &[Value::String(id)]);
+        });
+        cx.notify();
+    }
+
+    pub fn run_workflow(&mut self, wf_id: &str, cx: &mut Context<Self>) {
+        let Some(wf) = self.store.workflows.iter().find(|w| w.id == wf_id).cloned() else {
+            return;
+        };
+        let input_text = self.wf_input.read(cx).text().to_owned();
+        let target_id = wf.id.clone();
+        self.wf_events.clear();
+        self.wf_events
+            .push(format!("Starte Workflow „{}“ …", wf.name));
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    backend.call(
+                        "wf:run",
+                        &[Value::String(target_id), json!({ "input": input_text })],
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(val) => {
+                    if let Some(rid) = val.as_str() {
+                        app.wf_running_id = Some(rid.to_owned());
+                    }
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.wf_running_id = None;
+                    app.wf_events.push(format!("Fehler: {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn cancel_workflow_run(&mut self, run_id: &str, cx: &mut Context<Self>) {
+        let rid = run_id.to_owned();
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("wf:cancel", &[Value::String(rid)]);
+        });
+        self.wf_running_id = None;
+        cx.notify();
+    }
+
+    pub fn refresh_local_models(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let py = backend.call("py:status", &[]).ok();
+                    let list = backend.call("models:list", &[]).ok();
+                    (py, list)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.py_status = res.0;
+                if let Some(val) = res.1
+                    && let Some(arr) = val.as_array()
+                {
+                    app.local_models = arr.clone();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn setup_python_env(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        self.set_toast("Python-Laufzeit wird eingerichtet …", cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("py:setup", &[]) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.refresh_local_models(cx);
+                match res {
+                    Ok(_) => app.set_toast("Python-Laufzeit bereit.", cx),
+                    Err(err) => app.set_toast(format!("Setup-Fehler: {err}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn search_hf_models(&mut self, cx: &mut Context<Self>) {
+        let query = self.hf_query_input.read(cx).text().trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("models:search", &[Value::String(query)]) })
+                .await;
+            if let Ok(val) = res
+                && let Some(arr) = val.as_array()
+            {
+                let items = arr.clone();
+                let _ = this.update(cx, |app, cx| {
+                    app.hf_results = items;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn download_hf_model(&mut self, repo_id: &str, cx: &mut Context<Self>) {
+        let repo = repo_id.to_owned();
+        let backend = Arc::clone(&self.backend);
+        self.set_toast(format!("Download gestartet: {repo}"), cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("models:download", &[json!({ "repoId": repo })]) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.refresh_local_models(cx);
+                if let Err(err) = res {
+                    app.set_toast(format!("Download: {err}"), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_local_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mid = id.to_owned();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { backend.call("models:delete", &[Value::String(mid)]) })
+                .await;
+            let _ = this.update(cx, |app, cx| app.refresh_local_models(cx));
+        })
+        .detach();
+    }
+
+    pub fn run_cli_tool(&mut self, provider: &str, args: Vec<String>, cx: &mut Context<Self>) {
+        let prov = provider.to_owned();
+        let cwd = self.store.data.settings.default_cwd.clone();
+        self.tools_output = format!("Führe {prov} {} aus …", args.join(" "));
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    backend.call(
+                        "cli:exec",
+                        &[Value::String(prov), json!(args), Value::String(cwd)],
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(val) => {
+                    let out = val["stdout"].as_str().unwrap_or_default();
+                    let err = val["stderr"].as_str().unwrap_or_default();
+                    app.tools_output = if err.is_empty() {
+                        out.to_owned()
+                    } else if out.is_empty() {
+                        err.to_owned()
+                    } else {
+                        format!("{out}\n--- stderr ---\n{err}")
+                    };
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.tools_output = format!("Fehler: {err}");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        self.store.settings_tab = Some(tab);
+        if tab == SettingsTab::Usage && self.store.usage_report.is_none() {
+            self.refresh_usage(cx);
+        }
+        if tab == SettingsTab::Remote {
+            self.refresh_remote_host(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_theme_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        self.store.data.settings.theme = mode.to_owned();
+        self.store.dirty_profile = true;
+        let tm = if mode == "light" {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        self.theme = Theme::build(tm, &self.store.data.settings.accent);
+        self.propagate_theme_to_inputs(cx);
+        cx.notify();
+    }
+
+    pub fn set_accent(&mut self, hex: &str, cx: &mut Context<Self>) {
+        self.store.data.settings.accent = hex.to_owned();
+        self.store.dirty_profile = true;
+        self.theme = Theme::build(self.theme.mode, hex);
+        self.propagate_theme_to_inputs(cx);
+        cx.notify();
+    }
+
+    pub fn set_language(&mut self, lang: Lang, cx: &mut Context<Self>) {
+        self.lang = lang;
+        self.store.data.settings.language = lang.code().to_owned();
+        self.store.dirty_profile = true;
+        cx.notify();
+    }
+
+    pub fn move_provider(&mut self, pid: &str, delta: isize, cx: &mut Context<Self>) {
+        let mut order: Vec<String> = ordered_providers(&self.store.data.settings.provider_order)
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        let Some(pos) = order.iter().position(|p| p == pid) else {
+            return;
+        };
+        let target = pos
+            .saturating_add_signed(delta)
+            .min(order.len().saturating_sub(1));
+        order.swap(pos, target);
+        self.store.data.settings.provider_order = order;
+        self.store.dirty_profile = true;
+        cx.notify();
+    }
+
+    pub fn toggle_provider_enabled(&mut self, pid: &str, cx: &mut Context<Self>) {
+        let list = &mut self.store.data.settings.disabled_providers;
+        if let Some(pos) = list.iter().position(|p| p == pid) {
+            list.remove(pos);
+        } else {
+            list.push(pid.to_owned());
+        }
+        self.store.dirty_profile = true;
+        cx.notify();
+    }
+
+    pub fn refresh_usage(&mut self, cx: &mut Context<Self>) {
+        self.usage_loading = true;
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("usage:scan", &[]) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.usage_loading = false;
+                if let Ok(val) = res
+                    && let Ok(report) = serde_json::from_value::<UsageReport>(val)
+                {
+                    app.store.usage_report = Some(report);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn set_update_channel(&mut self, channel: &str, cx: &mut Context<Self>) {
+        self.store.data.settings.update_channel = channel.to_owned();
+        self.store.updater.channel = channel.to_owned();
+        self.store.dirty_profile = true;
+        let ch = channel.to_owned();
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("update:setChannel", &[Value::String(ch)]);
+        });
+        cx.notify();
+    }
+
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
+        self.store.updater.status = "checking".to_owned();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("update:check", &[]) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Err(err) = res {
+                    app.store.updater.error = Some(err);
+                    app.store.updater.status = "error".to_owned();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn download_update(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("update:download", &[]);
+        });
+        self.store.updater.status = "downloading".to_owned();
+        cx.notify();
+    }
+
+    pub fn install_update(&mut self, _cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("update:install", &[]);
+        });
+    }
+
+    fn sync_option_inputs_from_active(&mut self, cx: &mut Context<Self>) {
+        let (sp, ea) = self
+            .store
+            .active_session()
+            .map(|s| {
+                (
+                    s.options.system_prompt.clone().unwrap_or_default(),
+                    s.options.extra_args.clone().unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        self.system_prompt_input
+            .update(cx, |i, cx| i.set_text(sp, cx));
+        self.extra_args_input.update(cx, |i, cx| i.set_text(ea, cx));
+    }
+
+    fn propagate_theme_to_inputs(&self, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let all = [
+            &self.sidebar_search,
+            &self.composer,
+            &self.picker_search,
+            &self.system_prompt_input,
+            &self.extra_args_input,
+            &self.terminal_input,
+            &self.threed_prompt,
+            &self.remote_host_input,
+            &self.remote_port_input,
+            &self.remote_relay_url_input,
+            &self.remote_relay_code_input,
+            &self.remote_device_name_input,
+            &self.remote_pair_code_input,
+            &self.remote_pair_password_input,
+            &self.remote_chat_input,
+            &self.host_port_input,
+            &self.host_relay_url_input,
+            &self.host_relay_code_input,
+            &self.host_password_input,
+            &self.wf_input,
+            &self.hf_query_input,
+            &self.tools_cmd_input,
+            &self.settings_cwd_input,
+            &self.settings_shell_input,
+        ];
+        for entity in all {
+            entity.update(cx, |input, cx| {
+                input.set_theme(theme);
+                cx.notify();
+            });
+        }
+    }
+
+    fn handle_global_keys(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = event.keystroke.modifiers;
+        let primary = mods.control || mods.platform;
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.model_picker_open = false;
+                self.mode_popover_open = false;
+                self.effort_popover_open = false;
+                self.store.settings_tab = None;
+                self.store.import_modal_open = false;
+                cx.notify();
+            }
+            "n" if primary => self.new_chat(None, None, cx),
+            "b" if primary => self.toggle_sidebar(cx),
+            "," if primary => self.open_settings(SettingsTab::General, cx),
+            _ => {}
+        }
+    }
+}
+
+impl Focusable for QuorumApp {
+    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for QuorumApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let active_provider = self
+            .store
+            .active_session()
+            .map(|s| s.provider.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
+        let active_model = self
+            .store
+            .active_session()
+            .and_then(|s| s.options.model.clone());
+        let picker_query = self.picker_search.read(cx).text().to_owned();
+
+        let main_view = match self.store.route {
+            Route::Chat => render_chat_view(self, cx),
+            Route::ThreeD => render_threed_view(self, cx),
+            Route::Remote => render_remote_view(self, cx),
+            Route::Workflows => render_workflows_view(self, cx),
+            Route::Models => render_models_view(self, cx),
+            Route::Tools => render_tools_view(self, cx),
+        };
+
+        div()
+            .relative()
+            .size_full()
+            .bg(theme.base)
+            .text_color(theme.text)
+            .font_family("Inter")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_global_keys))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if !this.sidebar_resizing {
+                    return;
+                }
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    this.sidebar_resizing = false;
+                    return;
+                }
+                let x: f32 = ev.position.x.into();
+                let vp_w: f32 = window.viewport_size().width.into();
+                let max_w = (vp_w * 0.5).clamp(260.0, 520.0);
+                this.sidebar_width = (x - 8.0).clamp(220.0, max_w);
+                this.store.data.settings.sidebar_width = Some(this.sidebar_width);
+                this.store.dirty_profile = true;
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _win, _cx| {
+                    this.sidebar_resizing = false;
+                    this.threed.drag = None;
+                }),
+            )
+            .p(px(8.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(topbar::render_topbar(self, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(sidebar::render_sidebar(self, cx))
+                    .child(
+                        island(&theme)
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(tabs::render_chat_tabs(self, cx))
+                            .child(div().flex_1().min_h_0().w_full().child(main_view))
+                            .child(dock::render_terminal_drawer(self, cx))
+                            .child(tabs::render_process_bar(self, cx)),
+                    )
+                    .child(dock::render_dock(self, cx)),
+            )
+            .child(render_pair_banner(self, cx))
+            .when(self.model_picker_open, |d| {
+                let entity_close = cx.entity().downgrade();
+                let entity_prov = cx.entity().downgrade();
+                let entity_model = cx.entity().downgrade();
+                let entity_hide = cx.entity().downgrade();
+                let entity_older = cx.entity().downgrade();
+                let props = ModelPickerProps {
+                    theme: &theme,
+                    selected_provider: &self.picker_provider,
+                    active_provider: &active_provider,
+                    active_model: active_model.as_deref(),
+                    provider_order: &self.store.data.settings.provider_order,
+                    disabled_providers: &self.store.data.settings.disabled_providers,
+                    hidden_models: &self.store.data.settings.hidden_models,
+                    statuses: &self.store.statuses,
+                    show_older: self.store.data.settings.show_older_models.unwrap_or(false),
+                    search_input: self.picker_search.clone(),
+                    query: &picker_query,
+                };
+                d.child(render_model_picker(
+                    &props,
+                    move |_win, cx| {
+                        let _ = entity_close.update(cx, |app, cx| {
+                            app.model_picker_open = false;
+                            cx.notify();
+                        });
+                    },
+                    move |prov, _win, cx| {
+                        let _ = entity_prov.update(cx, |app, cx| {
+                            app.picker_provider = prov;
+                            cx.notify();
+                        });
+                    },
+                    move |prov, model_id, _win, cx| {
+                        let _ = entity_model.update(cx, |app, cx| {
+                            if let Some(session) = app.store.active_session_mut() {
+                                session.provider = prov;
+                                session.options.model = Some(model_id);
+                                session.updated_at = now_ms();
+                                app.store.dirty_profile = true;
+                            }
+                            app.model_picker_open = false;
+                            cx.notify();
+                        });
+                    },
+                    move |prov, model_id, _win, cx| {
+                        let _ = entity_hide.update(cx, |app, cx| {
+                            let list = app
+                                .store
+                                .data
+                                .settings
+                                .hidden_models
+                                .entry(prov)
+                                .or_default();
+                            if let Some(pos) = list.iter().position(|m| m == &model_id) {
+                                list.remove(pos);
+                            } else {
+                                list.push(model_id);
+                            }
+                            app.store.dirty_profile = true;
+                            cx.notify();
+                        });
+                    },
+                    move |_win, cx| {
+                        let _ = entity_older.update(cx, |app, cx| {
+                            let next = !app.store.data.settings.show_older_models.unwrap_or(false);
+                            app.store.data.settings.show_older_models = Some(next);
+                            app.store.dirty_profile = true;
+                            cx.notify();
+                        });
+                    },
+                ))
+            })
+            .child(render_import_modal(self, cx))
+            .child(render_settings_modal(self, cx))
+            .when_some(self.store.toast.clone(), |d, msg| {
+                d.child(
+                    island_float(&theme)
+                        .absolute()
+                        .bottom(px(16.0))
+                        .right(px(18.0))
+                        .px(px(14.0))
+                        .py(px(9.0))
+                        .text_size(px(12.5))
+                        .text_color(theme.text)
+                        .child(SharedString::from(msg)),
+                )
+            })
+    }
+}
+
+fn json_string_vec(val: &Value) -> Vec<String> {
+    val.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .or_else(|| v["name"].as_str())
+                        .or_else(|| v["path"].as_str())
+                        .or_else(|| v["prompt"].as_str())
+                        .map(ToOwned::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}

@@ -1,0 +1,615 @@
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fmt;
+
+struct JsU64Visitor;
+
+impl de::Visitor<'_> for JsU64Visitor {
+    type Value = u64;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an integer or floating-point JS timestamp")
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(v)
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(v.max(0) as u64)
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        if v.is_finite() && v >= 0.0 {
+            return Ok(v.round() as u64);
+        }
+        Ok(0)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(0)
+    }
+}
+
+struct OptJsU64Visitor;
+
+impl<'de> de::Visitor<'de> for OptJsU64Visitor {
+    type Value = Option<u64>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an optional integer or floating-point JS timestamp")
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(JsU64Visitor).map(Some)
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(Some(v))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(Some(v.max(0) as u64))
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        if v.is_finite() && v >= 0.0 {
+            return Ok(Some(v.round() as u64));
+        }
+        Ok(None)
+    }
+}
+
+fn deserialize_js_u64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    deserializer.deserialize_any(JsU64Visitor)
+}
+
+fn deserialize_opt_js_u64<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    deserializer.deserialize_option(OptJsU64Visitor)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedData {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub recent_projects: Vec<String>,
+    #[serde(default)]
+    pub projects: Vec<String>,
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    #[serde(default)]
+    pub dismissed: Vec<String>,
+    #[serde(default)]
+    pub sessions: Vec<ChatSession>,
+    #[serde(default)]
+    pub multi_runs: Vec<Value>,
+    #[serde(default)]
+    pub presets: Vec<Value>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    #[serde(default = "default_true")]
+    pub sidebar_pinned: bool,
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
+    #[serde(default = "default_dark")]
+    pub theme: String,
+    #[serde(default = "default_de")]
+    pub language: String,
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    #[serde(default = "default_provider")]
+    pub default_provider: String,
+    #[serde(default)]
+    pub default_cwd: String,
+    #[serde(default = "default_true")]
+    pub auto_import: bool,
+    #[serde(default)]
+    pub hardware_acceleration: Option<bool>,
+    #[serde(default)]
+    pub show_older_models: Option<bool>,
+    #[serde(default)]
+    pub show_usage_in_composer: Option<bool>,
+    #[serde(default)]
+    pub remember_last_chat: Option<bool>,
+    #[serde(default)]
+    pub provider_order: Vec<String>,
+    #[serde(default)]
+    pub disabled_providers: Vec<String>,
+    #[serde(default)]
+    pub hidden_models: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub custom_models: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub binaries: HashMap<String, String>,
+    #[serde(default)]
+    pub provider_defaults: HashMap<String, ProviderOptions>,
+    #[serde(default = "default_channel")]
+    pub update_channel: String,
+    #[serde(default = "default_true")]
+    pub auto_check_update: bool,
+    #[serde(default)]
+    pub chat_list: ChatListSettings,
+    #[serde(default)]
+    pub remote: RemoteSettings,
+    #[serde(default)]
+    pub terminal: TerminalSettings,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            sidebar_pinned: true,
+            sidebar_width: Some(272.0),
+            theme: default_dark(),
+            language: default_de(),
+            accent: default_accent(),
+            default_provider: default_provider(),
+            default_cwd: String::new(),
+            auto_import: true,
+            hardware_acceleration: Some(true),
+            show_older_models: Some(false),
+            show_usage_in_composer: Some(true),
+            remember_last_chat: Some(true),
+            provider_order: Vec::new(),
+            disabled_providers: Vec::new(),
+            hidden_models: HashMap::new(),
+            custom_models: HashMap::new(),
+            binaries: HashMap::new(),
+            provider_defaults: HashMap::new(),
+            update_channel: default_channel(),
+            auto_check_update: true,
+            chat_list: ChatListSettings::default(),
+            remote: RemoteSettings::default(),
+            terminal: TerminalSettings::default(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_dark() -> String {
+    "dark".to_owned()
+}
+fn default_de() -> String {
+    "de".to_owned()
+}
+fn default_accent() -> String {
+    "#7c8cff".to_owned()
+}
+fn default_provider() -> String {
+    "claude".to_owned()
+}
+fn default_channel() -> String {
+    "release".to_owned()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatListSettings {
+    #[serde(default)]
+    pub group_by: Option<String>,
+    #[serde(default)]
+    pub sort_by: Option<String>,
+    #[serde(default)]
+    pub sort_order: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSettings {
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub font_family: Option<String>,
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub scrollback: Option<u64>,
+    #[serde(default)]
+    pub shell: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSettings {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub relay_url: Option<String>,
+    #[serde(default)]
+    pub relay_enabled: Option<bool>,
+    #[serde(default)]
+    pub relay_code: Option<String>,
+    #[serde(default)]
+    pub password_hash: Option<String>,
+    #[serde(default)]
+    pub trusted_devices: Vec<RemoteTrustedDevice>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTrustedDevice {
+    pub id: String,
+    pub name: String,
+    pub token: String,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub paired_at: u64,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub last_seen_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderOptions {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub speed: Option<String>,
+    #[serde(default)]
+    pub permission: Option<String>,
+    #[serde(default)]
+    pub sandbox: Option<String>,
+    #[serde(default)]
+    pub approval_policy: Option<String>,
+    #[serde(default)]
+    pub full_access: Option<bool>,
+    #[serde(default)]
+    pub ultracode: Option<bool>,
+    #[serde(default)]
+    pub chat_mode: Option<String>,
+    #[serde(default)]
+    pub image_gen: Option<String>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub extra_args: Option<String>,
+    #[serde(default)]
+    pub add_dirs: Vec<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSession {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub options: ProviderOptions,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub provider_sessions: HashMap<String, String>,
+    #[serde(default)]
+    pub messages: Vec<Message>,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub created_at: u64,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub updated_at: u64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub role: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub blocks: Vec<Block>,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub created_at: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub usage: Option<MessageUsage>,
+    #[serde(default)]
+    pub compaction: Option<CompactionInfo>,
+    #[serde(default)]
+    pub images: Vec<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageUsage {
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub cached_tokens: Option<u64>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub turns: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionInfo {
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub messages: u64,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub tokens_before: u64,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub tokens_after: u64,
+    #[serde(default)]
+    pub auto: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Block {
+    Text {
+        #[serde(default)]
+        text: String,
+    },
+    Thinking {
+        #[serde(default)]
+        text: String,
+    },
+    Inject {
+        #[serde(default)]
+        text: String,
+    },
+    Tool {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        input: Value,
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        running: Option<bool>,
+        #[serde(default, rename = "isError")]
+        is_error: Option<bool>,
+        #[serde(flatten)]
+        extra: HashMap<String, Value>,
+    },
+    Image {
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        engine: Option<String>,
+    },
+    Model {
+        #[serde(default, rename = "projectId")]
+        project_id: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInfo {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub legacy: Option<bool>,
+    #[serde(default)]
+    pub image: Option<bool>,
+    #[serde(default)]
+    pub image_engine: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderStatus {
+    pub id: String,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub models: Vec<ModelInfo>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHostStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub listening: bool,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    #[serde(default)]
+    pub host_name: String,
+    #[serde(default)]
+    pub pairing_code: String,
+    #[serde(default)]
+    pub has_password: bool,
+    #[serde(default)]
+    pub relay_enabled: bool,
+    #[serde(default)]
+    pub relay_url: String,
+    #[serde(default)]
+    pub relay_code: String,
+    #[serde(default)]
+    pub relay_connected: bool,
+    #[serde(default)]
+    pub relay_error: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub clients: Vec<RemoteConnectedClient>,
+    #[serde(default)]
+    pub pending_pairs: Vec<RemotePendingPair>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteConnectedClient {
+    pub id: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub via: String,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub connected_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePendingPair {
+    pub request_id: String,
+    pub device_name: String,
+    pub confirm_code: String,
+    pub via: String,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub created_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTokens {
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub cached: u64,
+    #[serde(default)]
+    pub sessions: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDay {
+    pub date: String,
+    #[serde(default)]
+    pub claude: UsageTokens,
+    #[serde(default)]
+    pub codex: UsageTokens,
+    #[serde(default)]
+    pub kimi: UsageTokens,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReport {
+    #[serde(default)]
+    pub days: Vec<UsageDay>,
+    #[serde(default)]
+    pub codex_limits: Option<Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreeDProjectInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowDef {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub nodes: Vec<WorkflowNode>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowNode {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub config: Value,
+    #[serde(default)]
+    pub inputs: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsEntry {
+    pub name: String,
+    #[serde(default)]
+    pub is_dir: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportEntry {
+    pub provider: String,
+    pub session_id: String,
+    pub cwd: String,
+    pub title: String,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub updated_at: u64,
+    pub file: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedMessage {
+    pub id: String,
+    pub text: String,
+}
