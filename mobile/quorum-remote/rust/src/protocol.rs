@@ -100,6 +100,8 @@ pub struct ConnectRequest {
     #[serde(default)]
     pub code: Option<String>,
     #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
     pub token: Option<String>,
 }
 

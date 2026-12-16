@@ -86,6 +86,7 @@ async function main(): Promise<void> {
   const port = await pickFreePort();
   let latestStatus: RemoteHostStatus | undefined;
   let trusted: RemoteTrustedDevice[] = [];
+  let storedPasswordHash: string | undefined;
   const receivedCommands: RemoteCommand[] = [];
 
   const host = new RemoteHost({
@@ -97,6 +98,9 @@ async function main(): Promise<void> {
     },
     onTrustedDevicesChange: (devices) => {
       trusted = devices;
+    },
+    onPasswordHashChange: (passwordHash) => {
+      storedPasswordHash = passwordHash;
     },
   });
 
@@ -254,6 +258,37 @@ async function main(): Promise<void> {
     ws4.send(JSON.stringify({ type: 'hello', deviceName: 'Pixel 9', token }));
     await rePairPromise;
     ws4.close();
+
+    // 6. Argon2id password login works without pairing code and rejects wrong passwords.
+    assert.equal(host.status().hasPassword, false);
+    const setRes = await host.setPassword('quorum-secret-42');
+    assert.equal(setRes.status.hasPassword, true);
+    assert.ok(storedPasswordHash?.startsWith('$argon2id$v=19$'), 'password stored as Argon2id PHC hash');
+    assert.ok(!storedPasswordHash?.includes('quorum-secret-42'), 'plaintext password never stored');
+
+    const ws5 = await openWs(`ws://127.0.0.1:${port}`);
+    const pwAuthPromise = nextMessage(ws5, (m) => m.type === 'auth_ok');
+    ws5.send(JSON.stringify({ type: 'hello', deviceName: 'Nothing Phone', password: 'quorum-secret-42' }));
+    const pwAuth = await pwAuthPromise;
+    assert.ok(String(pwAuth.token).length >= 16, 'password login issues persistent device token');
+    ws5.close();
+
+    const ws6 = await openWs(`ws://127.0.0.1:${port}`);
+    const pwDeniedPromise = nextMessage(ws6, (m) => m.type === 'auth_denied');
+    ws6.send(JSON.stringify({ type: 'hello', deviceName: 'Intruder', password: 'wrong-password' }));
+    const pwDenied = await pwDeniedPromise;
+    assert.match(String(pwDenied.reason), /Falsches Remote-Passwort/);
+    ws6.close();
+
+    const clearRes = await host.setPassword(null);
+    assert.equal(clearRes.status.hasPassword, false);
+    assert.equal(storedPasswordHash, undefined);
+    const ws7 = await openWs(`ws://127.0.0.1:${port}`);
+    const noPwDeniedPromise = nextMessage(ws7, (m) => m.type === 'auth_denied');
+    ws7.send(JSON.stringify({ type: 'hello', deviceName: 'Nothing Phone', password: 'quorum-secret-42' }));
+    const noPwDenied = await noPwDeniedPromise;
+    assert.match(String(noPwDenied.reason), /kein Remote-Passwort/);
+    ws7.close();
   } finally {
     await host.dispose();
   }

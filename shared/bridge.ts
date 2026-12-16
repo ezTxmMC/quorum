@@ -22,7 +22,7 @@ import type { BbModel, BbSummary } from './bbmodel';
 import type { ProjectInfo, WorkfileItem } from './contracts/threed';
 import type { LoopEvent } from './contracts/threed';
 import type { ChatEngine } from './contracts/threed';
-import type { RemoteCommand, RemoteHostStatus, RemoteSnapshot } from './remote';
+import type { RemoteCommand, RemoteHostStatus, RemotePasswordResult, RemoteSnapshot } from './remote';
 
 export interface DesktopTransport {
   invoke<T>(channel: string, ...args: unknown[]): Promise<T>;
@@ -224,6 +224,7 @@ export function createHub(transport: DesktopTransport) {
     remoteDeny: (requestId: string): Promise<boolean> => invoke('remote:deny', requestId),
     remoteRevoke: (deviceId: string): Promise<void> => invoke('remote:revoke', deviceId),
     remoteRegenerateCode: (): Promise<RemoteHostStatus> => invoke('remote:regenerate-code'),
+    remoteSetPassword: (password: string | null): Promise<RemotePasswordResult> => invoke('remote:set-password', password),
     remotePushState: (snapshot: RemoteSnapshot): Promise<void> => invoke('remote:push-state', snapshot),
     onRemoteStatus: (cb: (s: RemoteHostStatus) => void) => sub('remote:status', cb),
     onRemoteCommand: (cb: (c: RemoteCommand) => void) => sub('remote:command', cb),

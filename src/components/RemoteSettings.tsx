@@ -20,6 +20,10 @@ export function RemoteSettingsTab() {
   const [portDraft, setPortDraft] = useState(String(remote.port ?? DEFAULT_REMOTE_PORT));
   const [relayUrlDraft, setRelayUrlDraft] = useState(remote.relayUrl ?? '');
   const [relayCodeDraft, setRelayCodeDraft] = useState(remote.relayCode ?? '');
+  const [passwordDraft, setPasswordDraft] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordNotice, setPasswordNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -61,6 +65,56 @@ export function RemoteSettingsTab() {
       relayUrl: relayUrlDraft.trim() || undefined,
       relayCode: relayCodeDraft.trim() || undefined,
     });
+  };
+
+  const hasPassword = Boolean(status?.hasPassword || remote.passwordHash);
+
+  const savePassword = async () => {
+    if (passwordBusy) {
+      return;
+    }
+    if (passwordDraft.length < 4) {
+      setPasswordNotice({ kind: 'error', text: t('Das Passwort muss mindestens 4 Zeichen lang sein.') });
+      return;
+    }
+    setPasswordBusy(true);
+    setPasswordNotice(null);
+    try {
+      const result = await hub.remoteSetPassword(passwordDraft);
+      setStatus(result.status);
+      patchRemote({ passwordHash: result.passwordHash });
+      setPasswordDraft('');
+      setPasswordNotice({ kind: 'ok', text: t('Remote-Passwort wurde als Argon2id-Hash gespeichert.') });
+    } catch (error) {
+      setPasswordNotice({
+        kind: 'error',
+        text: error instanceof Error ? error.message : t('Passwort konnte nicht gespeichert werden.'),
+      });
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+
+  const removePassword = async () => {
+    if (passwordBusy) {
+      return;
+    }
+    setPasswordBusy(true);
+    setPasswordNotice(null);
+    try {
+      const result = await hub.remoteSetPassword(null);
+      setStatus(result.status);
+      patchRemote({ passwordHash: undefined });
+      setPasswordDraft('');
+      setPasswordNotice({ kind: 'ok', text: t('Remote-Passwort wurde entfernt.') });
+    } catch (error) {
+      setPasswordNotice({
+        kind: 'error',
+        text: error instanceof Error ? error.message : t('Passwort konnte nicht entfernt werden.'),
+      });
+    } finally {
+      setPasswordBusy(false);
+    }
   };
 
   const trustedDevices = remote.trustedDevices ?? [];
@@ -155,6 +209,81 @@ export function RemoteSettingsTab() {
           </>
         )}
       </section>
+
+      {Boolean(remote.enabled) && (
+        <section className="space-y-3.5 rounded-lumen-lg border border-edge bg-surface/55 p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-[13px] font-semibold text-fg">{t('Passwort-Zugang (Argon2)')}</h3>
+              <p className="text-[11.5px] text-subtle">
+                {t('Optionales Host-Passwort, um Geräte direkt ohne 6-stelligen Code oder Bestätigungs-Popup zu verbinden. Gespeichert ausschließlich als Argon2id-Hash.')}
+              </p>
+            </div>
+            <span className={cx(
+              'shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+              hasPassword ? 'bg-ok/15 text-ok' : 'bg-surface text-subtle',
+            )}>
+              {hasPassword ? t('Aktiv') : t('Nicht gesetzt')}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px] flex-1">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                className="field !pr-9 text-[12.5px]"
+                placeholder={hasPassword ? t('Neues Passwort zum Ändern eingeben …') : t('Remote-Passwort festlegen (min. 4 Zeichen) …')}
+                value={passwordDraft}
+                disabled={passwordBusy}
+                onChange={(event) => {
+                  setPasswordDraft(event.target.value);
+                  if (passwordNotice) {
+                    setPasswordNotice(null);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && passwordDraft.length > 0) {
+                    void savePassword();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="icon-btn absolute right-1 top-1/2 !size-7 -translate-y-1/2"
+                title={showPassword ? t('Passwort verbergen') : t('Passwort anzeigen')}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                <Icon name={showPassword ? 'lucide:eye-off' : 'lucide:eye'} size={13} />
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary !py-1.5 text-[12px]"
+              disabled={passwordBusy || passwordDraft.length === 0}
+              onClick={() => void savePassword()}
+            >
+              {passwordBusy ? t('Speichert …') : hasPassword ? t('Passwort ändern') : t('Passwort speichern')}
+            </button>
+            {hasPassword && (
+              <button
+                type="button"
+                className="btn btn-ghost !py-1.5 text-[12px] text-bad"
+                disabled={passwordBusy}
+                onClick={() => void removePassword()}
+              >
+                {t('Entfernen')}
+              </button>
+            )}
+          </div>
+
+          {passwordNotice && (
+            <p className={cx('text-[12px]', passwordNotice.kind === 'error' ? 'text-bad' : 'text-ok')}>
+              {passwordNotice.text}
+            </p>
+          )}
+        </section>
+      )}
 
       {Boolean(remote.enabled) && (
         <section className="space-y-4 rounded-lumen-lg border border-edge bg-surface/55 p-4">

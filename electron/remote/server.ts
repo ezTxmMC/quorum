@@ -5,11 +5,13 @@ import {
   type RemoteCommand,
   type RemoteConnectedClient,
   type RemoteHostStatus,
+  type RemotePasswordResult,
   type RemotePendingPair,
   type RemoteSettings,
   type RemoteSnapshot,
   type RemoteTrustedDevice,
 } from '../../shared/remote';
+import { hashRemotePassword, isArgon2Hash, verifyRemotePassword } from './password';
 import { startWsServer, type SimpleWsServer, type WsConnection } from './ws';
 
 const PAIR_TTL_MS = 90_000;
@@ -72,6 +74,7 @@ export interface RemoteHostCallbacks {
   onCommand: (command: RemoteCommand) => void;
   onTrustedDevicesChange: (devices: RemoteTrustedDevice[]) => void;
   onRelayCodeGenerated?: (code: string) => void;
+  onPasswordHashChange?: (passwordHash: string | undefined) => void;
 }
 
 export class RemoteHost {
@@ -154,6 +157,7 @@ export class RemoteHost {
       addresses: localLanAddresses(),
       hostName: this.hostName,
       pairingCode: this.pairingCode,
+      hasPassword: isArgon2Hash(this.settings.passwordHash),
       relayEnabled: Boolean(this.settings.relayEnabled),
       relayUrl: this.settings.relayUrl ?? '',
       relayCode: this.relayCode,
@@ -169,6 +173,15 @@ export class RemoteHost {
     this.pairingCode = generateSixDigitCode();
     this.emitStatus();
     return this.status();
+  }
+
+  async setPassword(password: string | null): Promise<RemotePasswordResult> {
+    const nextHash = password && password.length > 0 ? await hashRemotePassword(password) : undefined;
+    this.settings = { ...this.settings, passwordHash: nextHash };
+    this.callbacks.onPasswordHashChange?.(nextHash);
+    const status = this.status();
+    this.callbacks.onStatus(status);
+    return { status, passwordHash: nextHash };
   }
 
   approvePair(requestId: string): boolean {
@@ -465,10 +478,23 @@ export class RemoteHost {
     const deviceName = String(payload.deviceName ?? 'Android').slice(0, 64) || 'Android';
     const token = typeof payload.token === 'string' ? payload.token : '';
     const code = normalizeCode(typeof payload.code === 'string' ? payload.code : undefined);
+    const password = typeof payload.password === 'string' ? payload.password : '';
 
     const trusted = (this.settings.trustedDevices ?? []).find((entry) => entry.token === token && token.length >= 16);
     if (trusted) {
       this.attachAuthenticated(transport, trusted);
+      return;
+    }
+
+    // Optionaler direkter Passwort-Zugang (Argon2id) ohne 6-stelligen Code oder Desktop-Popup.
+    if (password.length > 0) {
+      const storedHash = this.settings.passwordHash;
+      if (!isArgon2Hash(storedHash)) {
+        transport.send({ type: 'auth_denied', reason: 'Auf dem Desktop ist kein Remote-Passwort eingerichtet.' });
+        transport.close();
+        return;
+      }
+      void this.verifyPasswordHello(transport, deviceName, password, storedHash);
       return;
     }
 
@@ -507,6 +533,30 @@ export class RemoteHost {
       hostName: this.hostName,
     });
     this.emitStatus();
+  }
+
+  private async verifyPasswordHello(
+    transport: ClientTransport,
+    deviceName: string,
+    password: string,
+    storedHash: string,
+  ): Promise<void> {
+    const valid = await verifyRemotePassword(password, storedHash);
+    if (this.disposed || this.clients.has(transport.id)) {
+      return;
+    }
+    const stillOpen = transport.via === 'direct'
+      ? this.directTransports.has(transport.id)
+      : this.relayTransports.has(transport.id);
+    if (!stillOpen) {
+      return;
+    }
+    if (!valid) {
+      transport.send({ type: 'auth_denied', reason: 'Falsches Remote-Passwort.' });
+      transport.close();
+      return;
+    }
+    this.completePairing(transport, deviceName);
   }
 
   private completePairing(transport: ClientTransport, deviceName: string): void {

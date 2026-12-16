@@ -246,6 +246,7 @@ impl RemoteEngine {
                 mode: profile.mode,
                 device_name: profile.device_name,
                 code: None,
+                password: None,
                 token: profile.token,
             })
             .await;
@@ -306,8 +307,11 @@ impl RemoteEngine {
 
         let engine = Arc::clone(self);
         let code = request.code.clone();
+        let password = request.password.filter(|value| !value.is_empty());
         let handle = tokio::spawn(async move {
-            engine.run_loop(generation, url, saved, code).await;
+            engine
+                .run_loop(generation, url, saved, code, password)
+                .await;
         });
 
         let mut guard = self.state.write().await;
@@ -367,6 +371,7 @@ impl RemoteEngine {
         url: String,
         mut profile: SavedProfile,
         mut pairing_code: Option<String>,
+        mut pairing_password: Option<String>,
     ) {
         let mut backoff_ms = 1500u64;
         loop {
@@ -379,8 +384,9 @@ impl RemoteEngine {
                 }
                 ConnectionMode::Direct { .. } => pairing_code.take(),
             };
+            let hello_password = pairing_password.take();
             match self
-                .run_ws_session(generation, &url, &mut profile, hello_code)
+                .run_ws_session(generation, &url, &mut profile, hello_code, hello_password)
                 .await
             {
                 LoopOutcome::Stop => return,
@@ -417,6 +423,7 @@ impl RemoteEngine {
         url: &str,
         profile: &mut SavedProfile,
         hello_code: Option<String>,
+        hello_password: Option<String>,
     ) -> LoopOutcome {
         let connected = tokio::time::timeout(Duration::from_secs(12), connect_async(url)).await;
         let ws = match connected {
@@ -483,6 +490,7 @@ impl RemoteEngine {
             "deviceName": profile.device_name,
             "token": profile.token,
             "code": hello_code,
+            "password": hello_password,
         });
 
         if let ConnectionMode::Relay { code, .. } = &profile.mode {
@@ -775,6 +783,7 @@ mod tests {
                 },
                 device_name: "Pixel".to_owned(),
                 code: None,
+                password: None,
                 token: None,
             })
             .await

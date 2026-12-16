@@ -634,6 +634,11 @@ function registerIpc() {
       save(data);
       broadcastSync(data);
     },
+    onPasswordHashChange: (passwordHash) => {
+      data = { ...data, settings: { ...data.settings, remote: { ...data.settings.remote, passwordHash } } };
+      save(data);
+      broadcastSync(data);
+    },
   });
   remoteHost.configure(data.settings.remote);
   app.once('will-quit', () => { void remoteHost?.dispose(); });
@@ -642,6 +647,7 @@ function registerIpc() {
   ipcMain.handle('remote:deny', (_e, requestId: string) => remoteHost!.denyPair(requestId));
   ipcMain.handle('remote:revoke', (_e, deviceId: string) => remoteHost!.revokeDevice(deviceId));
   ipcMain.handle('remote:regenerate-code', () => remoteHost!.regenerateCode());
+  ipcMain.handle('remote:set-password', (_e, password: string | null) => remoteHost!.setPassword(password));
   ipcMain.handle('remote:push-state', (_e, snapshot: RemoteSnapshot) => { remoteHost!.pushState(snapshot); });
 }
 

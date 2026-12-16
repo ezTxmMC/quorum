@@ -1464,10 +1464,12 @@
         sheetContext: null,
         settingsTab: 'connection', // 'connection' | 'app' | 'updates'
         connectTab: 'direct',
+        directAuth: 'code', // 'code' | 'password'
         form: {
           host: '',
           port: '3847',
           code: '',
+          password: '',
           relayUrl: '',
           relayCode: '',
           deviceName: 'Android',
@@ -1789,22 +1791,34 @@
 
       async function handleConnectSubmit() {
         const deviceName = ui.form.deviceName.trim() || 'Android';
+        const password = ui.form.password || null;
         let body;
         if (ui.connectTab === 'direct') {
           const host = ui.form.host.trim();
           const port = Number(ui.form.port) || 3847;
-          const code = ui.form.code.trim() || null;
-          body = { mode: { kind: 'direct', host, port }, deviceName, code };
+          if (ui.directAuth === 'password') {
+            if (!password) {
+              showToast('Bitte das Remote-Passwort eingeben.');
+              return;
+            }
+            body = { mode: { kind: 'direct', host, port }, deviceName, code: null, password };
+          } else {
+            const code = ui.form.code.trim() || null;
+            body = { mode: { kind: 'direct', host, port }, deviceName, code, password: null };
+          }
         } else {
           const url = ui.form.relayUrl.trim();
           const code = ui.form.relayCode.trim();
-          body = { mode: { kind: 'relay', url, code }, deviceName, code };
+          body = { mode: { kind: 'relay', url, code }, deviceName, code, password };
         }
         const res = await api('/api/connect', body);
         if (!res.ok) {
           showToast(res.error || 'Verbindung fehlgeschlagen');
-        } else if (ui.sheet === 'settings') {
-          ui.sheet = null;
+        } else {
+          ui.form.password = '';
+          if (ui.sheet === 'settings') {
+            ui.sheet = null;
+          }
           render();
         }
       }
@@ -2106,10 +2120,27 @@
               </div>
             </div>
             <div class="field-group">
-              <label class="field-label">6-stelliger Kopplungscode (optional)</label>
-              <input id="form-code" class="field-input mono" data-form="code" placeholder="Leer lassen für Popup-Bestätigung" value="${esc(ui.form.code)}" inputmode="numeric" />
-              <span class="field-hint">Ohne Code erscheint ein 6-stelliger Bestätigungscode direkt in Quorum Desktop.</span>
+              <label class="field-label">Anmeldung</label>
+              <div class="seg">
+                <button class="${ui.directAuth === 'code' ? 'active' : ''}" data-direct-auth="code"><span>Code / Popup</span></button>
+                <button class="${ui.directAuth === 'password' ? 'active' : ''}" data-direct-auth="password"><span>Passwort (ohne Code)</span></button>
+              </div>
             </div>
+            ${ui.directAuth === 'password'
+              ? `
+                <div class="field-group">
+                  <label class="field-label">Remote-Passwort</label>
+                  <input id="form-password" type="password" class="field-input" data-form="password" placeholder="Passwort aus Quorum Desktop" value="${esc(ui.form.password)}" autocomplete="current-password" />
+                  <span class="field-hint">Verbindet direkt ohne 6-stelligen Code oder Bestätigungs-Popup auf dem Desktop.</span>
+                </div>
+              `
+              : `
+                <div class="field-group">
+                  <label class="field-label">6-stelliger Kopplungscode (optional)</label>
+                  <input id="form-code" class="field-input mono" data-form="code" placeholder="Leer lassen für Popup-Bestätigung" value="${esc(ui.form.code)}" inputmode="numeric" />
+                  <span class="field-hint">Ohne Code erscheint ein 6-stelliger Bestätigungscode direkt in Quorum Desktop.</span>
+                </div>
+              `}
           `
           : `
             <div class="field-group">
@@ -2119,6 +2150,10 @@
             <div class="field-group">
               <label class="field-label">Relay-Code vom Desktop</label>
               <input id="form-relayCode" class="field-input mono" data-form="relayCode" placeholder="ABCD-1234" value="${esc(ui.form.relayCode)}" autocapitalize="characters" />
+            </div>
+            <div class="field-group">
+              <label class="field-label">Remote-Passwort (optional)</label>
+              <input id="form-relay-password" type="password" class="field-input" data-form="password" placeholder="Nur falls auf dem Host gesetzt" value="${esc(ui.form.password)}" autocomplete="current-password" />
             </div>
           `;
 
@@ -2786,9 +2821,25 @@
                   </div>
                 </div>
                 <div class="field-group">
-                  <label class="field-label">6-stelliger Code (optional)</label>
-                  <input id="s-form-code" class="field-input mono" data-form="code" placeholder="Nur bei neuer Kopplung" value="${esc(ui.form.code)}" inputmode="numeric" />
+                  <label class="field-label">Anmeldung</label>
+                  <div class="seg">
+                    <button class="${ui.directAuth === 'code' ? 'active' : ''}" data-direct-auth="code"><span>Code / Popup</span></button>
+                    <button class="${ui.directAuth === 'password' ? 'active' : ''}" data-direct-auth="password"><span>Passwort (ohne Code)</span></button>
+                  </div>
                 </div>
+                ${ui.directAuth === 'password'
+                  ? `
+                    <div class="field-group">
+                      <label class="field-label">Remote-Passwort</label>
+                      <input id="s-form-password" type="password" class="field-input" data-form="password" placeholder="Passwort aus Quorum Desktop" value="${esc(ui.form.password)}" autocomplete="current-password" />
+                    </div>
+                  `
+                  : `
+                    <div class="field-group">
+                      <label class="field-label">6-stelliger Code (optional)</label>
+                      <input id="s-form-code" class="field-input mono" data-form="code" placeholder="Nur bei neuer Kopplung" value="${esc(ui.form.code)}" inputmode="numeric" />
+                    </div>
+                  `}
               `
               : `
                 <div class="field-group">
@@ -2798,6 +2849,10 @@
                 <div class="field-group">
                   <label class="field-label">Relay-Code</label>
                   <input id="s-form-relayCode" class="field-input mono" data-form="relayCode" placeholder="ABCD-1234" value="${esc(ui.form.relayCode)}" autocapitalize="characters" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">Remote-Passwort (optional)</label>
+                  <input id="s-form-relay-password" type="password" class="field-input" data-form="password" placeholder="Nur falls auf dem Host gesetzt" value="${esc(ui.form.password)}" autocomplete="current-password" />
                 </div>
               `;
             tabBody = `
@@ -2992,7 +3047,7 @@
           return;
         }
 
-        const identity = `${ui.sheet}:${ui.settingsTab}:${ui.modelTabProvider || ''}:${ui.sheetContext || ''}:${ui.connectTab}`;
+        const identity = `${ui.sheet}:${ui.settingsTab}:${ui.modelTabProvider || ''}:${ui.sheetContext || ''}:${ui.connectTab}:${ui.directAuth}`;
         if (content.title !== ui.cache.sheetTitle) {
           titleEl.textContent = content.title;
           ui.cache.sheetTitle = content.title;
@@ -3195,6 +3250,12 @@
           return;
         }
 
+        if (target.dataset.directAuth) {
+          ui.directAuth = target.dataset.directAuth;
+          render();
+          return;
+        }
+
         if (target.dataset.modelProvider) {
           ui.modelTabProvider = target.dataset.modelProvider;
           render();
@@ -3385,6 +3446,7 @@
           case 'clear-profile':
             await api('/api/profile/clear', {});
             ui.form.code = '';
+            ui.form.password = '';
             ui.sheet = null;
             showToast('Kopplung zurückgesetzt');
             render();

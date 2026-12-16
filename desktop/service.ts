@@ -98,6 +98,9 @@ const remoteHost = new RemoteHost({
   onRelayCodeGenerated: (relayCode) => {
     data = { ...data, settings: { ...data.settings, remote: { ...data.settings.remote, relayCode } } };
   },
+  onPasswordHashChange: (passwordHash) => {
+    data = { ...data, settings: { ...data.settings, remote: { ...data.settings.remote, passwordHash } } };
+  },
 });
 const routes = {
   ...workflows,
@@ -204,6 +207,7 @@ const routes = {
   'remote:deny': (requestId: string) => remoteHost.denyPair(requestId),
   'remote:revoke': (deviceId: string) => remoteHost.revokeDevice(deviceId),
   'remote:regenerate-code': () => remoteHost.regenerateCode(),
+  'remote:set-password': (password: string | null) => remoteHost.setPassword(password),
   'remote:push-state': (snapshot: RemoteSnapshot) => { remoteHost.pushState(snapshot); },
   'image:preview': async (path: string) => {
     const ext = basename(path).split('.').pop()?.toLowerCase();

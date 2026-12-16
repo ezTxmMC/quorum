@@ -21,6 +21,8 @@ export interface RemoteSettings {
   relayCode?: string;
   /** Bereits bestätigte Geräte mit Session-Token. */
   trustedDevices?: RemoteTrustedDevice[];
+  /** Optionaler Argon2id-Hash (PHC-Format) für direkten Passwort-Zugang ohne 6-stelligen Code. */
+  passwordHash?: string;
 }
 
 export interface RemotePendingPair {
@@ -47,6 +49,8 @@ export interface RemoteHostStatus {
   hostName: string;
   /** Aktueller 6-stelliger Bestätigungscode für direkte Verbindungen. */
   pairingCode: string;
+  /** Ob ein Argon2id-Remote-Passwort auf dem Host gesetzt ist. */
+  hasPassword: boolean;
   relayEnabled: boolean;
   relayUrl: string;
   relayCode: string;
@@ -55,6 +59,11 @@ export interface RemoteHostStatus {
   error?: string;
   clients: RemoteConnectedClient[];
   pendingPairs: RemotePendingPair[];
+}
+
+export interface RemotePasswordResult {
+  status: RemoteHostStatus;
+  passwordHash?: string;
 }
 
 export interface RemoteModelOption {
