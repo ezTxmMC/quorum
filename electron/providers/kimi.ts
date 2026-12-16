@@ -11,7 +11,19 @@ export function buildKimi(req: RunRequest): { args: string[] } {
     args.push('--model', kimiAlias(options.model));
   }
 
-  // Im Prompt-Modus lehnt die CLI --yolo, --auto und --plan ab („Cannot combine --prompt with …“); Freigaben regelt sie dort selbst.
+  const isPlan = options.permission === 'plan';
+  const isCoder = !isPlan && (options.permission === 'coder' || Boolean(options.fullAccess));
+  const hasResume = Boolean(req.resume?.sessionId || req.resume?.continueLast);
+
+  // Im Prompt-Modus lehnt die CLI --yolo, --auto und --plan ab; --agent plan|coder funktioniert aber für neue Sessions.
+  // Mit --session/--continue verbietet die CLI --agent, daher greift im Plan-Modus bei Resume ein expliziter System-Hinweis.
+  if (!hasResume) {
+    if (isPlan) {
+      args.push('--agent', 'plan');
+    } else if (isCoder) {
+      args.push('--agent', 'coder');
+    }
+  }
 
   if (req.resume?.sessionId) {
     args.push('--session', req.resume.sessionId);
@@ -26,7 +38,11 @@ export function buildKimi(req: RunRequest): { args: string[] } {
   args.push(...splitArgs(options.extraArgs));
 
   const images = (req.images ?? []).map((filePath) => `@${filePath}`).join(' ');
-  const instructions = options.systemPrompt ? `${options.systemPrompt}\n\n---\n\n` : '';
+  const planGuard = hasResume && isPlan
+    ? 'Plan-Modus aktiv: Nur lesen und planen – keine Dateien bearbeiten, erstellen oder schreibende Shell-Befehle ausführen.'
+    : '';
+  const rawInstructions = [planGuard, options.systemPrompt].filter(Boolean).join('\n\n');
+  const instructions = rawInstructions ? `${rawInstructions}\n\n---\n\n` : '';
   args.push('-p', fitPromptArgument(instructions, images ? `${images}\n\n` : '', req.prompt));
 
   return { args };

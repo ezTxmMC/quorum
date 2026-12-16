@@ -35,7 +35,7 @@ assert.equal(parseKimiModels(JSON.stringify({ models: { a: { provider: 'managed:
 const dynamic = { kimi: { installed: true, models: listed } };
 assert.deepEqual(modelChoices('kimi', dynamic).map((model) => model.id), ['kimi-code/k3.1-pro', 'kimi-code/kimi-for-coding', 'custom/x', 'kimi-code/k3'], 'the CLI list replaces the built-in fallback');
 assert.ok(modelChoices('kimi', {}).some((model) => model.id === 'kimi-code/k3'), 'fallback list without the CLI');
-assert.deepEqual(modesFor('kimi'), ['ask'], 'prompt mode accepts no permission flags');
+assert.deepEqual(modesFor('kimi'), ['plan', 'auto', 'full'], 'kimi supports plan, auto, and full/coder modes');
 
 assert.equal(modelLabel({ id: 'kimi-k3.1-pro', label: 'kimi-k3.1-pro' }), 'Kimi K3.1 Pro');
 assert.equal(modelLabel({ id: 'kimi-k3.1-pro-highspeed', label: 'kimi-k3.1-pro-highspeed' }), 'Kimi K3.1 Pro Highspeed');
@@ -88,7 +88,46 @@ const builtAuto = buildKimi({
 assert.ok(!builtAuto.args.includes('--no-thinking'));
 assert.deepEqual(builtAuto.args.slice(builtAuto.args.indexOf('--add-dir'), builtAuto.args.indexOf('--add-dir') + 2), ['--add-dir', '/tmp/extra']);
 assert.ok(!builtAuto.args.includes('--auto'));
+assert.ok(!builtAuto.args.includes('--agent'), '--agent must not be combined with --continue');
 assert.ok(builtAuto.args.includes('--continue'));
+
+const builtPlanNew = buildKimi({
+  runId: 'r3',
+  provider: 'kimi',
+  cwd: '/tmp',
+  prompt: 'Plan refactor',
+  options: { permission: 'plan', model: 'kimi-code/k3.1-pro' },
+});
+assert.deepEqual(
+  builtPlanNew.args.slice(builtPlanNew.args.indexOf('--agent'), builtPlanNew.args.indexOf('--agent') + 2),
+  ['--agent', 'plan'],
+  'new plan session uses --agent plan',
+);
+assert.ok(!builtPlanNew.args.includes('--plan'), '--plan is rejected with --prompt');
+
+const builtPlanResume = buildKimi({
+  runId: 'r4',
+  provider: 'kimi',
+  cwd: '/tmp',
+  prompt: 'Refine plan',
+  options: { permission: 'plan' },
+  resume: { sessionId: 'sess-99' },
+});
+assert.ok(!builtPlanResume.args.includes('--agent'), '--agent must not be combined with --session');
+assert.match(builtPlanResume.args[builtPlanResume.args.length - 1], /Plan-Modus aktiv/);
+
+const builtCoderNew = buildKimi({
+  runId: 'r5',
+  provider: 'kimi',
+  cwd: '/tmp',
+  prompt: 'Implement feature',
+  options: { permission: 'coder', fullAccess: true },
+});
+assert.deepEqual(
+  builtCoderNew.args.slice(builtCoderNew.args.indexOf('--agent'), builtCoderNew.args.indexOf('--agent') + 2),
+  ['--agent', 'coder'],
+  'new full/coder session uses --agent coder',
+);
 
 const parser = new KimiParser();
 const events = [

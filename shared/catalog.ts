@@ -174,7 +174,9 @@ export const PROVIDERS: Record<ProviderId, ProviderMeta> = {
     icon: 'lucide:moon-star',
     permissionLabel: 'Modus',
     permissions: [
-      { value: 'default', label: 'Von der CLI vorgegeben', hint: 'Im Prompt-Modus nimmt Kimi Code keine Modus-Flags an; Aktionen, die eine Rückfrage bräuchten, lehnt die CLI ab' },
+      { value: 'auto', label: 'Automatisch', hint: 'Führt Datei-Änderungen und Befehle im Prompt-Modus direkt aus' },
+      { value: 'plan', label: 'Plan-Modus', hint: 'Schreibgeschützter Plan-Agent (--agent plan) – plant Änderungen ohne Dateien zu verändern' },
+      { value: 'coder', label: 'Coder-Agent', hint: 'Startet neue Sessions mit dem Kimi-Coder-Profil (--agent coder)' },
     ],
     // Die Thinking-Stufe legt die CLI in ihrer config.toml fest; pro Aufruf lässt sie sich nicht setzen.
     efforts: [],
@@ -371,7 +373,7 @@ export const DEFAULT_OPTIONS: Record<ProviderId, ProviderOptions> = {
   claude: { permission: 'acceptEdits', model: 'claude-sonnet-5-5' },
   codex: { sandbox: 'workspace-write' },
   antigravity: { permission: 'allow-commands' },
-  kimi: { permission: 'default', model: 'kimi-code/k3.1-pro' },
+  kimi: { permission: 'auto', model: 'kimi-code/k3.1-pro' },
   opencode: {},
   ollama: {},
   local: {},
@@ -405,7 +407,9 @@ const MODE_MAP: Partial<Record<ProviderId, Partial<Record<ModeId, ProviderOption
     auto: { permission: 'auto' }, full: { fullAccess: true },
   },
   kimi: {
-    ask: { permission: 'default' },
+    plan: { permission: 'plan' },
+    auto: { permission: 'auto' },
+    full: { permission: 'coder', fullAccess: true },
   },
 };
 
