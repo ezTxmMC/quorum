@@ -25,6 +25,7 @@ const ToolsPage = lazy(() => import('@/routes/Tools').then((module) => ({ defaul
 const ModelsPage = lazy(() => import('@/routes/Models').then((module) => ({ default: module.ModelsPage })));
 const WorkflowsPage = lazy(() => import('@/routes/Workflows').then((module) => ({ default: module.WorkflowsPage })));
 const ThreeDPage = lazy(() => import('@/routes/ThreeD').then((module) => ({ default: module.ThreeDPage })));
+const RemotePage = lazy(() => import('@/routes/Remote').then((module) => ({ default: module.RemotePage })));
 const QuickPage = lazy(() => import('@/routes/Quick').then((module) => ({ default: module.QuickPage })));
 
 function RouteFallback() {
@@ -426,6 +427,7 @@ const router = createHashRouter([
       { path: '/workflows', element: <Suspense fallback={<RouteFallback />}><WorkflowsPage /></Suspense> },
       { path: '/workflows/:id', element: <Suspense fallback={<RouteFallback />}><WorkflowsPage /></Suspense> },
       { path: '/3d', element: <Suspense fallback={<RouteFallback />}><ThreeDPage /></Suspense> },
+      { path: '/remote', element: <Suspense fallback={<RouteFallback />}><RemotePage /></Suspense> },
       { path: '*', element: <Navigate to="/" replace /> },
     ],
   },

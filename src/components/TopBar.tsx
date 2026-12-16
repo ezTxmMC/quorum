@@ -9,12 +9,13 @@ import { useHub, useHubEq } from '@/lib/store';
 import { PANELS } from './Dock';
 import { Popover, ShortPath, cx } from './ui';
 
-type WorkspaceMode = 'chat' | '3d' | 'ide';
+type WorkspaceMode = 'chat' | '3d' | 'ide' | 'remote';
 
 const WORKSPACE_MODES: { id: WorkspaceMode; label: string; icon: string }[] = [
   { id: 'chat', label: 'Chat', icon: 'lucide:message-square' },
   { id: '3d', label: '3D', icon: 'lucide:cuboid' },
   { id: 'ide', label: 'IDE', icon: 'lucide:code-2' },
+  { id: 'remote', label: 'Remote', icon: 'lucide:smartphone' },
 ];
 
 let navDirectionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -33,6 +34,20 @@ function ModeSlider() {
   const navigate = useNavigate();
   const lastChatId = useRef<string | null>(null);
   const chatMatch = useMatch('/chat/:id');
+  const [remoteBadge, setRemoteBadge] = useState<'none' | 'connected' | 'pending'>('none');
+
+  useEffect(() => {
+    let alive = true;
+    const apply = (status: { clients?: unknown[]; pendingPairs?: unknown[] } | null | undefined) => {
+      if (!alive || !status) return;
+      if ((status.pendingPairs?.length ?? 0) > 0) setRemoteBadge('pending');
+      else if ((status.clients?.length ?? 0) > 0) setRemoteBadge('connected');
+      else setRemoteBadge('none');
+    };
+    void hub.remoteStatus().then(apply).catch(() => {});
+    const off = hub.onRemoteStatus(apply);
+    return () => { alive = false; off(); };
+  }, []);
 
   if (chatMatch?.params.id) {
     lastChatId.current = chatMatch.params.id;
@@ -42,7 +57,9 @@ function ModeSlider() {
     ? '3d'
     : location.pathname.startsWith('/plan')
       ? 'ide'
-      : 'chat';
+      : location.pathname.startsWith('/remote')
+        ? 'remote'
+        : 'chat';
 
   const activeIndex = WORKSPACE_MODES.findIndex((item) => item.id === activeMode);
 
@@ -59,6 +76,10 @@ function ModeSlider() {
       navigate('/plan', { viewTransition: true });
       return;
     }
+    if (mode === 'remote') {
+      navigate('/remote', { viewTransition: true });
+      return;
+    }
     const store = useHub.getState();
     const remembered = lastChatId.current && store.data.sessions.some((s) => s.id === lastChatId.current)
       ? lastChatId.current
@@ -70,15 +91,16 @@ function ModeSlider() {
     <div
       role="tablist"
       aria-label={t('Arbeitsbereich')}
-      className="no-drag relative grid h-7 grid-cols-3 rounded-full border border-edge bg-surface/80 p-0.5"
+      className="no-drag relative grid h-7 grid-cols-4 rounded-full border border-edge bg-surface/80 p-0.5"
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%-4px)/3)] rounded-full border border-edge-strong/70 bg-overlay shadow-xs transition-transform duration-[380ms] ease-[cubic-bezier(0.34,1.36,0.64,1)]"
+        className="pointer-events-none absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%-4px)/4)] rounded-full border border-edge-strong/70 bg-overlay shadow-xs transition-transform duration-[380ms] ease-[cubic-bezier(0.34,1.36,0.64,1)]"
         style={{ transform: `translateX(${activeIndex * 100}%)` }}
       />
       {WORKSPACE_MODES.map((item) => {
         const selected = item.id === activeMode;
+        const showDot = item.id === 'remote' && remoteBadge !== 'none';
         return (
           <button
             key={item.id}
@@ -86,12 +108,15 @@ function ModeSlider() {
             aria-selected={selected}
             onClick={() => selectMode(item.id)}
             className={cx(
-              'relative z-10 flex w-[68px] items-center justify-center gap-1.5 rounded-full text-[11.5px] font-medium transition-colors duration-150',
+              'relative z-10 flex w-[74px] items-center justify-center gap-1.5 rounded-full text-[11.5px] font-medium transition-colors duration-150',
               selected ? 'text-fg' : 'text-subtle hover:text-muted',
             )}
           >
             <Icon name={item.icon} size={13} className={cx('transition-transform duration-300 ease-[cubic-bezier(0.34,1.36,0.64,1)]', selected && 'scale-110 text-accent')} />
             <span>{item.label}</span>
+            {showDot && (
+              <span className={cx('size-1.5 rounded-full', remoteBadge === 'pending' ? 'animate-pulse bg-warn' : 'bg-ok')} />
+            )}
           </button>
         );
       })}

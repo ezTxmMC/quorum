@@ -17,6 +17,7 @@ const EXTRA_NAV = [
   { to: '/models', icon: 'lucide:box', label: 'Modelle' },
   { to: '/workflows', icon: 'lucide:workflow', label: 'Workflows' },
   { to: '/tools', icon: 'lucide:wrench', label: 'CLI-Werkzeuge' },
+  { to: '/remote', icon: 'lucide:smartphone', label: 'Remote' },
 ];
 
 const GROUP_OPTIONS: { id: ChatGroupBy; label: string; icon: string }[] = [
