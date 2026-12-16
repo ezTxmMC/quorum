@@ -1,4 +1,5 @@
-import * as crypto from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { argon2idAsync } from '@noble/hashes/argon2.js';
 
 const ARGON2_MEMORY_KIB = 65_536;
 const ARGON2_PASSES = 3;
@@ -9,52 +10,26 @@ const ARGON2_SALT_BYTES = 16;
 export const MIN_REMOTE_PASSWORD_LENGTH = 4;
 export const MAX_REMOTE_PASSWORD_LENGTH = 256;
 
-interface Argon2Parameters {
-  message: Buffer;
-  nonce: Buffer;
-  parallelism: number;
-  tagLength: number;
-  memory: number;
-  passes: number;
-}
-
-type Argon2Callback = (err: Error | null, derivedKey: Buffer) => void;
-type Argon2Fn = (algorithm: 'argon2id', parameters: Argon2Parameters, callback: Argon2Callback) => void;
-
-function getArgon2(): Argon2Fn {
-  const fn = (crypto as unknown as { argon2?: Argon2Fn }).argon2;
-  if (typeof fn !== 'function') {
-    throw new Error('Node crypto.argon2 ist in dieser Laufzeit nicht verfügbar.');
-  }
-  return fn;
-}
-
-function deriveArgon2id(password: string, salt: Buffer, memory: number, passes: number, parallelism: number, tagLength: number): Promise<Buffer> {
-  const argon2 = getArgon2();
-  return new Promise((resolve, reject) => {
-    argon2(
-      'argon2id',
-      {
-        message: Buffer.from(password, 'utf8'),
-        nonce: salt,
-        memory,
-        passes,
-        parallelism,
-        tagLength,
-      },
-      (err, derivedKey) => {
-        if (err) {
-          reject(err);
-          return;
-        }
-        resolve(derivedKey);
-      },
-    );
+async function deriveArgon2id(
+  password: string,
+  salt: Uint8Array,
+  memory: number,
+  passes: number,
+  parallelism: number,
+  tagLength: number,
+): Promise<Buffer> {
+  // Pure-JS RFC 9106 Argon2id, da Electron BoringSSL statt OpenSSL 3.2+ nutzt und Node crypto.argon2 dort ERR_CRYPTO_ARGON2_NOT_SUPPORTED wirft.
+  const derived = await argon2idAsync(password, salt, {
+    m: memory,
+    t: passes,
+    p: parallelism,
+    dkLen: tagLength,
   });
+  return Buffer.from(derived);
 }
 
-function toBase64NoPad(buf: Buffer): string {
-  return buf.toString('base64').replace(/=+$/g, '');
+function toBase64NoPad(buf: Uint8Array): string {
+  return Buffer.from(buf).toString('base64').replace(/=+$/g, '');
 }
 
 function fromBase64NoPad(encoded: string): Buffer | null {
@@ -77,7 +52,7 @@ export async function hashRemotePassword(password: string): Promise<string> {
   if (password.length > MAX_REMOTE_PASSWORD_LENGTH) {
     throw new Error(`Passwort darf maximal ${MAX_REMOTE_PASSWORD_LENGTH} Zeichen lang sein.`);
   }
-  const salt = crypto.randomBytes(ARGON2_SALT_BYTES);
+  const salt = randomBytes(ARGON2_SALT_BYTES);
   const hash = await deriveArgon2id(
     password,
     salt,
@@ -122,7 +97,7 @@ export async function verifyRemotePassword(password: string, storedHash: string)
     if (actual.length !== expected.length) {
       return false;
     }
-    return crypto.timingSafeEqual(actual, expected);
+    return timingSafeEqual(actual, expected);
   } catch {
     return false;
   }

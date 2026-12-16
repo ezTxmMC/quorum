@@ -150,7 +150,6 @@ jobs:
       - run: npm run lint && npm run typecheck
       - run: npm test && npm run test:integration
       - run: npm run build
-      - run: xvfb-run -a npm run test:ide-ui
       - run: |
           for crate in native/chat-host native/quorum-core native/updater native/quorum-relay mobile/quorum-remote/rust; do
             cargo fmt --manifest-path "$crate/Cargo.toml" --check

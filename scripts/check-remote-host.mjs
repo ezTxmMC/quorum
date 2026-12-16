@@ -9,6 +9,7 @@ try {
   await build({
     configFile: false,
     logLevel: 'error',
+    ssr: { noExternal: ['@noble/hashes'] },
     build: {
       ssr: 'scripts/fixtures/remote-host-test.ts',
       outDir: output,
