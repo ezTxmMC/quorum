@@ -13,7 +13,7 @@ use crate::state::{
     },
     store::{AppStore, DockPanel, Route, SettingsTab, now_ms},
 };
-use crate::theme::{Theme, ThemeMode};
+use crate::theme::{Theme, ThemeMode, em, rem_size_for_scale};
 use crate::ui::{
     picker::{ModelPickerProps, render_model_picker},
     primitives::{island, island_float},
@@ -32,7 +32,7 @@ use crate::views::{
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, Window, div, prelude::*, px,
+    MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, Window, div, prelude::*,
 };
 use serde_json::{Value, json};
 use std::{
@@ -117,6 +117,7 @@ pub struct QuorumApp {
     pub toast_until: Option<Instant>,
     pub cli_theme_override: Option<String>,
     pub cli_view_override: Option<String>,
+    pub cli_scale_override: Option<f32>,
 }
 
 impl QuorumApp {
@@ -142,8 +143,8 @@ impl QuorumApp {
             let weak_s = weak.clone();
             TextInput::new(cx, theme, "Suchen …")
                 .borderless(true)
-                .font_size(px(12.5))
-                .min_height(px(20.0))
+                .font_size(em(12.5))
+                .min_height(em(20.0))
                 .on_change(move |_t, _w, cx| {
                     let _ = weak_s.update(cx, |_app, cx| cx.notify());
                 })
@@ -152,8 +153,8 @@ impl QuorumApp {
             let weak_p = weak.clone();
             TextInput::new(cx, theme, "Modelle suchen …")
                 .borderless(true)
-                .font_size(px(12.5))
-                .min_height(px(20.0))
+                .font_size(em(12.5))
+                .min_height(em(20.0))
                 .on_change(move |_t, _w, cx| {
                     let _ = weak_p.update(cx, |_app, cx| cx.notify());
                 })
@@ -167,8 +168,8 @@ impl QuorumApp {
             )
             .multiline(true)
             .borderless(true)
-            .font_size(px(14.0))
-            .min_height(px(42.0))
+            .font_size(em(14.0))
+            .min_height(em(42.0))
             .on_submit(move |_text, _win, cx| {
                 let _ = weak_c.update(cx, |app, cx| app.submit_composer(cx));
             })
@@ -187,8 +188,8 @@ impl QuorumApp {
             TextInput::new(cx, theme, "3D-Modell beschreiben oder anpassen …")
                 .multiline(true)
                 .borderless(true)
-                .font_size(px(13.5))
-                .min_height(px(36.0))
+                .font_size(em(13.5))
+                .min_height(em(36.0))
                 .on_submit(move |_t, _w, cx| {
                     let _ = weak_3.update(cx, |app, cx| app.run_threed_prompt(cx));
                 })
@@ -259,8 +260,8 @@ impl QuorumApp {
             let weak_ss = weak.clone();
             TextInput::new(cx, theme, "Suchen …")
                 .borderless(true)
-                .font_size(px(12.0))
-                .min_height(px(20.0))
+                .font_size(em(12.0))
+                .min_height(em(20.0))
                 .on_change(move |_t, _w, cx| {
                     let _ = weak_ss.update(cx, |_app, cx| cx.notify());
                 })
@@ -333,6 +334,7 @@ impl QuorumApp {
             toast_until: None,
             cli_theme_override: None,
             cli_view_override: None,
+            cli_scale_override: None,
         };
 
         app.apply_cli_overrides(cx);
@@ -463,6 +465,13 @@ impl QuorumApp {
                     if let Some(val) = iter.next() {
                         self.cli_view_override = Some(val.clone());
                         self.apply_initial_view(val, cx);
+                    }
+                }
+                "--text-scale" => {
+                    if let Some(val) = iter.next()
+                        && let Ok(parsed) = val.parse::<f32>()
+                    {
+                        self.cli_scale_override = Some(parsed);
                     }
                 }
                 _ => {}
@@ -2300,6 +2309,14 @@ impl Focusable for QuorumApp {
 
 impl Render for QuorumApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let effective_scale = self
+            .cli_scale_override
+            .unwrap_or_else(|| cx.text_scale_factor());
+        let target_rem = rem_size_for_scale(effective_scale);
+        if window.rem_size() != target_rem {
+            window.set_rem_size(target_rem);
+        }
+
         let theme = self.theme;
         let active_provider = self
             .store
@@ -2326,7 +2343,7 @@ impl Render for QuorumApp {
             .size_full()
             .bg(theme.base)
             .text_color(theme.text)
-            .font_family("Inter")
+            .font_family(".SystemUIFont")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_global_keys))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
@@ -2337,10 +2354,14 @@ impl Render for QuorumApp {
                     this.sidebar_resizing = false;
                     return;
                 }
+                let scale = this
+                    .cli_scale_override
+                    .unwrap_or_else(|| cx.text_scale_factor())
+                    .clamp(0.75, 3.0);
                 let x: f32 = ev.position.x.into();
                 let vp_w: f32 = window.viewport_size().width.into();
-                let max_w = (vp_w * 0.5).clamp(260.0, 520.0);
-                this.sidebar_width = (x - 8.0).clamp(220.0, max_w);
+                let max_w = ((vp_w / scale) * 0.5).clamp(260.0, 520.0);
+                this.sidebar_width = ((x / scale) - 8.0).clamp(220.0, max_w);
                 this.store.data.settings.sidebar_width = Some(this.sidebar_width);
                 this.store.dirty_profile = true;
                 cx.notify();
@@ -2361,8 +2382,8 @@ impl Render for QuorumApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .px(px(8.0))
-                    .pb(px(6.0))
+                    .px(em(8.0))
+                    .pb(em(6.0))
                     .flex()
                     .child(sidebar::render_sidebar(self, cx))
                     .child(
@@ -2479,11 +2500,11 @@ impl Render for QuorumApp {
                 d.child(
                     island_float(&theme)
                         .absolute()
-                        .bottom(px(16.0))
-                        .right(px(18.0))
-                        .px(px(14.0))
-                        .py(px(9.0))
-                        .text_size(px(12.5))
+                        .bottom(em(16.0))
+                        .right(em(18.0))
+                        .px(em(14.0))
+                        .py(em(9.0))
+                        .text_size(em(12.5))
                         .text_color(theme.text)
                         .child(SharedString::from(msg)),
                 )

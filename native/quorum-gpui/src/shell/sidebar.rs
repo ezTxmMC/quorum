@@ -3,7 +3,7 @@ use crate::i18n::tr;
 use crate::state::catalog::provider_meta;
 use crate::state::models::ChatSession;
 use crate::state::store::{Route, SettingsTab, format_ago, short_path};
-use crate::theme::with_alpha;
+use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{
@@ -11,7 +11,7 @@ use crate::ui::primitives::{
     status_dot,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, div, prelude::*, px,
+    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, div, prelude::*,
 };
 use std::collections::BTreeMap;
 
@@ -22,7 +22,7 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
     if !app.sidebar_open {
         return div()
             .id("sidebar-hover-edge")
-            .w(px(4.0))
+            .w(em(4.0))
             .h_full()
             .flex_shrink_0()
             .on_hover(cx.listener(|this, hovered: &bool, _win, cx| {
@@ -47,7 +47,7 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
         .flex_shrink_0()
         .child(
             island(theme)
-                .w(px(app.sidebar_width))
+                .w(em(app.sidebar_width))
                 .h_full()
                 .flex()
                 .flex_col()
@@ -57,7 +57,7 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
         .child(
             div()
                 .id("sidebar-resize-handle")
-                .w(px(8.0))
+                .w(em(8.0))
                 .h_full()
                 .cursor_col_resize()
                 .flex()
@@ -136,17 +136,17 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
         .flex_col()
         .child(
             div()
-                .px(px(10.0))
-                .pt(px(10.0))
-                .pb(px(6.0))
+                .px(em(10.0))
+                .pt(em(10.0))
+                .pb(em(6.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(em(6.0))
                 .child(
                     btn_primary(theme)
                         .id("sb-new-chat")
                         .flex_1()
-                        .gap(px(7.0))
+                        .gap(em(7.0))
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.new_chat(None, None, cx);
                         }))
@@ -156,9 +156,9 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                 .child(
                     btn(theme)
                         .id("sb-workflows")
-                        .px(px(10.0))
-                        .gap(px(6.0))
-                        .text_size(px(12.0))
+                        .px(em(10.0))
+                        .gap(em(6.0))
+                        .text_size(em(12.0))
                         .bg(if app.store.route == Route::Workflows {
                             theme.active
                         } else {
@@ -172,18 +172,18 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                 ),
         )
         .child(
-            div().px(px(10.0)).pb(px(8.0)).child(
+            div().px(em(10.0)).pb(em(8.0)).child(
                 div()
                     .w_full()
-                    .px(px(9.0))
-                    .py(px(5.0))
+                    .px(em(9.0))
+                    .py(em(5.0))
                     .rounded(theme.radius_sm)
                     .bg(theme.input)
                     .border_1()
                     .border_color(theme.border)
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(em(6.0))
                     .child(icon("search", 13.0, theme.subtle))
                     .child(div().flex_1().min_w_0().child(app.sidebar_search.clone()))
                     .when(!needle.is_empty(), |row| {
@@ -191,8 +191,8 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                             div()
                                 .id("sb-search-clear")
                                 .cursor_pointer()
-                                .p(px(2.0))
-                                .rounded(px(4.0))
+                                .p(em(2.0))
+                                .rounded(em(4.0))
                                 .hover(|s| s.bg(theme.hover))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.sidebar_search.update(cx, |i, cx| i.clear(cx));
@@ -208,25 +208,25 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                 .id("sidebar-sessions-scroll")
                 .flex_1()
                 .min_h_0()
-                .px(px(8.0))
-                .pb(px(8.0))
+                .px(em(8.0))
+                .pb(em(8.0))
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(em(4.0))
                 .overflow_y_scroll()
                 .when(!pinned.is_empty(), |d| {
                     d.child(
                         div()
                             .w_full()
-                            .pb(px(4.0))
+                            .pb(em(4.0))
                             .flex()
                             .flex_col()
-                            .gap(px(1.0))
+                            .gap(em(1.0))
                             .child(
                                 div()
                                     .id("sb-group-pinned")
-                                    .px(px(6.0))
-                                    .py(px(4.0))
+                                    .px(em(6.0))
+                                    .py(em(4.0))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -238,7 +238,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(4.0))
+                                            .gap(em(4.0))
                                             .child(icon(
                                                 if pinned_collapsed {
                                                     "chevron-right"
@@ -250,7 +250,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                             ))
                                             .child(
                                                 div()
-                                                    .text_size(px(10.5))
+                                                    .text_size(em(10.5))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.subtle)
                                                     .child(SharedString::from(
@@ -260,7 +260,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(10.5))
+                                            .text_size(em(10.5))
                                             .text_color(theme.subtle)
                                             .child(SharedString::from(pinned.len().to_string())),
                                     ),
@@ -275,9 +275,9 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                 .child(
                     div()
                         .w_full()
-                        .px(px(6.0))
-                        .pt(px(2.0))
-                        .pb(px(3.0))
+                        .px(em(6.0))
+                        .pt(em(2.0))
+                        .pb(em(3.0))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -286,7 +286,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                 .id("sb-main-section-toggle")
                                 .flex()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(em(4.0))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.toggle_group_collapse("__main_section__", cx);
@@ -302,7 +302,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(em(10.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.subtle)
                                         .child(SharedString::from(format!(
@@ -319,7 +319,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(2.0))
+                                .gap(em(2.0))
                                 .child(
                                     icon_btn(theme, 24.0)
                                         .id("sb-add-project")
@@ -372,7 +372,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(px(1.0))
+                            .gap(em(1.0))
                             .when(!group_label.is_empty(), |d| {
                                 d.child(
                                     div()
@@ -381,9 +381,9 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .gap(px(4.0))
-                                        .px(px(6.0))
-                                        .py(px(5.0))
+                                        .gap(em(4.0))
+                                        .px(em(6.0))
+                                        .py(em(5.0))
                                         .rounded(theme.radius_sm)
                                         .hover(|s| s.bg(theme.hover))
                                         .on_hover(cx.listener(
@@ -408,7 +408,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                 .min_w_0()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(6.0))
+                                                .gap(em(6.0))
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(
                                                     move |this, _ev, _win, cx| {
@@ -431,7 +431,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .text_size(px(12.5))
+                                                        .text_size(em(12.5))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(theme.text)
                                                         .truncate()
@@ -460,8 +460,8 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                             }
                                         } else {
                                             div()
-                                                .pr(px(2.0))
-                                                .text_size(px(10.5))
+                                                .pr(em(2.0))
+                                                .text_size(em(10.5))
                                                 .text_color(theme.subtle)
                                                 .flex_shrink_0()
                                                 .child(SharedString::from(count.to_string()))
@@ -475,11 +475,11 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         .w_full()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(1.0))
+                                        .gap(em(1.0))
                                         .when(group_by != "none", |inner| {
                                             inner
-                                                .ml(px(12.0))
-                                                .pl(px(4.0))
+                                                .ml(em(12.0))
+                                                .pl(em(4.0))
                                                 .border_l_1()
                                                 .border_color(theme.border)
                                         })
@@ -494,18 +494,18 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
         .child(h_divider(theme))
         .child(
             div()
-                .p(px(8.0))
+                .p(em(8.0))
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(em(4.0))
                 .child(
                     btn_ghost(theme)
                         .id("sb-tools-toggle")
                         .flex_1()
                         .justify_start()
-                        .gap(px(8.0))
-                        .px(px(8.0))
-                        .py(px(6.0))
+                        .gap(em(8.0))
+                        .px(em(8.0))
+                        .py(em(6.0))
                         .bg(if app.tools_menu_open {
                             theme.active
                         } else {
@@ -520,7 +520,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                         .child(icon("layout-grid", 14.0, theme.muted))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(em(12.5))
                                 .text_color(theme.muted)
                                 .child(tr(lang, "Werkzeuge & Mehr")),
                         ),
@@ -560,9 +560,9 @@ fn render_chat_row(
         .w_full()
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .px(px(8.0))
-        .py(px(6.0))
+        .gap(em(6.0))
+        .px(em(8.0))
+        .py(em(6.0))
         .rounded(theme.radius_sm)
         .bg(if active {
             theme.active
@@ -585,7 +585,7 @@ fn render_chat_row(
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(em(8.0))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                     this.select_chat(&sid_open, false, cx);
@@ -595,7 +595,7 @@ fn render_chat_row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.5))
+                        .text_size(em(12.5))
                         .font_weight(if active {
                             FontWeight::MEDIUM
                         } else {
@@ -611,7 +611,7 @@ fn render_chat_row(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(1.0))
+                    .gap(em(1.0))
                     .flex_shrink_0()
                     .child(
                         icon_btn(theme, 22.0)
@@ -645,13 +645,13 @@ fn render_chat_row(
             )
         })
         .when(!hovered && running, |row| {
-            row.child(status_dot(theme.accent, px(6.0)))
+            row.child(status_dot(theme.accent, em(6.0)))
         })
         .when(!hovered && !running, |row| {
             row.when(pinned, |r| r.child(icon("pin", 11.0, theme.accent)))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(em(10.5))
                         .text_color(theme.subtle)
                         .flex_shrink_0()
                         .child(SharedString::from(format_ago(session.updated_at))),
@@ -714,14 +714,14 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
             island_float(theme)
                 .id("sb-view-popover-card")
                 .absolute()
-                .top(px(152.0))
-                .left(px(left_offset))
-                .w(px(220.0))
-                .p(px(6.0))
+                .top(em(152.0))
+                .left(em(left_offset))
+                .w(em(220.0))
+                .p(em(6.0))
                 .rounded(theme.radius)
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(em(2.0))
                 .on_click(|_ev, _win, cx| cx.stop_propagation())
                 .child(menu_heading(theme, "GRUPPIEREN"))
                 .children(group_choices.into_iter().map(|(id, ico, label)| {
@@ -734,7 +734,7 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                         }),
                     )
                 }))
-                .child(div().my(px(4.0)).child(h_divider(theme)))
+                .child(div().my(em(4.0)).child(h_divider(theme)))
                 .child(menu_heading(theme, "SORTIEREN"))
                 .children(sort_choices.into_iter().map(|(id, ico, label)| {
                     let selected = id == sort_by;
@@ -775,7 +775,7 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                         cx.notify();
                     })),
                 )
-                .child(div().my(px(4.0)).child(h_divider(theme)))
+                .child(div().my(em(4.0)).child(h_divider(theme)))
                 .child(
                     menu_option_row(
                         theme,
@@ -809,14 +809,14 @@ fn render_tools_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             island_float(theme)
                 .id("sb-tools-popover-card")
                 .absolute()
-                .bottom(px(56.0))
-                .left(px(16.0))
-                .w(px(230.0))
-                .p(px(5.0))
+                .bottom(em(56.0))
+                .left(em(16.0))
+                .w(em(230.0))
+                .p(em(5.0))
                 .rounded(theme.radius)
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(em(2.0))
                 .on_click(|_ev, _win, cx| cx.stop_propagation())
                 .child(
                     menu_option_row(
@@ -844,7 +844,7 @@ fn render_tools_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         this.navigate(Route::Tools, cx);
                     })),
                 )
-                .child(div().my(px(3.0)).child(h_divider(theme)))
+                .child(div().my(em(3.0)).child(h_divider(theme)))
                 .child(
                     menu_option_row(
                         theme,
@@ -864,9 +864,9 @@ fn render_tools_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
 
 fn menu_heading(theme: &crate::theme::Theme, title: &'static str) -> gpui::Div {
     div()
-        .px(px(8.0))
-        .py(px(3.0))
-        .text_size(px(10.0))
+        .px(em(8.0))
+        .py(em(3.0))
+        .text_size(em(10.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.subtle)
         .child(title)
@@ -882,13 +882,13 @@ fn menu_option_row(
     div()
         .id(SharedString::from(id))
         .w_full()
-        .px(px(8.0))
-        .py(px(6.0))
+        .px(em(8.0))
+        .py(em(6.0))
         .rounded(theme.radius_sm)
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(em(8.0))
         .cursor_pointer()
         .bg(if selected {
             theme.active
@@ -900,7 +900,7 @@ fn menu_option_row(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(em(8.0))
                 .child(icon(
                     ico,
                     13.5,
@@ -908,7 +908,7 @@ fn menu_option_row(
                 ))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(em(12.0))
                         .text_color(if selected { theme.text } else { theme.muted })
                         .child(label),
                 ),
@@ -925,11 +925,11 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
         .flex()
         .flex_col()
         .child(
-            div().p(px(10.0)).pb(px(6.0)).child(
+            div().p(em(10.0)).pb(em(6.0)).child(
                 btn_primary(theme)
                     .id("sb-new-3d")
                     .w_full()
-                    .gap(px(7.0))
+                    .gap(em(7.0))
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         this.create_threed_project(cx);
                     }))
@@ -939,9 +939,9 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
         )
         .child(
             div()
-                .px(px(14.0))
-                .py(px(4.0))
-                .text_size(px(10.5))
+                .px(em(14.0))
+                .py(em(4.0))
+                .text_size(em(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.subtle)
                 .child(SharedString::from(format!(
@@ -954,17 +954,17 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                 .id("sb-3d-list")
                 .flex_1()
                 .min_h_0()
-                .px(px(8.0))
-                .pb(px(8.0))
+                .px(em(8.0))
+                .pb(em(8.0))
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(em(2.0))
                 .overflow_y_scroll()
                 .when(app.store.threed_projects.is_empty(), |d| {
                     d.child(
                         div()
-                            .p(px(10.0))
-                            .text_size(px(12.0))
+                            .p(em(10.0))
+                            .text_size(em(12.0))
                             .text_color(theme.subtle)
                             .child(tr(lang, "Noch keine 3D-Projekte.")),
                     )
@@ -977,9 +977,9 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .px(px(8.0))
-                        .py(px(7.0))
+                        .gap(em(8.0))
+                        .px(em(8.0))
+                        .py(em(7.0))
                         .rounded(theme.radius_sm)
                         .bg(if active {
                             theme.active
@@ -1003,14 +1003,14 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                 }))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(em(12.5))
                                         .text_color(if active { theme.text } else { theme.muted })
                                         .truncate()
                                         .child(SharedString::from(proj.name.clone())),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(em(10.5))
                                         .text_color(theme.subtle)
                                         .child(SharedString::from(format_ago(proj.updated_at))),
                                 ),
@@ -1027,13 +1027,13 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
         )
         .child(h_divider(theme))
         .child(
-            div().p(px(8.0)).child(
+            div().p(em(8.0)).child(
                 btn_ghost(theme)
                     .id("sb-3d-tools-btn")
                     .w_full()
                     .justify_between()
-                    .px(px(8.0))
-                    .py(px(6.0))
+                    .px(em(8.0))
+                    .py(em(6.0))
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         this.open_settings(SettingsTab::General, cx);
                     }))
@@ -1041,11 +1041,11 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(em(8.0))
                             .child(icon("wrench", 14.0, theme.muted))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(em(12.5))
                                     .text_color(theme.muted)
                                     .child("Blockbench & Blender"),
                             ),

@@ -2,9 +2,10 @@ use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::models::Block;
 use crate::state::store::{DockPanel, Route};
+use crate::theme::em;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{badge, btn, btn_danger, btn_ghost, h_divider, icon_btn, island};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let Some(panel) = app.store.active_dock else {
@@ -23,8 +24,8 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     };
 
     island(theme)
-        .ml(px(8.0))
-        .w(px(310.0))
+        .ml(em(8.0))
+        .w(em(310.0))
         .h_full()
         .flex()
         .flex_col()
@@ -33,8 +34,8 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
         .child(
             div()
                 .w_full()
-                .px(px(12.0))
-                .py(px(8.0))
+                .px(em(12.0))
+                .py(em(8.0))
                 .border_b_1()
                 .border_color(theme.border)
                 .flex()
@@ -44,11 +45,11 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.0))
+                        .gap(em(7.0))
                         .child(icon(ico, 14.0, theme.muted))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(em(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child(title),
@@ -58,7 +59,7 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(2.0))
+                        .gap(em(2.0))
                         .child(
                             icon_btn(theme, 26.0)
                                 .id("dock-refresh")
@@ -100,22 +101,22 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
         .id("dock-files-body")
         .flex_1()
         .min_h_0()
-        .p(px(10.0))
+        .p(em(10.0))
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(em(6.0))
         .overflow_y_scroll()
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
+                .gap(em(6.0))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(11.0))
+                        .text_size(em(11.0))
                         .text_color(theme.subtle)
                         .truncate()
                         .child(SharedString::from(cwd.clone())),
@@ -133,8 +134,8 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
         .when(entries.is_empty(), |d| {
             d.child(
                 div()
-                    .p(px(8.0))
-                    .text_size(px(12.0))
+                    .p(em(8.0))
+                    .text_size(em(12.0))
                     .text_color(theme.subtle)
                     .child("Keine Einträge geladen."),
             )
@@ -144,13 +145,13 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
             div()
                 .id(SharedString::from(format!("fs-entry-{}", entry.name)))
                 .w_full()
-                .px(px(8.0))
-                .py(px(5.0))
-                .rounded(px(6.0))
+                .px(em(8.0))
+                .py(em(5.0))
+                .rounded(em(6.0))
                 .flex()
                 .items_center()
-                .gap(px(7.0))
-                .text_size(px(12.0))
+                .gap(em(7.0))
+                .text_size(em(12.0))
                 .text_color(if entry.is_dir {
                     theme.text
                 } else {
@@ -215,16 +216,16 @@ fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
         .id("dock-agents-body")
         .flex_1()
         .min_h_0()
-        .p(px(10.0))
+        .p(em(10.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(em(8.0))
         .overflow_y_scroll()
         .when_some(active_run, |d, run_id| {
             d.child(
                 div()
                     .w_full()
-                    .p(px(10.0))
+                    .p(em(10.0))
                     .rounded(theme.radius_sm)
                     .bg(theme.accent_soft)
                     .flex()
@@ -232,7 +233,7 @@ fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(em(12.0))
                             .text_color(theme.accent)
                             .child("Antwort aktiv …"),
                     )
@@ -250,8 +251,8 @@ fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
         .when(tools.is_empty(), |d| {
             d.child(
                 div()
-                    .p(px(8.0))
-                    .text_size(px(12.0))
+                    .p(em(8.0))
+                    .text_size(em(12.0))
                     .text_color(theme.subtle)
                     .child("Keine Tool- oder Agenten-Aufrufe in diesem Chat."),
             )
@@ -271,8 +272,8 @@ fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                     };
                     div()
                         .w_full()
-                        .px(px(9.0))
-                        .py(px(6.0))
+                        .px(em(9.0))
+                        .py(em(6.0))
                         .rounded(theme.radius_sm)
                         .bg(theme.surface)
                         .border_1()
@@ -280,11 +281,11 @@ fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .child(
                             div()
                                 .font_family("JetBrains Mono")
-                                .text_size(px(11.5))
+                                .text_size(em(11.5))
                                 .text_color(theme.text)
                                 .truncate()
                                 .child(SharedString::from(name)),
@@ -303,22 +304,22 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
         .id("dock-changes-body")
         .flex_1()
         .min_h_0()
-        .p(px(10.0))
+        .p(em(10.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(em(8.0))
         .overflow_y_scroll()
         .when(!git.branch.is_empty(), |d| {
             d.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(em(6.0))
                     .child(icon("git-branch", 13.0, theme.accent))
                     .child(
                         div()
                             .font_family("JetBrains Mono")
-                            .text_size(px(11.5))
+                            .text_size(em(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text)
                             .child(SharedString::from(git.branch.clone())),
@@ -328,7 +329,7 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
         .when_some(git.error.clone(), |d, err| {
             d.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(em(12.0))
                     .text_color(theme.bad)
                     .child(SharedString::from(err)),
             )
@@ -336,7 +337,7 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
         .when(git.files.is_empty() && git.error.is_none(), |d| {
             d.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(em(12.0))
                     .text_color(theme.subtle)
                     .child("Arbeitsverzeichnis ist sauber."),
             )
@@ -344,17 +345,17 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
         .children(git.files.iter().map(|(status, path)| {
             div()
                 .w_full()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
+                .px(em(8.0))
+                .py(em(4.0))
+                .rounded(em(5.0))
                 .bg(theme.surface)
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(em(8.0))
                 .child(
                     div()
                         .font_family("JetBrains Mono")
-                        .text_size(px(11.0))
+                        .text_size(em(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.warn)
                         .child(SharedString::from(status.clone())),
@@ -364,7 +365,7 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
                         .flex_1()
                         .min_w_0()
                         .font_family("JetBrains Mono")
-                        .text_size(px(11.5))
+                        .text_size(em(11.5))
                         .text_color(theme.text)
                         .truncate()
                         .child(SharedString::from(path.clone())),
@@ -374,14 +375,14 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
             d.child(
                 div()
                     .w_full()
-                    .p(px(8.0))
+                    .p(em(8.0))
                     .rounded(theme.radius_sm)
                     .bg(theme.base)
                     .border_1()
                     .border_color(theme.border)
                     .font_family("JetBrains Mono")
-                    .text_size(px(11.0))
-                    .line_height(px(16.0))
+                    .text_size(em(11.0))
+                    .line_height(em(16.0))
                     .text_color(theme.muted)
                     .child(SharedString::from(
                         git.diff.chars().take(4000).collect::<String>(),
@@ -416,7 +417,7 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
 
     div()
         .w_full()
-        .h(px(230.0))
+        .h(em(230.0))
         .border_t_1()
         .border_color(theme.border)
         .bg(theme.base)
@@ -426,8 +427,8 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
         .child(
             div()
                 .w_full()
-                .px(px(10.0))
-                .py(px(5.0))
+                .px(em(10.0))
+                .py(em(5.0))
                 .bg(theme.surface)
                 .border_b_1()
                 .border_color(theme.border)
@@ -438,11 +439,11 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.0))
+                        .gap(em(7.0))
                         .child(icon("terminal", 13.5, theme.muted))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(em(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .child("Terminal"),
@@ -455,7 +456,7 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(em(4.0))
                         .child(
                             btn_ghost(theme)
                                 .id("term-clear")
@@ -484,11 +485,11 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                 .id("term-output-scroll")
                 .flex_1()
                 .min_h_0()
-                .p(px(8.0))
+                .p(em(8.0))
                 .overflow_y_scroll()
                 .font_family("JetBrains Mono")
-                .text_size(px(11.5))
-                .line_height(px(16.0))
+                .text_size(em(11.5))
+                .line_height(em(16.0))
                 .text_color(theme.text)
                 .child(SharedString::from(if tail.is_empty() {
                     "Shell bereit — Befehl unten eingeben und Enter drücken.".to_owned()
@@ -499,17 +500,17 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
         .child(
             div()
                 .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
+                .px(em(8.0))
+                .py(em(6.0))
                 .border_t_1()
                 .border_color(theme.border)
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(em(6.0))
                 .child(
                     div()
                         .font_family("JetBrains Mono")
-                        .text_size(px(12.0))
+                        .text_size(em(12.0))
                         .text_color(theme.accent)
                         .child("$"),
                 )

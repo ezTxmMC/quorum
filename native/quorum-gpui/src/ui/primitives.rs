@@ -1,5 +1,5 @@
-use crate::theme::{Theme, with_alpha};
-use gpui::{BoxShadow, Div, Hsla, Pixels, div, point, prelude::*, px};
+use crate::theme::{Theme, em, with_alpha};
+use gpui::{BoxShadow, Div, Hsla, Rems, div, point, prelude::*, px};
 
 pub fn island(theme: &Theme) -> Div {
     div()
@@ -51,7 +51,7 @@ pub fn island_float(theme: &Theme) -> Div {
 
 pub fn composer_shell(theme: &Theme) -> Div {
     div()
-        .rounded(px(20.0))
+        .rounded(em(20.0))
         .bg(theme.composer_bg)
         .border_1()
         .border_color(theme.border_strong)
@@ -83,8 +83,8 @@ pub fn icon_btn_danger(theme: &Theme, size: f32) -> Div {
 
 fn icon_btn_base(theme: &Theme, size: f32) -> Div {
     div()
-        .w(px(size))
-        .h(px(size))
+        .w(em(size))
+        .h(em(size))
         .rounded(theme.radius_sm)
         .flex()
         .items_center()
@@ -99,15 +99,15 @@ pub fn btn(theme: &Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(6.0))
-        .px(px(11.0))
-        .py(px(5.5))
+        .gap(em(6.0))
+        .px(em(11.0))
+        .py(em(5.5))
         .rounded(theme.radius_sm)
         .border_1()
         .border_color(theme.border)
         .bg(theme.surface)
         .text_color(theme.text)
-        .text_size(px(12.5))
+        .text_size(em(12.5))
         .cursor_pointer()
         .hover(|s| s.bg(theme.hover).border_color(theme.border_strong))
 }
@@ -117,15 +117,15 @@ pub fn btn_primary(theme: &Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(6.0))
-        .px(px(12.0))
-        .py(px(5.5))
+        .gap(em(6.0))
+        .px(em(12.0))
+        .py(em(5.5))
         .rounded(theme.radius_sm)
         .border_1()
         .border_color(with_alpha(theme.accent, 0.9))
         .bg(theme.accent)
         .text_color(theme.accent_fg)
-        .text_size(px(12.5))
+        .text_size(em(12.5))
         .font_weight(gpui::FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|s| s.opacity(0.92))
@@ -136,12 +136,12 @@ pub fn btn_ghost(theme: &Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(5.0))
-        .px(px(8.0))
-        .py(px(4.0))
+        .gap(em(5.0))
+        .px(em(8.0))
+        .py(em(4.0))
         .rounded(theme.radius_sm)
         .text_color(theme.muted)
-        .text_size(px(12.0))
+        .text_size(em(12.0))
         .cursor_pointer()
         .hover(|s| s.bg(theme.hover).text_color(theme.text))
 }
@@ -151,15 +151,15 @@ pub fn btn_danger(theme: &Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(6.0))
-        .px(px(10.0))
-        .py(px(5.0))
+        .gap(em(6.0))
+        .px(em(10.0))
+        .py(em(5.0))
         .rounded(theme.radius_sm)
         .border_1()
         .border_color(with_alpha(theme.bad, 0.35))
         .bg(theme.bad_soft)
         .text_color(theme.bad)
-        .text_size(px(12.0))
+        .text_size(em(12.0))
         .cursor_pointer()
         .hover(|s| s.bg(with_alpha(theme.bad, 0.24)))
 }
@@ -168,15 +168,15 @@ pub fn badge(_theme: &Theme, text: impl Into<gpui::SharedString>, tone: Hsla, bg
     div()
         .flex()
         .items_center()
-        .gap(px(4.0))
-        .px(px(7.0))
-        .py(px(2.0))
+        .gap(em(4.0))
+        .px(em(7.0))
+        .py(em(2.0))
         .rounded_full()
         .bg(bg)
         .border_1()
         .border_color(with_alpha(tone, 0.25))
         .text_color(tone)
-        .text_size(px(11.0))
+        .text_size(em(11.0))
         .font_weight(gpui::FontWeight::MEDIUM)
         .child(text.into())
 }
@@ -185,8 +185,8 @@ pub fn section_card(theme: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .p(px(16.0))
+        .gap(em(12.0))
+        .p(em(16.0))
         .rounded(theme.radius_lg)
         .border_1()
         .border_color(theme.border)
@@ -205,9 +205,9 @@ pub fn toggle_switch(theme: &Theme, active: bool, danger: bool) -> Div {
         theme.active
     };
     div()
-        .w(px(32.0))
-        .h(px(18.0))
-        .p(px(2.0))
+        .w(em(32.0))
+        .h(em(18.0))
+        .p(em(2.0))
         .rounded_full()
         .bg(track_bg)
         .flex()
@@ -218,14 +218,14 @@ pub fn toggle_switch(theme: &Theme, active: bool, danger: bool) -> Div {
         .cursor_pointer()
         .child(
             div()
-                .w(px(14.0))
-                .h(px(14.0))
+                .w(em(14.0))
+                .h(em(14.0))
                 .rounded_full()
                 .bg(crate::theme::rgb_u32(0xffffff)),
         )
 }
 
-pub fn status_dot(color: Hsla, size: Pixels) -> Div {
+pub fn status_dot(color: Hsla, size: Rems) -> Div {
     div()
         .w(size)
         .h(size)

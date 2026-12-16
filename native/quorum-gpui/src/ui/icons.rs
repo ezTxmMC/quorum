@@ -1,4 +1,5 @@
-use gpui::{AnyElement, AssetSource, Hsla, Result, SharedString, prelude::*, px, svg};
+use crate::theme::em;
+use gpui::{AnyElement, AssetSource, Hsla, Result, SharedString, prelude::*, svg};
 use std::borrow::Cow;
 
 pub struct QuorumAssets;
@@ -29,7 +30,7 @@ impl AssetSource for QuorumAssets {
 pub fn icon(name: &'static str, size: f32, color: Hsla) -> AnyElement {
     svg()
         .path(SharedString::from(format!("icons/{name}.svg")))
-        .size(px(size))
+        .size(em(size))
         .flex_shrink_0()
         .text_color(color)
         .into_any_element()

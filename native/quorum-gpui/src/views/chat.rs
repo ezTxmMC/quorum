@@ -5,14 +5,16 @@ use crate::state::catalog::{
 };
 use crate::state::models::Message;
 use crate::state::store::{format_ago, short_path};
-use crate::theme::with_alpha;
+use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
 use crate::ui::icons::icon;
 use crate::ui::markdown::{render_block, render_compaction, render_usage_footer};
 use crate::ui::primitives::{
     btn, btn_ghost, btn_primary, composer_shell, h_divider, icon_btn, island_float, toggle_pill,
 };
-use gpui::{AnyElement, BoxShadow, Context, FontWeight, SharedString, div, point, prelude::*, px};
+use gpui::{
+    AnyElement, BoxShadow, Context, FontWeight, SharedString, div, point, prelude::*, px, relative,
+};
 
 struct ComposerMeta {
     session_id: String,
@@ -46,11 +48,11 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(16.0))
-            .pb(px(64.0))
+            .gap(em(16.0))
+            .pb(em(64.0))
             .child(
                 div()
-                    .text_size(px(24.0))
+                    .text_size(em(24.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child("Mit Dateien und Werkzeugen am Projekt arbeiten"),
@@ -58,7 +60,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             .child(
                 btn_primary(theme)
                     .id("chat-empty-new")
-                    .gap(px(7.0))
+                    .gap(em(7.0))
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         this.new_chat(None, None, cx);
                     }))
@@ -164,16 +166,16 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .px(px(16.0))
-                    .pb(px(64.0))
+                    .px(em(16.0))
+                    .pb(em(64.0))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
                     .child(
                         div()
-                            .mb(px(28.0))
-                            .text_size(px(24.0))
+                            .mb(em(28.0))
+                            .text_size(em(24.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(headline),
@@ -185,17 +187,17 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             d.child(
                                 div()
                                     .id("empty-chat-cwd-pill")
-                                    .mt(px(16.0))
-                                    .px(px(12.0))
-                                    .py(px(5.0))
+                                    .mt(em(16.0))
+                                    .px(em(12.0))
+                                    .py(em(5.0))
                                     .rounded_full()
                                     .border_1()
                                     .border_color(theme.border)
                                     .bg(with_alpha(theme.surface, 0.60))
                                     .flex()
                                     .items_center()
-                                    .gap(px(7.0))
-                                    .text_size(px(12.5))
+                                    .gap(em(7.0))
+                                    .text_size(em(12.5))
                                     .text_color(theme.muted)
                                     .cursor_pointer()
                                     .hover(|s| {
@@ -241,18 +243,18 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         .min_h_0()
                         .w_full()
                         .overflow_y_scroll()
-                        .px(px(16.0))
-                        .py(px(24.0))
+                        .px(em(16.0))
+                        .py(em(24.0))
                         .flex()
                         .flex_col()
                         .items_center()
                         .child(
                             div()
                                 .w_full()
-                                .max_w(px(1024.0))
+                                .max_w(em(1024.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(24.0))
+                                .gap(em(24.0))
                                 .children(session.messages.iter().enumerate().map(|(i, msg)| {
                                     let is_live = running && i == last_idx;
                                     render_message(app, msg, is_live, cx)
@@ -263,25 +265,25 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                     d.child(
                         div()
                             .w_full()
-                            .px(px(16.0))
-                            .pb(px(6.0))
+                            .px(em(16.0))
+                            .pb(em(6.0))
                             .flex()
                             .justify_center()
                             .child(
                                 div()
                                     .w_full()
-                                    .max_w(px(1024.0))
-                                    .p(px(8.0))
+                                    .max_w(em(1024.0))
+                                    .p(em(8.0))
                                     .rounded(theme.radius)
                                     .bg(theme.surface)
                                     .border_1()
                                     .border_color(theme.border)
                                     .flex()
                                     .flex_col()
-                                    .gap(px(5.0))
+                                    .gap(em(5.0))
                                     .child(
                                         div()
-                                            .text_size(px(11.0))
+                                            .text_size(em(11.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.subtle)
                                             .child(SharedString::from(format!(
@@ -297,16 +299,16 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .gap(px(8.0))
-                                            .px(px(8.0))
-                                            .py(px(4.0))
-                                            .rounded(px(6.0))
+                                            .gap(em(8.0))
+                                            .px(em(8.0))
+                                            .py(em(4.0))
+                                            .rounded(em(6.0))
                                             .bg(theme.overlay)
                                             .child(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(12.0))
+                                                    .text_size(em(12.0))
                                                     .text_color(theme.text)
                                                     .truncate()
                                                     .child(SharedString::from(item.text)),
@@ -333,9 +335,9 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                 .child(
                     div()
                         .w_full()
-                        .px(px(16.0))
-                        .pb(px(14.0))
-                        .pt(px(4.0))
+                        .px(em(16.0))
+                        .pb(em(14.0))
+                        .pt(em(4.0))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -356,7 +358,7 @@ fn render_composer_block(
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
-    let max_width = if centered { px(768.0) } else { px(1024.0) };
+    let max_width = if centered { em(768.0) } else { em(1024.0) };
     let (chat_ico, chat_label) = match meta.chat_kind.as_str() {
         "text" => ("message-square", "Text"),
         "image" => ("image", "Bild"),
@@ -385,7 +387,7 @@ fn render_composer_block(
         .max_w(max_width)
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(em(6.0))
         .when(app.chat_mode_popover_open, |d| {
             d.child(render_chat_mode_popover(app, &meta.chat_kind, cx))
         })
@@ -403,23 +405,23 @@ fn render_composer_block(
                 .when(!app.attachments.is_empty(), |d| {
                     d.child(
                         div()
-                            .px(px(14.0))
-                            .pt(px(10.0))
+                            .px(em(14.0))
+                            .pt(em(10.0))
                             .flex()
                             .flex_wrap()
-                            .gap(px(6.0))
+                            .gap(em(6.0))
                             .children(app.attachments.iter().enumerate().map(|(i, path)| {
                                 div()
-                                    .px(px(8.0))
-                                    .py(px(3.0))
+                                    .px(em(8.0))
+                                    .py(em(3.0))
                                     .rounded_full()
                                     .bg(theme.surface)
                                     .border_1()
                                     .border_color(theme.border)
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
-                                    .text_size(px(11.0))
+                                    .gap(em(6.0))
+                                    .text_size(em(11.0))
                                     .text_color(theme.muted)
                                     .child(icon("file", 11.5, theme.subtle))
                                     .child(SharedString::from(short_path(path)))
@@ -441,9 +443,9 @@ fn render_composer_block(
                 .child(
                     div()
                         .w_full()
-                        .px(px(14.0))
-                        .pt(px(11.0))
-                        .pb(px(4.0))
+                        .px(em(14.0))
+                        .pt(em(11.0))
+                        .pb(em(4.0))
                         .child(app.composer.clone()),
                 )
                 .child(
@@ -451,11 +453,11 @@ fn render_composer_block(
                         .w_full()
                         .border_t_1()
                         .border_color(with_alpha(theme.border, 0.6))
-                        .px(px(10.0))
-                        .py(px(7.0))
+                        .px(em(10.0))
+                        .py(em(7.0))
                         .flex()
                         .items_center()
-                        .gap(px(3.0))
+                        .gap(em(3.0))
                         .child(
                             icon_btn(theme, 28.0)
                                 .id("composer-attach-btn")
@@ -468,9 +470,9 @@ fn render_composer_block(
                             row.child(
                                 btn_ghost(theme)
                                     .id("composer-chatmode-btn")
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .gap(px(5.0))
+                                    .px(em(8.0))
+                                    .py(em(4.0))
+                                    .gap(em(5.0))
                                     .bg(if app.chat_mode_popover_open {
                                         theme.active
                                     } else {
@@ -485,7 +487,7 @@ fn render_composer_block(
                                     .child(icon(chat_ico, 13.5, theme.muted))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(em(12.0))
                                             .text_color(theme.muted)
                                             .child(chat_label),
                                     )
@@ -495,9 +497,9 @@ fn render_composer_block(
                         .child(
                             btn_ghost(theme)
                                 .id("composer-model-btn")
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .gap(px(6.0))
+                                .px(em(8.0))
+                                .py(em(4.0))
+                                .gap(em(6.0))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.chat_mode_popover_open = false;
                                     this.mode_popover_open = false;
@@ -507,7 +509,7 @@ fn render_composer_block(
                                 .child(provider_dot(&meta.provider, 7.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(em(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text)
                                         .child(SharedString::from(meta.model_label.clone())),
@@ -520,9 +522,9 @@ fn render_composer_block(
                                 row.child(
                                     btn_ghost(theme)
                                         .id("composer-mode-btn")
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .gap(px(5.0))
+                                        .px(em(8.0))
+                                        .py(em(4.0))
+                                        .gap(em(5.0))
                                         .bg(if app.mode_popover_open {
                                             theme.active
                                         } else {
@@ -545,7 +547,7 @@ fn render_composer_block(
                                         ))
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(em(12.0))
                                                 .text_color(if meta.mode_id == "full" {
                                                     theme.warn
                                                 } else {
@@ -561,9 +563,9 @@ fn render_composer_block(
                             row.child(
                                 btn_ghost(theme)
                                     .id("composer-effort-btn")
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .gap(px(5.0))
+                                    .px(em(8.0))
+                                    .py(em(4.0))
+                                    .gap(em(5.0))
                                     .bg(if app.effort_popover_open {
                                         theme.active
                                     } else {
@@ -586,7 +588,7 @@ fn render_composer_block(
                                     ))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(em(12.0))
                                             .text_color(if meta.ultracode {
                                                 theme.accent
                                             } else {
@@ -613,8 +615,8 @@ fn render_composer_block(
                             row.child(
                                 div()
                                     .id("composer-stop-btn")
-                                    .h(px(32.0))
-                                    .w(px(44.0))
+                                    .h(em(32.0))
+                                    .w(em(44.0))
                                     .rounded_full()
                                     .bg(theme.bad_soft)
                                     .border_1()
@@ -633,8 +635,8 @@ fn render_composer_block(
                         .child(
                             div()
                                 .id("composer-send-btn")
-                                .h(px(32.0))
-                                .w(px(44.0))
+                                .h(em(32.0))
+                                .w(em(44.0))
                                 .rounded_full()
                                 .bg(theme.accent)
                                 .flex()
@@ -691,24 +693,24 @@ fn render_chat_mode_popover(
     ];
 
     island_float(theme)
-        .w(px(270.0))
-        .p(px(5.0))
+        .w(em(270.0))
+        .p(em(5.0))
         .rounded(theme.radius)
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(em(2.0))
         .children(items.into_iter().map(|(id, ico, label, hint)| {
             let selected = id == current;
             div()
                 .id(SharedString::from(format!("chatkind-{id}")))
                 .w_full()
-                .px(px(9.0))
-                .py(px(7.0))
+                .px(em(9.0))
+                .py(em(7.0))
                 .rounded(theme.radius_sm)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(em(8.0))
                 .cursor_pointer()
                 .bg(if selected {
                     theme.active
@@ -727,7 +729,7 @@ fn render_chat_mode_popover(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .child(icon(
                             ico,
                             14.0,
@@ -739,14 +741,14 @@ fn render_chat_mode_popover(
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(em(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text)
                                         .child(label),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(em(10.5))
                                         .text_color(theme.subtle)
                                         .child(hint),
                                 ),
@@ -766,12 +768,12 @@ fn render_mode_popover(
     let prov = meta.provider.clone();
 
     island_float(theme)
-        .w(px(270.0))
-        .p(px(5.0))
+        .w(em(270.0))
+        .p(em(5.0))
         .rounded(theme.radius)
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(em(2.0))
         .children(meta.modes.iter().map(|choice| {
             let selected = choice.id == meta.mode_id;
             let p = prov.clone();
@@ -785,13 +787,13 @@ fn render_mode_popover(
             div()
                 .id(SharedString::from(format!("mode-choice-{cid}")))
                 .w_full()
-                .px(px(9.0))
-                .py(px(6.0))
+                .px(em(9.0))
+                .py(em(6.0))
                 .rounded(theme.radius_sm)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(em(8.0))
                 .cursor_pointer()
                 .bg(if selected {
                     theme.active
@@ -810,7 +812,7 @@ fn render_mode_popover(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .child(icon(
                             ico,
                             13.5,
@@ -828,14 +830,14 @@ fn render_mode_popover(
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(em(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text)
                                         .child(choice.label),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(em(10.5))
                                         .text_color(theme.subtle)
                                         .child(choice.hint),
                                 ),
@@ -843,17 +845,17 @@ fn render_mode_popover(
                 )
                 .when(selected, |row| row.child(icon("check", 13.0, theme.accent)))
         }))
-        .child(div().my(px(3.0)).child(h_divider(theme)))
+        .child(div().my(em(3.0)).child(h_divider(theme)))
         .child(
             div()
                 .id("mode-open-cli-options")
                 .w_full()
-                .px(px(9.0))
-                .py(px(6.0))
+                .px(em(9.0))
+                .py(em(6.0))
                 .rounded(theme.radius_sm)
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(em(8.0))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.hover))
                 .on_click(cx.listener(|this, _ev, _win, cx| {
@@ -864,7 +866,7 @@ fn render_mode_popover(
                 .child(icon("sliders-horizontal", 13.0, theme.muted))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(em(12.0))
                         .text_color(theme.muted)
                         .child("Weitere CLI-Optionen …"),
                 ),
@@ -880,33 +882,33 @@ fn render_tune_popover(
     let theme = &app.theme;
 
     island_float(theme)
-        .w(px(280.0))
-        .p(px(10.0))
+        .w(em(280.0))
+        .p(em(10.0))
         .rounded(theme.radius)
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(em(10.0))
         .when(!meta.efforts.is_empty(), |d| {
             d.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(em(6.0))
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(em(10.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.subtle)
                             .child("DENKTIEFE (EFFORT)"),
                     )
-                    .child(div().flex().flex_wrap().gap(px(4.0)).children(
+                    .child(div().flex().flex_wrap().gap(em(4.0)).children(
                         meta.efforts.iter().map(|eff| {
                             let selected = eff == &meta.current_effort;
                             let eff_owned = eff.clone();
                             div()
                                 .id(SharedString::from(format!("eff-choice-{eff}")))
-                                .px(px(9.0))
-                                .py(px(4.0))
+                                .px(em(9.0))
+                                .py(em(4.0))
                                 .rounded(theme.radius_sm)
                                 .cursor_pointer()
                                 .bg(if selected {
@@ -916,7 +918,7 @@ fn render_tune_popover(
                                 })
                                 .border_1()
                                 .border_color(if selected { theme.accent } else { theme.border })
-                                .text_size(px(11.5))
+                                .text_size(em(11.5))
                                 .font_weight(if selected {
                                     FontWeight::MEDIUM
                                 } else {
@@ -942,7 +944,7 @@ fn render_tune_popover(
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(em(10.0))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         this.store.update_active_options(|opts| {
@@ -959,11 +961,11 @@ fn render_tune_popover(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.0))
+                                    .gap(em(5.0))
                                     .child(icon("rocket", 12.5, theme.accent))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(em(12.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.text)
                                             .child("Ultracode"),
@@ -971,7 +973,7 @@ fn render_tune_popover(
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(em(10.5))
                                     .text_color(theme.subtle)
                                     .child("Erweiterte Code-Analyse & Planung"),
                             ),
@@ -1018,13 +1020,13 @@ fn render_message(
             .justify_end()
             .child(
                 div()
-                    .max_w(px(760.0))
-                    .px(px(16.0))
-                    .py(px(10.0))
-                    .rounded_tl(px(16.0))
-                    .rounded_tr(px(16.0))
-                    .rounded_bl(px(16.0))
-                    .rounded_br(px(6.0))
+                    .max_w(em(760.0))
+                    .px(em(16.0))
+                    .py(em(10.0))
+                    .rounded_tl(em(16.0))
+                    .rounded_tr(em(16.0))
+                    .rounded_bl(em(16.0))
+                    .rounded_br(em(6.0))
                     .bg(theme.surface)
                     .border_1()
                     .border_color(with_alpha(theme.border_strong, 0.70))
@@ -1035,8 +1037,8 @@ fn render_message(
                         spread_radius: px(0.0),
                         inset: true,
                     }])
-                    .text_size(px(14.0))
-                    .line_height(px(22.0))
+                    .text_size(em(14.0))
+                    .line_height(em(22.0))
                     .text_color(theme.text)
                     .child(SharedString::from(user_text)),
             )
@@ -1050,16 +1052,16 @@ fn render_message(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(em(10.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(em(8.0))
                 .child(provider_mark(prov, 12.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(em(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.subtle)
                         .child(prov_name),
@@ -1071,7 +1073,7 @@ fn render_message(
         .when(msg.blocks.is_empty() && msg.error.is_none() && live, |d| {
             d.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(em(12.5))
                     .text_color(theme.subtle)
                     .child(tr(lang, "Denkt nach …")),
             )
@@ -1094,13 +1096,13 @@ fn render_message(
             d.child(
                 div()
                     .w_full()
-                    .px(px(12.0))
-                    .py(px(9.0))
+                    .px(em(12.0))
+                    .py(em(9.0))
                     .rounded(theme.radius)
                     .bg(theme.bad_soft)
                     .border_1()
                     .border_color(with_alpha(theme.bad, 0.35))
-                    .text_size(px(12.5))
+                    .text_size(em(12.5))
                     .text_color(theme.bad)
                     .child(SharedString::from(err)),
             )
@@ -1120,7 +1122,7 @@ fn render_options_panel(
     let sid = session_id.to_owned();
 
     div()
-        .w(px(360.0))
+        .w(em(360.0))
         .h_full()
         .flex_shrink_0()
         .border_l_1()
@@ -1131,8 +1133,8 @@ fn render_options_panel(
         .child(
             div()
                 .w_full()
-                .px(px(14.0))
-                .py(px(10.0))
+                .px(em(14.0))
+                .py(em(10.0))
                 .border_b_1()
                 .border_color(theme.border)
                 .flex()
@@ -1142,11 +1144,11 @@ fn render_options_panel(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.0))
+                        .gap(em(7.0))
                         .child(icon("sliders-horizontal", 14.0, theme.muted))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(em(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child("CLI-Optionen"),
@@ -1168,18 +1170,18 @@ fn render_options_panel(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(px(14.0))
+                .p(em(14.0))
                 .flex()
                 .flex_col()
-                .gap(px(14.0))
+                .gap(em(14.0))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(5.0))
+                        .gap(em(5.0))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(em(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.muted)
                                 .child("System-Prompt"),
@@ -1190,10 +1192,10 @@ fn render_options_panel(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(5.0))
+                        .gap(em(5.0))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(em(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.muted)
                                 .child("Zusätzliche CLI-Argumente"),
@@ -1204,7 +1206,7 @@ fn render_options_panel(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .child(
                             btn_primary(theme)
                                 .id("opt-save-btn")
@@ -1261,8 +1263,10 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
         .child(
             island_float(theme)
                 .id("import-modal-card")
-                .w(px(640.0))
-                .h(px(480.0))
+                .w(em(640.0))
+                .max_w(relative(0.92))
+                .h(em(480.0))
+                .max_h(relative(0.88))
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -1270,8 +1274,8 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                 .child(
                     div()
                         .w_full()
-                        .px(px(16.0))
-                        .py(px(12.0))
+                        .px(em(16.0))
+                        .py(em(12.0))
                         .border_b_1()
                         .border_color(theme.border)
                         .flex()
@@ -1281,11 +1285,11 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(icon("download", 15.0, theme.accent))
                                 .child(
                                     div()
-                                        .text_size(px(14.5))
+                                        .text_size(em(14.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text)
                                         .child(tr(lang, "Sessions importieren")),
@@ -1295,7 +1299,7 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(em(6.0))
                                 .child(
                                     btn(theme)
                                         .id("import-refresh-btn")
@@ -1321,16 +1325,16 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                         .id("import-list-scroll")
                         .flex_1()
                         .min_h_0()
-                        .p(px(12.0))
+                        .p(em(12.0))
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(em(6.0))
                         .when(app.store.import_entries.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .p(px(20.0))
-                                    .text_size(px(12.5))
+                                    .p(em(20.0))
+                                    .text_size(em(12.5))
                                     .text_color(theme.subtle)
                                     .child("Keine importierbaren externen CLI-Sitzungen gefunden."),
                             )
@@ -1339,8 +1343,8 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             let entry_owned = entry.clone();
                             div()
                                 .w_full()
-                                .px(px(12.0))
-                                .py(px(9.0))
+                                .px(em(12.0))
+                                .py(em(9.0))
                                 .rounded(theme.radius_sm)
                                 .bg(theme.surface)
                                 .border_1()
@@ -1348,12 +1352,12 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(10.0))
+                                .gap(em(10.0))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(10.0))
+                                        .gap(em(10.0))
                                         .min_w_0()
                                         .flex_1()
                                         .child(provider_mark(&entry.provider, 13.0))
@@ -1364,7 +1368,7 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                                 .min_w_0()
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.5))
+                                                        .text_size(em(12.5))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(theme.text)
                                                         .truncate()
@@ -1374,7 +1378,7 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.0))
+                                                        .text_size(em(11.0))
                                                         .text_color(theme.subtle)
                                                         .truncate()
                                                         .child(SharedString::from(format!(

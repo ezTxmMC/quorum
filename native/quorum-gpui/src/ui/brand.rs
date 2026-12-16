@@ -1,5 +1,5 @@
 use crate::state::catalog::provider_meta;
-use crate::theme::{rgb_u32, with_alpha};
+use crate::theme::{em, rgb_u32, with_alpha};
 use gpui::{
     AnyElement, App, Bounds, Hsla, PathBuilder, Pixels, Point, Window, canvas, div, point,
     prelude::*, px,
@@ -36,7 +36,7 @@ const MARK_SHARDS: [BrandShard; 4] = [
 ];
 
 pub fn quorum_logo(size: f32) -> AnyElement {
-    let dimension = px(size);
+    let dimension = em(size);
     canvas(
         move |_bounds, _window, _cx| (),
         move |bounds: Bounds<Pixels>, (), window: &mut Window, _cx: &mut App| {
@@ -99,11 +99,11 @@ pub fn provider_icon_name(provider_id: &str) -> &'static str {
 pub fn provider_mark(provider_id: &str, size: f32) -> AnyElement {
     let color = provider_color(provider_id);
     let bg = with_alpha(color, 0.18);
-    let box_size = px(size + 8.0);
+    let box_size = em(size + 8.0);
     div()
         .w(box_size)
         .h(box_size)
-        .rounded(px(6.0))
+        .rounded(em(6.0))
         .bg(bg)
         .flex()
         .items_center()
@@ -122,8 +122,8 @@ pub fn provider_dot(provider_id: &str, diameter: f32) -> AnyElement {
     let color = provider_color(provider_id);
     let halo = with_alpha(color, 0.22);
     div()
-        .w(px(diameter + 3.0))
-        .h(px(diameter + 3.0))
+        .w(em(diameter + 3.0))
+        .h(em(diameter + 3.0))
         .rounded_full()
         .bg(halo)
         .flex()
@@ -132,8 +132,8 @@ pub fn provider_dot(provider_id: &str, diameter: f32) -> AnyElement {
         .flex_shrink_0()
         .child(
             div()
-                .w(px(diameter))
-                .h(px(diameter))
+                .w(em(diameter))
+                .h(em(diameter))
                 .rounded_full()
                 .bg(color),
         )

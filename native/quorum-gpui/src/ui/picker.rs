@@ -1,11 +1,11 @@
 use crate::state::catalog::{enabled_providers, models_for_provider, provider_meta};
 use crate::state::models::{ModelInfo, ProviderStatus};
-use crate::theme::{Theme, with_alpha};
+use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{icon_btn, island_float, status_dot};
 use crate::ui::text_input::TextInput;
-use gpui::{AnyElement, Entity, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Entity, FontWeight, SharedString, div, prelude::*, relative};
 use std::collections::HashMap;
 
 pub struct ModelPickerProps<'a> {
@@ -77,7 +77,8 @@ pub fn render_model_picker(
         .child(
             island_float(theme)
                 .id("model-picker-dialog")
-                .w(px(460.0))
+                .w(em(460.0))
+                .max_w(relative(0.92))
                 .rounded(theme.radius)
                 .flex()
                 .flex_col()
@@ -88,9 +89,9 @@ pub fn render_model_picker(
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .px(px(12.0))
-                        .py(px(8.0))
+                        .gap(em(8.0))
+                        .px(em(12.0))
+                        .py(em(8.0))
                         .border_b_1()
                         .border_color(theme.border)
                         .child(icon("search", 14.0, theme.subtle))
@@ -98,22 +99,22 @@ pub fn render_model_picker(
                 )
                 .child(
                     div()
-                        .h(px(336.0))
+                        .h(em(336.0))
                         .w_full()
                         .flex()
                         .min_h_0()
                         .child(
                             div()
                                 .id("picker-provider-col")
-                                .w(px(164.0))
+                                .w(em(164.0))
                                 .h_full()
                                 .bg(with_alpha(theme.surface, 0.40))
                                 .border_r_1()
                                 .border_color(theme.border)
-                                .p(px(6.0))
+                                .p(em(6.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .gap(em(2.0))
                                 .overflow_y_scroll()
                                 .children(providers.into_iter().map(|pid| {
                                     let meta = provider_meta(pid);
@@ -139,9 +140,9 @@ pub fn render_model_picker(
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .gap(px(6.0))
-                                        .px(px(8.0))
-                                        .py(px(6.0))
+                                        .gap(em(6.0))
+                                        .px(em(8.0))
+                                        .py(em(6.0))
                                         .rounded(theme.radius_sm)
                                         .cursor_pointer()
                                         .bg(if selected {
@@ -158,12 +159,12 @@ pub fn render_model_picker(
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(7.0))
+                                                .gap(em(7.0))
                                                 .min_w_0()
                                                 .child(provider_dot(pid, 7.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.0))
+                                                        .text_size(em(12.0))
                                                         .font_weight(if selected {
                                                             FontWeight::MEDIUM
                                                         } else {
@@ -182,14 +183,14 @@ pub fn render_model_picker(
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(4.0))
+                                                .gap(em(4.0))
                                                 .flex_shrink_0()
                                                 .when(is_active_prov, |r| {
-                                                    r.child(status_dot(theme.accent, px(5.0)))
+                                                    r.child(status_dot(theme.accent, em(5.0)))
                                                 })
                                                 .child(
                                                     div()
-                                                        .text_size(px(10.5))
+                                                        .text_size(em(10.5))
                                                         .text_color(theme.subtle)
                                                         .child(SharedString::from(
                                                             count.to_string(),
@@ -204,28 +205,28 @@ pub fn render_model_picker(
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .p(px(6.0))
+                                .p(em(6.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .gap(em(2.0))
                                 .overflow_y_scroll()
                                 .child(
                                     div()
-                                        .px(px(8.0))
-                                        .pt(px(3.0))
-                                        .pb(px(6.0))
+                                        .px(em(8.0))
+                                        .pt(em(3.0))
+                                        .pb(em(6.0))
                                         .flex()
                                         .flex_col()
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(em(11.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(theme.text)
                                                 .child(selected_meta.name),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(10.5))
+                                                .text_size(em(10.5))
                                                 .text_color(theme.subtle)
                                                 .truncate()
                                                 .child(selected_meta.vendor),
@@ -234,8 +235,8 @@ pub fn render_model_picker(
                                 .when(filtered_models.is_empty(), |d| {
                                     d.child(
                                         div()
-                                            .p(px(14.0))
-                                            .text_size(px(12.0))
+                                            .p(em(14.0))
+                                            .text_size(em(12.0))
                                             .text_color(theme.subtle)
                                             .child("Keine Modelle gefunden."),
                                     )
@@ -255,7 +256,7 @@ pub fn render_model_picker(
                                         .w_full()
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.0))
+                                        .gap(em(4.0))
                                         .rounded(theme.radius_sm)
                                         .bg(if is_active {
                                             theme.active
@@ -271,12 +272,12 @@ pub fn render_model_picker(
                                                 )))
                                                 .flex_1()
                                                 .min_w_0()
-                                                .px(px(8.0))
-                                                .py(px(6.0))
+                                                .px(em(8.0))
+                                                .py(em(6.0))
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap(px(6.0))
+                                                .gap(em(6.0))
                                                 .cursor_pointer()
                                                 .on_click(move |_ev, win, cx| {
                                                     select_cb(prov.clone(), mid.clone(), win, cx);
@@ -285,11 +286,11 @@ pub fn render_model_picker(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(px(6.0))
+                                                        .gap(em(6.0))
                                                         .min_w_0()
                                                         .child(
                                                             div()
-                                                                .text_size(px(12.5))
+                                                                .text_size(em(12.5))
                                                                 .font_weight(if is_active {
                                                                     FontWeight::MEDIUM
                                                                 } else {
@@ -308,11 +309,11 @@ pub fn render_model_picker(
                                                         .when(is_legacy, |row| {
                                                             row.child(
                                                                 div()
-                                                                    .px(px(5.0))
-                                                                    .py(px(1.0))
-                                                                    .rounded(px(4.0))
+                                                                    .px(em(5.0))
+                                                                    .py(em(1.0))
+                                                                    .rounded(em(4.0))
                                                                     .bg(theme.surface)
-                                                                    .text_size(px(10.0))
+                                                                    .text_size(em(10.0))
                                                                     .text_color(theme.subtle)
                                                                     .child("Älter"),
                                                             )
@@ -327,7 +328,7 @@ pub fn render_model_picker(
                                                 .id(SharedString::from(format!(
                                                     "hide-model-{prov_h}-{mid_h}"
                                                 )))
-                                                .mr(px(2.0))
+                                                .mr(em(2.0))
                                                 .on_click(move |_ev, win, cx| {
                                                     hide_cb(prov_h.clone(), mid_h.clone(), win, cx);
                                                 })
@@ -346,22 +347,22 @@ pub fn render_model_picker(
                         .border_t_1()
                         .border_color(theme.border)
                         .bg(with_alpha(theme.surface, 0.35))
-                        .px(px(10.0))
-                        .py(px(6.0))
+                        .px(em(10.0))
+                        .py(em(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(em(6.0))
                         .child(
                             div()
                                 .id("picker-older-toggle")
-                                .px(px(8.0))
-                                .py(px(3.0))
+                                .px(em(8.0))
+                                .py(em(3.0))
                                 .rounded_full()
                                 .flex()
                                 .items_center()
-                                .gap(px(5.0))
+                                .gap(em(5.0))
                                 .cursor_pointer()
-                                .text_size(px(11.0))
+                                .text_size(em(11.0))
                                 .bg(if props.show_older {
                                     theme.accent_soft
                                 } else {
@@ -389,14 +390,14 @@ pub fn render_model_picker(
                             row.child(
                                 div()
                                     .id("picker-hidden-toggle")
-                                    .px(px(8.0))
-                                    .py(px(3.0))
+                                    .px(em(8.0))
+                                    .py(em(3.0))
                                     .rounded_full()
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.0))
+                                    .gap(em(5.0))
                                     .cursor_pointer()
-                                    .text_size(px(11.0))
+                                    .text_size(em(11.0))
                                     .bg(if props.show_hidden {
                                         theme.accent_soft
                                     } else {
@@ -427,14 +428,14 @@ pub fn render_model_picker(
                         .child(
                             div()
                                 .id("picker-manage-btn")
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(6.0))
+                                .px(em(8.0))
+                                .py(em(3.0))
+                                .rounded(em(6.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(5.0))
+                                .gap(em(5.0))
                                 .cursor_pointer()
-                                .text_size(px(11.0))
+                                .text_size(em(11.0))
                                 .text_color(theme.subtle)
                                 .hover(|s| s.bg(theme.hover).text_color(theme.text))
                                 .on_click(move |_ev, win, cx| on_open_manage(win, cx))

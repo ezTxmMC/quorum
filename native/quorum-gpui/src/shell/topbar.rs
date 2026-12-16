@@ -2,13 +2,13 @@ use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::remote_client::RemoteClientStatus;
 use crate::state::store::{DockPanel, Route, SettingsTab, short_path};
-use crate::theme::{rgb_u32, with_alpha};
+use crate::theme::{em, rgb_u32, with_alpha};
 use crate::ui::brand::quorum_logo;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{btn_ghost, h_divider, icon_btn, island_float, status_dot};
 use gpui::{
     AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
 
 pub fn render_topbar(
@@ -70,7 +70,7 @@ pub fn render_topbar(
     };
 
     div()
-        .h(px(44.0))
+        .h(em(44.0))
         .w_full()
         .bg(theme.base)
         .flex()
@@ -88,7 +88,7 @@ pub fn render_topbar(
                 .on_mouse_down(MouseButton::Left, |_ev, _win, cx| cx.stop_propagation())
                 .when(!is_remote, |d| {
                     d.child(
-                        div().pl(px(8.0)).child(
+                        div().pl(em(8.0)).child(
                             icon_btn(theme, 32.0)
                                 .id("topbar-sidebar-toggle")
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
@@ -110,13 +110,13 @@ pub fn render_topbar(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .pl(if is_remote { px(14.0) } else { px(8.0) })
-                        .pr(px(12.0))
+                        .gap(em(8.0))
+                        .pl(if is_remote { em(14.0) } else { em(8.0) })
+                        .pr(em(12.0))
                         .child(quorum_logo(20.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(em(12.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(with_alpha(theme.text, 0.90))
                                 .child("QUORUM"),
@@ -128,7 +128,7 @@ pub fn render_topbar(
             div()
                 .flex_1()
                 .min_w_0()
-                .px(px(12.0))
+                .px(em(12.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -139,11 +139,11 @@ pub fn render_topbar(
                     if has_messages {
                         return d.child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(em(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.muted)
                                 .truncate()
-                                .max_w(px(460.0))
+                                .max_w(em(460.0))
                                 .child(SharedString::from(title)),
                         );
                     }
@@ -156,10 +156,10 @@ pub fn render_topbar(
                                 .child(
                                     btn_ghost(theme)
                                         .id("topbar-empty-cwd")
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .gap(px(6.0))
-                                        .text_size(px(12.0))
+                                        .px(em(8.0))
+                                        .py(em(3.0))
+                                        .gap(em(6.0))
+                                        .text_size(em(12.0))
                                         .text_color(theme.muted)
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
                                             this.pick_cwd_for_active_chat(cx);
@@ -168,7 +168,7 @@ pub fn render_topbar(
                                         .child(
                                             div()
                                                 .truncate()
-                                                .max_w(px(300.0))
+                                                .max_w(em(300.0))
                                                 .child(SharedString::from(folder)),
                                         ),
                                 ),
@@ -179,7 +179,7 @@ pub fn render_topbar(
                 .when(app.store.route == Route::Workflows, |d| {
                     d.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(em(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted)
                             .child(tr(lang, "Workflows")),
@@ -188,7 +188,7 @@ pub fn render_topbar(
                 .when(app.store.route == Route::Models, |d| {
                     d.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(em(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted)
                             .child(tr(lang, "Modelle")),
@@ -197,7 +197,7 @@ pub fn render_topbar(
                 .when(app.store.route == Route::Tools, |d| {
                     d.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(em(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted)
                             .child(tr(lang, "CLI-Werkzeuge")),
@@ -214,20 +214,20 @@ pub fn render_topbar(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
-                        .pr(px(8.0))
+                        .gap(em(4.0))
+                        .pr(em(8.0))
                         .when_some(update_badge, |row, (label, tone, bg)| {
                             row.child(
                                 div()
                                     .id("topbar-update-pill")
-                                    .px(px(10.0))
-                                    .py(px(4.0))
+                                    .px(em(10.0))
+                                    .py(em(4.0))
                                     .rounded_full()
                                     .bg(bg)
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.0))
-                                    .text_size(px(11.5))
+                                    .gap(em(5.0))
+                                    .text_size(em(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(tone)
                                     .cursor_pointer()
@@ -297,7 +297,7 @@ pub fn render_topbar(
                 )
                 .child(
                     div()
-                        .ml(px(4.0))
+                        .ml(em(4.0))
                         .h_full()
                         .border_l_1()
                         .border_color(with_alpha(theme.border, 0.8))
@@ -368,27 +368,27 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
             island_float(theme)
                 .id("panels-popover-card")
                 .absolute()
-                .top(px(44.0))
-                .right(px(166.0))
-                .w(px(200.0))
-                .p(px(4.0))
+                .top(em(44.0))
+                .right(em(166.0))
+                .w(em(200.0))
+                .p(em(4.0))
                 .rounded(theme.radius)
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(em(2.0))
                 .on_click(|_ev, _win, cx| cx.stop_propagation())
                 .children(items.into_iter().map(|(panel, ico, label)| {
                     let open = app.store.active_dock == Some(panel);
                     div()
                         .id(SharedString::from(format!("panel-menu-{ico}")))
                         .w_full()
-                        .px(px(10.0))
-                        .py(px(7.0))
+                        .px(em(10.0))
+                        .py(em(7.0))
                         .rounded(theme.radius_sm)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .cursor_pointer()
                         .bg(if open {
                             theme.active
@@ -404,7 +404,7 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(icon(
                                     ico,
                                     14.0,
@@ -412,24 +412,24 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(em(12.5))
                                         .text_color(if open { theme.text } else { theme.muted })
                                         .child(label),
                                 ),
                         )
                         .when(open, |row| row.child(icon("check", 13.0, theme.accent)))
                 }))
-                .child(div().my(px(3.0)).child(h_divider(theme)))
+                .child(div().my(em(3.0)).child(h_divider(theme)))
                 .child(
                     div()
                         .id("panel-menu-open-folder")
                         .w_full()
-                        .px(px(10.0))
-                        .py(px(7.0))
+                        .px(em(10.0))
+                        .py(em(7.0))
                         .rounded(theme.radius_sm)
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.hover))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
@@ -442,7 +442,7 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         .child(icon("folder-open", 14.0, theme.muted))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(em(12.5))
                                 .text_color(theme.muted)
                                 .child(tr(lang, "Chat-Ordner öffnen")),
                         ),
@@ -464,8 +464,8 @@ fn render_mode_slider(
         ("remote", "Remote", "smartphone", Route::Remote),
     ];
     div()
-        .h(px(28.0))
-        .p(px(2.0))
+        .h(em(28.0))
+        .p(em(2.0))
         .rounded_full()
         .bg(with_alpha(theme.surface, 0.80))
         .border_1()
@@ -476,15 +476,15 @@ fn render_mode_slider(
             let selected = id == active_mode;
             div()
                 .id(SharedString::from(format!("mode-slider-{id}")))
-                .w(px(74.0))
+                .w(em(74.0))
                 .h_full()
                 .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(6.0))
+                .gap(em(6.0))
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(em(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .bg(if selected {
                     theme.overlay
@@ -509,7 +509,7 @@ fn render_mode_slider(
                 .child(label)
                 .when(id == "remote" && remote_tone.is_some(), |d| {
                     if let Some(tone) = remote_tone {
-                        d.child(status_dot(tone, px(6.0)))
+                        d.child(status_dot(tone, em(6.0)))
                     } else {
                         d
                     }
@@ -538,7 +538,7 @@ fn window_btn(
     };
     div()
         .id(id)
-        .w(px(44.0))
+        .w(em(44.0))
         .h_full()
         .flex()
         .items_center()

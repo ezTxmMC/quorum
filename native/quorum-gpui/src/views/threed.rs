@@ -1,7 +1,7 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::catalog::{models_for_provider, provider_meta};
-use crate::theme::{Theme, with_alpha};
+use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{
@@ -196,24 +196,24 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .child(
             div()
                 .w_full()
-                .px(px(16.0))
-                .py(px(8.0))
+                .px(em(16.0))
+                .py(em(8.0))
                 .border_b_1()
                 .border_color(theme.border)
                 .bg(with_alpha(theme.surface, 0.40))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(em(12.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(em(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .truncate()
@@ -228,26 +228,26 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                 )
                 .child(
                     div()
-                        .p(px(2.0))
+                        .p(em(2.0))
                         .rounded_full()
                         .bg(with_alpha(theme.base, 0.60))
                         .border_1()
                         .border_color(theme.border)
                         .flex()
                         .items_center()
-                        .gap(px(2.0))
+                        .gap(em(2.0))
                         .children(tabs.into_iter().map(|(tab, ico, label)| {
                             let active = state.tab == tab;
                             div()
                                 .id(SharedString::from(format!("3d-tab-{label}")))
-                                .px(px(10.0))
-                                .py(px(4.0))
+                                .px(em(10.0))
+                                .py(em(4.0))
                                 .rounded_full()
                                 .flex()
                                 .items_center()
-                                .gap(px(5.0))
+                                .gap(em(5.0))
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(em(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .bg(if active {
                                     theme.overlay
@@ -269,12 +269,12 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         })),
                 )
                 .child(
-                    div().flex().items_center().gap(px(6.0)).child(
+                    div().flex().items_center().gap(em(6.0)).child(
                         btn(theme)
                             .id("3d-open-menu-btn")
-                            .px(px(9.0))
-                            .py(px(4.0))
-                            .text_size(px(11.5))
+                            .px(em(9.0))
+                            .py(em(4.0))
+                            .text_size(em(11.5))
                             .on_click(cx.listener(|this, _ev, _win, cx| {
                                 this.threed_open_menu_open = !this.threed_open_menu_open;
                                 cx.notify();
@@ -331,44 +331,44 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .child(
             div()
                 .w_full()
-                .px(px(16.0))
-                .py(px(12.0))
+                .px(em(16.0))
+                .py(em(12.0))
                 .flex()
                 .justify_center()
                 .flex_shrink_0()
                 .child(
                     composer_shell(theme)
                         .w_full()
-                        .max_w(px(880.0))
+                        .max_w(em(880.0))
                         .flex()
                         .flex_col()
                         .child(
                             div()
-                                .px(px(14.0))
-                                .pt(px(10.0))
-                                .pb(px(4.0))
+                                .px(em(14.0))
+                                .pt(em(10.0))
+                                .pb(em(4.0))
                                 .child(app.threed_prompt.clone()),
                         )
                         .child(
                             div()
                                 .border_t_1()
                                 .border_color(with_alpha(theme.border, 0.6))
-                                .px(px(10.0))
-                                .py(px(6.0))
+                                .px(em(10.0))
+                                .py(em(6.0))
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .child(
                                     btn_ghost(theme)
                                         .id("3d-model-picker-btn")
-                                        .gap(px(6.0))
+                                        .gap(em(6.0))
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
                                             this.open_model_picker(cx);
                                         }))
                                         .child(provider_dot(&active_provider, 7.0))
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(em(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(theme.text)
                                                 .child(SharedString::from(model_label)),
@@ -379,13 +379,13 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(em(6.0))
                                         .when(state.running, |row| {
                                             row.child(
                                                 div()
                                                     .id("3d-cancel-btn")
-                                                    .h(px(32.0))
-                                                    .w(px(44.0))
+                                                    .h(em(32.0))
+                                                    .w(em(44.0))
                                                     .rounded_full()
                                                     .bg(theme.bad_soft)
                                                     .border_1()
@@ -403,8 +403,8 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         .child(
                                             div()
                                                 .id("3d-run-btn")
-                                                .h(px(32.0))
-                                                .w(px(44.0))
+                                                .h(em(32.0))
+                                                .w(em(44.0))
                                                 .rounded_full()
                                                 .bg(theme.accent)
                                                 .flex()
@@ -437,13 +437,13 @@ fn render_threed_empty_hero(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(14.0))
-        .pb(px(40.0))
+        .gap(em(14.0))
+        .pb(em(40.0))
         .child(
             div()
-                .w(px(56.0))
-                .h(px(56.0))
-                .rounded(px(16.0))
+                .w(em(56.0))
+                .h(em(56.0))
+                .rounded(em(16.0))
                 .bg(theme.surface)
                 .border_1()
                 .border_color(theme.border)
@@ -454,31 +454,31 @@ fn render_threed_empty_hero(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
         )
         .child(
             div()
-                .text_size(px(22.0))
+                .text_size(em(22.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child("3D Studio"),
         )
         .child(
             div()
-                .max_w(px(420.0))
+                .max_w(em(420.0))
                 .text_center()
-                .text_size(px(13.0))
+                .text_size(em(13.0))
                 .text_color(theme.muted)
                 .child("Erzeuge und bearbeite Blockbench- & Blender-Modelle mit nativer Rust-3D-Vorschau."),
         )
         .child(
             div()
-                .pt(px(6.0))
+                .pt(em(6.0))
                 .flex()
                 .items_center()
-                .gap(px(10.0))
+                .gap(em(10.0))
                 .child(
                     btn_primary(theme)
                         .id("3d-hero-new")
                         .rounded_full()
-                        .px(px(18.0))
-                        .py(px(8.0))
+                        .px(em(18.0))
+                        .py(em(8.0))
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.create_threed_project(cx);
                         }))
@@ -489,8 +489,8 @@ fn render_threed_empty_hero(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
                     btn(theme)
                         .id("3d-hero-demo")
                         .rounded_full()
-                        .px(px(14.0))
-                        .py(px(8.0))
+                        .px(em(14.0))
+                        .py(em(8.0))
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.threed.show_demo_viewport = true;
                             cx.notify();
@@ -516,14 +516,14 @@ fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
             island_float(theme)
                 .id("3d-open-card")
                 .absolute()
-                .top(px(46.0))
-                .right(px(16.0))
-                .w(px(200.0))
-                .p(px(5.0))
+                .top(em(46.0))
+                .right(em(16.0))
+                .w(em(200.0))
+                .p(em(5.0))
                 .rounded(theme.radius)
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(em(2.0))
                 .on_click(|_ev, _win, cx| cx.stop_propagation())
                 .child(
                     btn_ghost(theme)
@@ -692,15 +692,15 @@ fn render_viewport_area(
                 .child(
                     div()
                         .absolute()
-                        .bottom(px(10.0))
-                        .left(px(12.0))
-                        .px(px(9.0))
-                        .py(px(4.0))
-                        .rounded(px(7.0))
+                        .bottom(em(10.0))
+                        .left(em(12.0))
+                        .px(em(9.0))
+                        .py(em(4.0))
+                        .rounded(em(7.0))
                         .bg(with_alpha(theme.island, 0.82))
                         .border_1()
                         .border_color(theme.border)
-                        .text_size(px(11.0))
+                        .text_size(em(11.0))
                         .text_color(theme.subtle)
                         .child("Ziehen: Drehen · Rechtsklick / Shift: Verschieben · Mausrad: Zoom"),
                 )
@@ -709,22 +709,22 @@ fn render_viewport_area(
         .child(
             div()
                 .absolute()
-                .top(px(10.0))
-                .left(px(12.0))
-                .p(px(3.0))
+                .top(em(10.0))
+                .left(em(12.0))
+                .p(em(3.0))
                 .rounded_full()
                 .bg(with_alpha(theme.island, 0.85))
                 .border_1()
                 .border_color(theme.border)
                 .flex()
                 .items_center()
-                .gap(px(2.0))
+                .gap(em(2.0))
                 .child(
                     btn_ghost(theme)
                         .id("3d-mode-mesh")
                         .rounded_full()
-                        .px(px(9.0))
-                        .py(px(3.0))
+                        .px(em(9.0))
+                        .py(em(3.0))
                         .bg(if state.view_mode == ThreeDViewMode::Mesh3D {
                             theme.active
                         } else {
@@ -746,8 +746,8 @@ fn render_viewport_area(
                     btn_ghost(theme)
                         .id("3d-mode-render")
                         .rounded_full()
-                        .px(px(9.0))
-                        .py(px(3.0))
+                        .px(em(9.0))
+                        .py(em(3.0))
                         .bg(if state.view_mode == ThreeDViewMode::Render {
                             theme.active
                         } else {
@@ -773,16 +773,16 @@ fn render_viewport_area(
         .child(
             div()
                 .absolute()
-                .top(px(10.0))
-                .right(px(12.0))
-                .p(px(3.0))
+                .top(em(10.0))
+                .right(em(12.0))
+                .p(em(3.0))
                 .rounded_full()
                 .bg(with_alpha(theme.island, 0.85))
                 .border_1()
                 .border_color(theme.border)
                 .flex()
                 .items_center()
-                .gap(px(2.0))
+                .gap(em(2.0))
                 .child(preset_btn("iso", "Iso", theme, cx))
                 .child(preset_btn("front", tr(lang, "Vorne"), theme, cx))
                 .child(preset_btn("side", tr(lang, "Seite"), theme, cx))
@@ -877,7 +877,7 @@ fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(8.0))
+            .gap(em(8.0))
             .text_color(theme.subtle)
             .child(icon("image-off", 26.0, theme.subtle))
             .child("Noch kein Blender-Render für dieses Projekt vorhanden.")
@@ -961,11 +961,11 @@ fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
         .child(
             div()
                 .absolute()
-                .bottom(px(10.0))
-                .right(px(12.0))
+                .bottom(em(10.0))
+                .right(em(12.0))
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(em(4.0))
                 .child(
                     btn(theme)
                         .id("render-reset")
@@ -994,9 +994,9 @@ fn preset_btn(
     btn_ghost(theme)
         .id(SharedString::from(format!("3d-preset-{id}")))
         .rounded_full()
-        .px(px(8.0))
-        .py(px(3.0))
-        .text_size(px(11.0))
+        .px(em(8.0))
+        .py(em(3.0))
+        .text_size(em(11.0))
         .on_click(cx.listener(move |this, _ev, _win, cx| {
             this.threed.set_preset(id);
             cx.notify();
@@ -1010,14 +1010,14 @@ fn render_list_tab(theme: &Theme, title: &str, items: Vec<String>) -> AnyElement
         .id("3d-tab-list-scroll")
         .flex_1()
         .min_h_0()
-        .p(px(16.0))
+        .p(em(16.0))
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(em(8.0))
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(em(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(SharedString::from(title.to_owned())),
@@ -1025,7 +1025,7 @@ fn render_list_tab(theme: &Theme, title: &str, items: Vec<String>) -> AnyElement
         .when(items.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(em(12.5))
                     .text_color(theme.subtle)
                     .child("Keine Einträge vorhanden."),
             )
@@ -1033,14 +1033,14 @@ fn render_list_tab(theme: &Theme, title: &str, items: Vec<String>) -> AnyElement
         .children(items.into_iter().map(|entry| {
             div()
                 .w_full()
-                .px(px(10.0))
-                .py(px(7.0))
+                .px(em(10.0))
+                .py(em(7.0))
                 .rounded(theme.radius_sm)
                 .bg(theme.surface)
                 .border_1()
                 .border_color(theme.border)
                 .font_family("JetBrains Mono")
-                .text_size(px(12.0))
+                .text_size(em(12.0))
                 .text_color(theme.text)
                 .child(SharedString::from(entry))
         }))

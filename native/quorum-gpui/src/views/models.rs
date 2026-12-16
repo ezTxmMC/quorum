@@ -1,7 +1,8 @@
 use crate::app::QuorumApp;
+use crate::theme::em;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, section_card};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
@@ -15,17 +16,17 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .id("models-view-scroll")
         .size_full()
         .overflow_y_scroll()
-        .p(px(24.0))
+        .p(em(24.0))
         .flex()
         .flex_col()
         .items_center()
         .child(
             div()
                 .w_full()
-                .max_w(px(860.0))
+                .max_w(em(860.0))
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
+                .gap(em(16.0))
                 .child(
                     section_card(theme).child(
                         div()
@@ -36,11 +37,11 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(em(8.0))
                                     .child(icon("cpu", 16.0, theme.accent))
                                     .child(
                                         div()
-                                            .text_size(px(14.0))
+                                            .text_size(em(14.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.text)
                                             .child(
@@ -65,7 +66,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                             .child(
                                 div()
                                     .flex()
-                                    .gap(px(6.0))
+                                    .gap(em(6.0))
                                     .child(
                                         btn(theme)
                                             .id("models-refresh-btn")
@@ -95,11 +96,11 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(7.0))
+                                .gap(em(7.0))
                                 .child(icon("search", 14.0, theme.muted))
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
+                                        .text_size(em(13.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text)
                                         .child("Hugging Face durchsuchen"),
@@ -108,7 +109,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         .child(
                             div()
                                 .flex()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(div().flex_1().child(app.hf_query_input.clone()))
                                 .child(
                                     btn_primary(theme)
@@ -126,8 +127,8 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                             let dl_repo = repo.clone();
                             div()
                                 .w_full()
-                                .px(px(10.0))
-                                .py(px(8.0))
+                                .px(em(10.0))
+                                .py(em(8.0))
                                 .rounded(theme.radius_sm)
                                 .bg(theme.overlay)
                                 .border_1()
@@ -135,7 +136,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(
                                     div()
                                         .flex()
@@ -143,14 +144,14 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(em(12.5))
                                                 .text_color(theme.text)
                                                 .truncate()
                                                 .child(SharedString::from(repo.clone())),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.0))
+                                                .text_size(em(11.0))
                                                 .text_color(theme.subtle)
                                                 .child(SharedString::from(format!(
                                                     "{downloads} Downloads"
@@ -174,11 +175,11 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(7.0))
+                                .gap(em(7.0))
                                 .child(icon("package", 14.0, theme.muted))
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
+                                        .text_size(em(13.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text)
                                         .child(SharedString::from(format!(
@@ -190,7 +191,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         .when(app.local_models.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(em(12.0))
                                     .text_color(theme.subtle)
                                     .child("Noch keine lokalen Modelle installiert."),
                             )
@@ -205,8 +206,8 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                             let del_id = id.clone();
                             div()
                                 .w_full()
-                                .px(px(10.0))
-                                .py(px(8.0))
+                                .px(em(10.0))
+                                .py(em(8.0))
                                 .rounded(theme.radius_sm)
                                 .bg(theme.overlay)
                                 .border_1()
@@ -216,7 +217,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(em(12.5))
                                         .text_color(theme.text)
                                         .child(SharedString::from(name)),
                                 )

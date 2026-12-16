@@ -2,14 +2,14 @@ use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::remote_client::{RemoteClientMode, RemoteClientStatus, SavedRemoteHost};
 use crate::state::store::SettingsTab;
-use crate::theme::with_alpha;
+use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{
     badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, icon_btn_danger, island_float,
     section_card, status_dot,
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 use serde_json::Value;
 
 const RELEASES_URL: &str = "https://github.com/ezTxmMC/quorum/releases";
@@ -72,20 +72,20 @@ pub fn render_remote_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .child(
             div()
                 .w_full()
-                .px(px(16.0))
-                .py(px(8.0))
+                .px(em(16.0))
+                .py(em(8.0))
                 .border_b_1()
                 .border_color(with_alpha(theme.border, 0.8))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(em(12.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(3.0))
-                        .p(px(3.0))
+                        .gap(em(3.0))
+                        .p(em(3.0))
                         .rounded(theme.radius)
                         .bg(theme.surface)
                         .border_1()
@@ -93,9 +93,9 @@ pub fn render_remote_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         .child(
                             btn_ghost(theme)
                                 .id("remote-sub-client")
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .gap(px(6.0))
+                                .px(em(10.0))
+                                .py(em(5.0))
+                                .gap(em(6.0))
                                 .bg(if sub == RemoteSubTab::Client {
                                     theme.overlay
                                 } else {
@@ -120,14 +120,14 @@ pub fn render_remote_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                     },
                                 ))
                                 .child(tr(lang, "Mit Host verbinden"))
-                                .when(client_connected, |d| d.child(status_dot(theme.ok, px(6.0)))),
+                                .when(client_connected, |d| d.child(status_dot(theme.ok, em(6.0)))),
                         )
                         .child(
                             btn_ghost(theme)
                                 .id("remote-sub-host")
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .gap(px(6.0))
+                                .px(em(10.0))
+                                .py(em(5.0))
+                                .gap(em(6.0))
                                 .bg(if sub == RemoteSubTab::Host {
                                     theme.overlay
                                 } else {
@@ -196,24 +196,24 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .p(px(24.0))
+        .p(em(24.0))
         .flex()
         .flex_col()
         .items_center()
         .child(
             div()
                 .w_full()
-                .max_w(px(740.0))
+                .max_w(em(740.0))
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
+                .gap(em(16.0))
                 .child(render_client_status_banner(app, cx))
                 .when(!saved.is_empty(), |d| {
                     d.child(
                         section_card(theme)
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(em(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
                                     .child("Gespeicherte Hosts"),
@@ -231,11 +231,11 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(icon("monitor", 15.0, theme.accent))
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
+                                        .text_size(em(13.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text)
                                         .child("Mit anderem Quorum Desktop verbinden"),
@@ -245,7 +245,7 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(em(6.0))
                                 .child(
                                     btn(theme)
                                         .id("rc-mode-direct")
@@ -308,22 +308,22 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                 div()
                                     .w_full()
                                     .flex()
-                                    .gap(px(8.0))
+                                    .gap(em(8.0))
                                     .child(
                                         div()
                                             .flex_1()
                                             .flex()
                                             .flex_col()
-                                            .gap(px(4.0))
+                                            .gap(em(4.0))
                                             .child(field_label(theme, "IP-Adresse / Hostname"))
                                             .child(app.remote_host_input.clone()),
                                     )
                                     .child(
                                         div()
-                                            .w(px(120.0))
+                                            .w(em(120.0))
                                             .flex()
                                             .flex_col()
-                                            .gap(px(4.0))
+                                            .gap(em(4.0))
                                             .child(field_label(theme, "Port"))
                                             .child(app.remote_port_input.clone()),
                                     ),
@@ -334,22 +334,22 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                 div()
                                     .w_full()
                                     .flex()
-                                    .gap(px(8.0))
+                                    .gap(em(8.0))
                                     .child(
                                         div()
                                             .flex_1()
                                             .flex()
                                             .flex_col()
-                                            .gap(px(4.0))
+                                            .gap(em(4.0))
                                             .child(field_label(theme, "Relay-URL"))
                                             .child(app.remote_relay_url_input.clone()),
                                     )
                                     .child(
                                         div()
-                                            .w(px(180.0))
+                                            .w(em(180.0))
                                             .flex()
                                             .flex_col()
-                                            .gap(px(4.0))
+                                            .gap(em(4.0))
                                             .child(field_label(theme, "Relay-Code"))
                                             .child(app.remote_relay_code_input.clone()),
                                     ),
@@ -359,7 +359,7 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(em(6.0))
                                 .child(
                                     btn(theme)
                                         .id("rc-auth-password")
@@ -421,13 +421,13 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             div()
                                 .w_full()
                                 .flex()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(
                                     div()
                                         .flex_1()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(4.0))
+                                        .gap(em(4.0))
                                         .child(field_label(
                                             theme,
                                             if auth_mode == RemoteAuthMode::Password {
@@ -444,10 +444,10 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                 )
                                 .child(
                                     div()
-                                        .w(px(210.0))
+                                        .w(em(210.0))
                                         .flex()
                                         .flex_col()
-                                        .gap(px(4.0))
+                                        .gap(em(4.0))
                                         .child(field_label(theme, "Gerätename"))
                                         .child(app.remote_device_name_input.clone()),
                                 ),
@@ -474,7 +474,7 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
         RemoteClientStatus::Disconnected => div().into_any_element(),
         RemoteClientStatus::Connecting { label } => div()
             .w_full()
-            .p(px(12.0))
+            .p(em(12.0))
             .rounded(theme.radius)
             .bg(theme.accent_soft)
             .border_1()
@@ -486,11 +486,11 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(em(8.0))
                     .child(icon("loader-circle", 14.0, theme.accent))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(em(12.5))
                             .text_color(theme.accent)
                             .child(SharedString::from(format!("Verbinde mit {label} …"))),
                     ),
@@ -509,7 +509,7 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
             host_name,
         } => div()
             .w_full()
-            .p(px(14.0))
+            .p(em(14.0))
             .rounded(theme.radius)
             .bg(theme.warn_soft)
             .border_1()
@@ -521,10 +521,10 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(em(4.0))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(em(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.warn)
                             .child(SharedString::from(format!(
@@ -534,7 +534,7 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                     .child(
                         div()
                             .font_family("JetBrains Mono")
-                            .text_size(px(22.0))
+                            .text_size(em(22.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme.text)
                             .child(SharedString::from(confirm_code.clone())),
@@ -551,18 +551,18 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
             .into_any_element(),
         RemoteClientStatus::Error { message } => div()
             .w_full()
-            .p(px(12.0))
+            .p(em(12.0))
             .rounded(theme.radius)
             .bg(theme.bad_soft)
             .border_1()
             .border_color(with_alpha(theme.bad, 0.35))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(em(8.0))
             .child(icon("circle-alert", 14.0, theme.bad))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(em(12.5))
                     .text_color(theme.bad)
                     .child(SharedString::from(message.clone())),
             )
@@ -586,8 +586,8 @@ fn render_saved_host_row(
 
     div()
         .w_full()
-        .px(px(10.0))
-        .py(px(8.0))
+        .px(em(10.0))
+        .py(em(8.0))
         .rounded(theme.radius_sm)
         .bg(theme.overlay)
         .border_1()
@@ -595,12 +595,12 @@ fn render_saved_host_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(em(10.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(9.0))
+                .gap(em(9.0))
                 .min_w_0()
                 .child(icon("monitor", 14.0, theme.muted))
                 .child(
@@ -610,7 +610,7 @@ fn render_saved_host_row(
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(em(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .truncate()
@@ -618,7 +618,7 @@ fn render_saved_host_row(
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(em(11.0))
                                 .text_color(theme.subtle)
                                 .child(SharedString::from(subtitle)),
                         ),
@@ -628,7 +628,7 @@ fn render_saved_host_row(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(em(6.0))
                 .child(
                     btn_primary(theme)
                         .id(SharedString::from(format!("rc-saved-conn-{}", host.id)))
@@ -690,8 +690,8 @@ fn render_connected_remote_chats(
         .child(
             div()
                 .w_full()
-                .px(px(14.0))
-                .py(px(8.0))
+                .px(em(14.0))
+                .py(em(8.0))
                 .bg(theme.ok_soft)
                 .border_b_1()
                 .border_color(with_alpha(theme.ok, 0.28))
@@ -702,11 +702,11 @@ fn render_connected_remote_chats(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(status_dot(theme.ok, px(8.0)))
+                        .gap(em(8.0))
+                        .child(status_dot(theme.ok, em(8.0)))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(em(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child(SharedString::from(format!(
@@ -732,14 +732,14 @@ fn render_connected_remote_chats(
                 .child(
                     div()
                         .id("rc-sessions-col")
-                        .w(px(260.0))
+                        .w(em(260.0))
                         .h_full()
                         .border_r_1()
                         .border_color(theme.border)
-                        .p(px(8.0))
+                        .p(em(8.0))
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
+                        .gap(em(4.0))
                         .overflow_y_scroll()
                         .child(
                             btn_primary(theme)
@@ -761,8 +761,8 @@ fn render_connected_remote_chats(
                             div()
                                 .id(SharedString::from(format!("rc-sess-{id}")))
                                 .w_full()
-                                .px(px(8.0))
-                                .py(px(6.0))
+                                .px(em(8.0))
+                                .py(em(6.0))
                                 .rounded(theme.radius_sm)
                                 .bg(if active {
                                     theme.active
@@ -772,7 +772,7 @@ fn render_connected_remote_chats(
                                 .hover(|st| st.bg(theme.hover))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.remote_ui.client_session_id = Some(click_id.clone());
@@ -784,7 +784,7 @@ fn render_connected_remote_chats(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(12.0))
+                                        .text_size(em(12.0))
                                         .text_color(theme.text)
                                         .truncate()
                                         .child(SharedString::from(title)),
@@ -803,11 +803,11 @@ fn render_connected_remote_chats(
                                 .id("rc-messages-scroll")
                                 .flex_1()
                                 .min_h_0()
-                                .p(px(16.0))
+                                .p(em(16.0))
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
-                                .gap(px(12.0))
+                                .gap(em(12.0))
                                 .children(detail_messages.into_iter().map(|msg| {
                                     let role = msg["role"].as_str().unwrap_or("assistant");
                                     let text = msg["blocks"]
@@ -825,14 +825,14 @@ fn render_connected_remote_chats(
                                         .when(role == "user", |d| d.justify_end())
                                         .child(
                                             div()
-                                                .max_w(px(680.0))
-                                                .px(px(14.0))
-                                                .py(px(10.0))
-                                                .rounded(px(14.0))
+                                                .max_w(em(680.0))
+                                                .px(em(14.0))
+                                                .py(em(10.0))
+                                                .rounded(em(14.0))
                                                 .bg(theme.surface)
                                                 .border_1()
                                                 .border_color(theme.border)
-                                                .text_size(px(13.5))
+                                                .text_size(em(13.5))
                                                 .text_color(theme.text)
                                                 .child(SharedString::from(text)),
                                         )
@@ -841,18 +841,18 @@ fn render_connected_remote_chats(
                         .child(
                             div()
                                 .w_full()
-                                .p(px(10.0))
+                                .p(em(10.0))
                                 .border_t_1()
                                 .border_color(theme.border)
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(div().flex_1().child(app.remote_chat_input.clone()))
                                 .child(
                                     div()
                                         .id("rc-send-msg")
-                                        .h(px(32.0))
-                                        .w(px(44.0))
+                                        .h(em(32.0))
+                                        .w(em(44.0))
                                         .rounded_full()
                                         .bg(theme.accent)
                                         .flex()
@@ -879,17 +879,17 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .p(px(24.0))
+        .p(em(24.0))
         .flex()
         .flex_col()
         .items_center()
         .child(
             div()
                 .w_full()
-                .max_w(px(740.0))
+                .max_w(em(740.0))
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
+                .gap(em(16.0))
                 .child(
                     section_card(theme)
                         .child(
@@ -901,18 +901,18 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .gap(em(8.0))
                                         .child(status_dot(
                                             if host.listening {
                                                 theme.ok
                                             } else {
                                                 theme.subtle
                                             },
-                                            px(9.0),
+                                            em(9.0),
                                         ))
                                         .child(
                                             div()
-                                                .text_size(px(14.0))
+                                                .text_size(em(14.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(theme.text)
                                                 .child(if host.listening {
@@ -926,7 +926,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(em(6.0))
                                         .when(host.has_password, |d| {
                                             d.child(badge(
                                                 theme,
@@ -962,7 +962,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .p(px(12.0))
+                                .p(em(12.0))
                                 .rounded(theme.radius_sm)
                                 .bg(theme.overlay)
                                 .border_1()
@@ -971,12 +971,12 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(2.0))
+                                        .gap(em(2.0))
                                         .child(field_label(theme, "Aktueller Kopplungscode"))
                                         .child(
                                             div()
                                                 .font_family("JetBrains Mono")
-                                                .text_size(px(24.0))
+                                                .text_size(em(24.0))
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(theme.accent)
                                                 .child(SharedString::from(
@@ -999,7 +999,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 ),
                         )
                         .when(!host.addresses.is_empty(), |d| {
-                            d.child(div().flex().flex_wrap().gap(px(6.0)).children(
+                            d.child(div().flex().flex_wrap().gap(em(6.0)).children(
                                 host.addresses.iter().map(|ip| {
                                     badge(
                                         theme,
@@ -1016,7 +1016,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         section_card(theme)
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(em(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.warn)
                                     .child("Offene Kopplungsanfragen"),
@@ -1026,7 +1026,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 let rid_no = req.request_id.clone();
                                 div()
                                     .w_full()
-                                    .p(px(10.0))
+                                    .p(em(10.0))
                                     .rounded(theme.radius_sm)
                                     .bg(theme.warn_soft)
                                     .flex()
@@ -1038,7 +1038,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                             .flex_col()
                                             .child(
                                                 div()
-                                                    .text_size(px(13.0))
+                                                    .text_size(em(13.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.text)
                                                     .child(SharedString::from(
@@ -1048,7 +1048,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                             .child(
                                                 div()
                                                     .font_family("JetBrains Mono")
-                                                    .text_size(px(12.0))
+                                                    .text_size(em(12.0))
                                                     .text_color(theme.warn)
                                                     .child(SharedString::from(format!(
                                                         "Code: {} · via {}",
@@ -1059,7 +1059,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                     .child(
                                         div()
                                             .flex()
-                                            .gap(px(6.0))
+                                            .gap(em(6.0))
                                             .child(
                                                 btn_primary(theme)
                                                     .id(SharedString::from(format!(
@@ -1098,7 +1098,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                     section_card(theme)
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(em(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child(SharedString::from(format!(
@@ -1109,7 +1109,7 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         .when(host.clients.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(em(12.0))
                                     .text_color(theme.subtle)
                                     .child("Derzeit kein Remote-Gerät verbunden."),
                             )
@@ -1117,8 +1117,8 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         .children(host.clients.iter().map(|c| {
                             div()
                                 .w_full()
-                                .px(px(10.0))
-                                .py(px(7.0))
+                                .px(em(10.0))
+                                .py(em(7.0))
                                 .rounded(theme.radius_sm)
                                 .bg(theme.overlay)
                                 .flex()
@@ -1128,11 +1128,11 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .gap(em(8.0))
                                         .child(icon("smartphone", 13.5, theme.ok))
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(em(12.5))
                                                 .text_color(theme.text)
                                                 .child(SharedString::from(c.device_name.clone())),
                                         ),
@@ -1154,13 +1154,13 @@ pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
 
     island_float(theme)
         .absolute()
-        .top(px(52.0))
-        .right(px(18.0))
-        .w(px(340.0))
-        .p(px(12.0))
+        .top(em(52.0))
+        .right(em(18.0))
+        .w(em(340.0))
+        .p(em(12.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(em(8.0))
         .child(
             div()
                 .flex()
@@ -1170,11 +1170,11 @@ pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(em(6.0))
                         .child(icon("smartphone", 14.0, theme.warn))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(em(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child("Remote-Kopplungsanfrage"),
@@ -1189,7 +1189,7 @@ pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         )
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(em(12.0))
                 .text_color(theme.muted)
                 .child(SharedString::from(format!(
                     "„{}“ möchte sich verbinden ({}).",
@@ -1200,7 +1200,7 @@ pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
             div()
                 .flex()
                 .justify_end()
-                .gap(px(6.0))
+                .gap(em(6.0))
                 .child(
                     btn_danger(theme)
                         .id("banner-pair-deny")
@@ -1223,7 +1223,7 @@ pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
 
 fn field_label(theme: &crate::theme::Theme, text: &'static str) -> AnyElement {
     div()
-        .text_size(px(11.0))
+        .text_size(em(11.0))
         .text_color(theme.subtle)
         .child(text)
         .into_any_element()

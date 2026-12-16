@@ -1,8 +1,9 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
+use crate::theme::em;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, icon_btn_danger, section_card};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
@@ -29,14 +30,14 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
         .min_h_0()
         .child(
             div()
-                .w(px(260.0))
+                .w(em(260.0))
                 .h_full()
                 .border_r_1()
                 .border_color(theme.border)
-                .p(px(12.0))
+                .p(em(12.0))
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(em(8.0))
                 .child(
                     btn_primary(theme)
                         .id("wf-create-btn")
@@ -48,7 +49,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         .child(tr(lang, "Neuer Workflow")),
                 )
                 .child(
-                    div().flex().gap(px(6.0)).child(
+                    div().flex().gap(em(6.0)).child(
                         btn(theme)
                             .id("wf-refresh-btn")
                             .flex_1()
@@ -67,12 +68,12 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
+                        .gap(em(4.0))
                         .when(app.store.workflows.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .p(px(10.0))
-                                    .text_size(px(12.0))
+                                    .p(em(10.0))
+                                    .text_size(em(12.0))
                                     .text_color(theme.subtle)
                                     .child("Noch keine Workflows angelegt."),
                             )
@@ -83,8 +84,8 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             let del_id = wf.id.clone();
                             div()
                                 .w_full()
-                                .px(px(9.0))
-                                .py(px(7.0))
+                                .px(em(9.0))
+                                .py(em(7.0))
                                 .rounded(theme.radius_sm)
                                 .bg(if is_active {
                                     theme.active
@@ -96,7 +97,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(6.0))
+                                .gap(em(6.0))
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("wf-sel-{}", wf.id)))
@@ -104,7 +105,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                         .min_w_0()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .gap(em(8.0))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.store.active_workflow_id = Some(wid.clone());
@@ -125,7 +126,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                 .min_w_0()
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.5))
+                                                        .text_size(em(12.5))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(theme.text)
                                                         .truncate()
@@ -133,7 +134,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(10.5))
+                                                        .text_size(em(10.5))
                                                         .text_color(theme.subtle)
                                                         .child(SharedString::from(format!(
                                                             "{} Knoten",
@@ -160,10 +161,10 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                 .min_w_0()
                 .h_full()
                 .overflow_y_scroll()
-                .p(px(20.0))
+                .p(em(20.0))
                 .flex()
                 .flex_col()
-                .gap(px(14.0))
+                .gap(em(14.0))
                 .when_none(&active, |d| {
                     d.child(
                         div()
@@ -172,17 +173,17 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             .flex_col()
                             .items_center()
                             .justify_center()
-                            .gap(px(10.0))
-                            .py(px(64.0))
+                            .gap(em(10.0))
+                            .py(em(64.0))
                             .child(icon("workflow", 28.0, theme.accent))
                             .child(
                                 div()
-                                    .text_size(px(14.0))
+                                    .text_size(em(14.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
                                     .child("Workflows"),
                             )
-                            .child(div().text_size(px(12.5)).text_color(theme.subtle).child(
+                            .child(div().text_size(em(12.5)).text_color(theme.subtle).child(
                                 "Erstelle einen neuen Workflow oder wähle links einen aus.",
                             )),
                     )
@@ -196,16 +197,16 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(10.0))
+                            .gap(em(10.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(em(8.0))
                                     .child(icon("workflow", 17.0, theme.accent))
                                     .child(
                                         div()
-                                            .text_size(px(16.0))
+                                            .text_size(em(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.text)
                                             .child(SharedString::from(wf.name.clone())),
@@ -214,7 +215,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             .child(
                                 div()
                                     .flex()
-                                    .gap(px(6.0))
+                                    .gap(em(6.0))
                                     .child(
                                         btn(theme)
                                             .id("wf-save-btn")
@@ -252,12 +253,12 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         section_card(theme)
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(em(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted)
                                     .child("Knoten hinzufügen"),
                             )
-                            .child(div().flex().flex_wrap().gap(px(6.0)).children(
+                            .child(div().flex().flex_wrap().gap(em(6.0)).children(
                                 node_kinds.into_iter().map(|(kind, label)| {
                                     let target = add_wf_id.clone();
                                     btn(theme)
@@ -274,7 +275,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         section_card(theme)
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(em(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
                                     .child(SharedString::from(format!(
@@ -287,8 +288,8 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                 let node_rm = node.id.clone();
                                 div()
                                     .w_full()
-                                    .px(px(12.0))
-                                    .py(px(9.0))
+                                    .px(em(12.0))
+                                    .py(em(9.0))
                                     .rounded(theme.radius_sm)
                                     .bg(theme.overlay)
                                     .border_1()
@@ -296,12 +297,12 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap(px(10.0))
+                                    .gap(em(10.0))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(8.0))
+                                            .gap(em(8.0))
                                             .child(badge(
                                                 theme,
                                                 format!("#{} {}", i + 1, node.kind),
@@ -310,7 +311,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                             ))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.5))
+                                                    .text_size(em(12.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(theme.text)
                                                     .child(SharedString::from(node.label.clone())),
@@ -333,7 +334,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         section_card(theme)
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(em(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted)
                                     .child("Start-Eingabe & Ausgabelog"),
@@ -343,13 +344,13 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                 box_d.child(
                                     div()
                                         .w_full()
-                                        .p(px(10.0))
+                                        .p(em(10.0))
                                         .rounded(theme.radius_sm)
                                         .bg(theme.base)
                                         .border_1()
                                         .border_color(theme.border)
                                         .font_family("JetBrains Mono")
-                                        .text_size(px(11.5))
+                                        .text_size(em(11.5))
                                         .text_color(theme.muted)
                                         .child(SharedString::from(app.wf_events.join("\n"))),
                                 )

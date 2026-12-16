@@ -2,7 +2,7 @@ use crate::app::QuorumApp;
 use crate::i18n::{Lang, tr};
 use crate::state::catalog::{ordered_providers, provider_meta};
 use crate::state::store::{Route, SettingsTab};
-use crate::theme::{ACCENT_PRESETS, Theme, ThemeMode, rgb_u32, with_alpha};
+use crate::theme::{ACCENT_PRESETS, Theme, ThemeMode, em, rgb_u32, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::markdown::fmt_tokens;
@@ -10,7 +10,7 @@ use crate::ui::primitives::{
     badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, island_float, section_card,
     toggle_switch,
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, relative};
 
 struct SearchEntry {
     tab: SettingsTab,
@@ -127,27 +127,29 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
         .child(
             island_float(theme)
                 .id("settings-modal-shell")
-                .w(px(980.0))
-                .h(px(690.0))
-                .rounded(px(14.0))
+                .w(em(980.0))
+                .max_w(relative(0.94))
+                .h(em(690.0))
+                .max_h(relative(0.90))
+                .rounded(em(14.0))
                 .flex()
                 .overflow_hidden()
                 .on_click(|_ev, _win, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .w(px(208.0))
+                        .w(em(208.0))
                         .h_full()
                         .bg(with_alpha(theme.surface, 0.80))
                         .border_r_1()
                         .border_color(theme.border)
-                        .p(px(12.0))
+                        .p(em(12.0))
                         .flex()
                         .flex_col()
-                        .gap(px(10.0))
+                        .gap(em(10.0))
                         .child(
                             div()
-                                .px(px(6.0))
-                                .text_size(px(13.5))
+                                .px(em(6.0))
+                                .text_size(em(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child(tr(lang, "Einstellungen")),
@@ -155,15 +157,15 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         .child(
                             div()
                                 .w_full()
-                                .px(px(8.0))
-                                .py(px(4.0))
+                                .px(em(8.0))
+                                .py(em(4.0))
                                 .rounded(theme.radius_sm)
                                 .bg(theme.input)
                                 .border_1()
                                 .border_color(theme.border)
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(em(6.0))
                                 .child(icon("search", 13.0, theme.subtle))
                                 .child(div().flex_1().min_w_0().child(app.settings_search.clone()))
                                 .when(!search_query.is_empty(), |row| {
@@ -186,14 +188,14 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                 .min_h_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .gap(em(2.0))
                                 .when(!search_query.is_empty(), |nav| {
                                     nav.when(search_hits.is_empty(), |d| {
                                         d.child(
                                             div()
-                                                .px(px(8.0))
-                                                .py(px(6.0))
-                                                .text_size(px(11.5))
+                                                .px(em(8.0))
+                                                .py(em(6.0))
+                                                .text_size(em(11.5))
                                                 .text_color(theme.subtle)
                                                 .child("Keine Treffer."),
                                         )
@@ -207,8 +209,8 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                     hit.title
                                                 )))
                                                 .w_full()
-                                                .px(px(9.0))
-                                                .py(px(7.0))
+                                                .px(em(9.0))
+                                                .py(em(7.0))
                                                 .rounded(theme.radius_sm)
                                                 .cursor_pointer()
                                                 .hover(|s| s.bg(theme.hover))
@@ -221,7 +223,7 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                 ))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.0))
+                                                        .text_size(em(12.0))
                                                         .text_color(theme.text)
                                                         .child(hit.title),
                                                 )
@@ -234,19 +236,19 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                         div()
                                             .id(SharedString::from(format!("set-tab-{label}")))
                                             .w_full()
-                                            .px(px(9.0))
-                                            .py(px(7.0))
+                                            .px(em(9.0))
+                                            .py(em(7.0))
                                             .rounded(theme.radius_sm)
                                             .flex()
                                             .items_center()
-                                            .gap(px(8.0))
+                                            .gap(em(8.0))
                                             .cursor_pointer()
                                             .bg(if selected {
                                                 theme.active
                                             } else {
                                                 gpui::transparent_black()
                                             })
-                                            .text_size(px(12.5))
+                                            .text_size(em(12.5))
                                             .font_weight(if selected {
                                                 FontWeight::MEDIUM
                                             } else {
@@ -272,9 +274,9 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         )
                         .child(
                             div()
-                                .px(px(6.0))
+                                .px(em(6.0))
                                 .font_family("JetBrains Mono")
-                                .text_size(px(10.5))
+                                .text_size(em(10.5))
                                 .text_color(theme.subtle)
                                 .child(SharedString::from(format!(
                                     "Quorum v{}",
@@ -297,11 +299,11 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
-                                .p(px(24.0))
-                                .pr(px(48.0))
+                                .p(em(24.0))
+                                .pr(em(48.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(18.0))
+                                .gap(em(18.0))
                                 .child(match active_tab {
                                     SettingsTab::General => render_general_tab(app, cx),
                                     SettingsTab::Chat => render_chat_tab(app, cx),
@@ -316,8 +318,8 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             icon_btn(theme, 28.0)
                                 .id("settings-close-btn")
                                 .absolute()
-                                .top(px(14.0))
-                                .right(px(14.0))
+                                .top(em(14.0))
+                                .right(em(14.0))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.store.settings_tab = None;
                                     cx.notify();
@@ -333,17 +335,17 @@ fn tab_header(theme: &Theme, title: &'static str, subtitle: &'static str) -> Any
     div()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(em(2.0))
         .child(
             div()
-                .text_size(px(17.0))
+                .text_size(em(17.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(title),
         )
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(em(12.5))
                 .text_color(theme.muted)
                 .child(subtitle),
         )
@@ -352,8 +354,8 @@ fn tab_header(theme: &Theme, title: &'static str, subtitle: &'static str) -> Any
 
 fn field_caption(theme: &Theme, label: &'static str) -> AnyElement {
     div()
-        .mb(px(4.0))
-        .text_size(px(11.5))
+        .mb(em(4.0))
+        .text_size(em(11.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.muted)
         .child(label)
@@ -375,7 +377,7 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
     div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(em(16.0))
         .child(tab_header(
             theme,
             tr(lang, "Allgemein"),
@@ -388,7 +390,7 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                     div()
                         .w_full()
                         .flex()
-                        .gap(px(14.0))
+                        .gap(em(14.0))
                         .child(
                             div()
                                 .flex_1()
@@ -398,25 +400,25 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                 .child(
                                     div()
                                         .w_full()
-                                        .p(px(2.0))
+                                        .p(em(2.0))
                                         .rounded(theme.radius_sm)
                                         .bg(with_alpha(theme.base, 0.60))
                                         .border_1()
                                         .border_color(theme.border)
                                         .flex()
-                                        .gap(px(2.0))
+                                        .gap(em(2.0))
                                         .child(
                                             div()
                                                 .id("set-theme-dark")
                                                 .flex_1()
-                                                .py(px(6.0))
-                                                .rounded(px(5.0))
+                                                .py(em(6.0))
+                                                .rounded(em(5.0))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .gap(px(6.0))
+                                                .gap(em(6.0))
                                                 .cursor_pointer()
-                                                .text_size(px(12.0))
+                                                .text_size(em(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .bg(if is_dark {
                                                     theme.overlay
@@ -442,14 +444,14 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                             div()
                                                 .id("set-theme-light")
                                                 .flex_1()
-                                                .py(px(6.0))
-                                                .rounded(px(5.0))
+                                                .py(em(6.0))
+                                                .rounded(em(5.0))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .gap(px(6.0))
+                                                .gap(em(6.0))
                                                 .cursor_pointer()
-                                                .text_size(px(12.0))
+                                                .text_size(em(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .bg(if !is_dark {
                                                     theme.overlay
@@ -486,24 +488,24 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                 .child(
                                     div()
                                         .w_full()
-                                        .p(px(2.0))
+                                        .p(em(2.0))
                                         .rounded(theme.radius_sm)
                                         .bg(with_alpha(theme.base, 0.60))
                                         .border_1()
                                         .border_color(theme.border)
                                         .flex()
-                                        .gap(px(2.0))
+                                        .gap(em(2.0))
                                         .child(
                                             div()
                                                 .id("set-lang-de")
                                                 .flex_1()
-                                                .py(px(6.0))
-                                                .rounded(px(5.0))
+                                                .py(em(6.0))
+                                                .rounded(em(5.0))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .text_size(px(12.0))
+                                                .text_size(em(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .bg(if lang == Lang::De {
                                                     theme.overlay
@@ -524,13 +526,13 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                             div()
                                                 .id("set-lang-en")
                                                 .flex_1()
-                                                .py(px(6.0))
-                                                .rounded(px(5.0))
+                                                .py(em(6.0))
+                                                .rounded(em(5.0))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .text_size(px(12.0))
+                                                .text_size(em(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .bg(if lang == Lang::En {
                                                     theme.overlay
@@ -555,15 +557,15 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                         .flex()
                         .flex_col()
                         .child(field_caption(theme, tr(lang, "Akzentfarbe")))
-                        .child(div().flex().flex_wrap().gap(px(10.0)).children(
+                        .child(div().flex().flex_wrap().gap(em(10.0)).children(
                             ACCENT_PRESETS.into_iter().map(|(name, hex)| {
                                 let active = settings.accent.eq_ignore_ascii_case(hex);
                                 let color_u32 =
                                     crate::theme::parse_hex_rgb(hex).unwrap_or(0x7c8cff);
                                 div()
                                     .id(SharedString::from(format!("set-accent-{name}")))
-                                    .w(px(28.0))
-                                    .h(px(28.0))
+                                    .w(em(28.0))
+                                    .h(em(28.0))
                                     .rounded_full()
                                     .bg(rgb_u32(color_u32))
                                     .border_2()
@@ -586,8 +588,8 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                 .child(
                     div()
                         .w_full()
-                        .px(px(12.0))
-                        .py(px(8.0))
+                        .px(em(12.0))
+                        .py(em(8.0))
                         .rounded(theme.radius_sm)
                         .bg(with_alpha(theme.base, 0.50))
                         .border_1()
@@ -599,11 +601,11 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(icon("cpu", 13.5, theme.ok))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(em(11.5))
                                         .text_color(theme.muted)
                                         .child("GPU-Beschleunigung aktiv"),
                                 ),
@@ -611,7 +613,7 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                         .child(
                             div()
                                 .font_family("JetBrains Mono")
-                                .text_size(px(10.5))
+                                .text_size(em(10.5))
                                 .text_color(theme.subtle)
                                 .child("GPUI · Vulkan / WGPU nativ"),
                         ),
@@ -628,7 +630,7 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                         .child(
                             div()
                                 .flex()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(div().flex_1().child(app.settings_cwd_input.clone()))
                                 .child(
                                     btn(theme)
@@ -660,7 +662,7 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(em(6.0))
                         .children(shortcuts.into_iter().map(|(keys, desc)| {
                             div()
                                 .flex()
@@ -668,20 +670,20 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(em(12.0))
                                         .text_color(theme.muted)
                                         .child(desc),
                                 )
                                 .child(
                                     div()
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(5.0))
+                                        .px(em(6.0))
+                                        .py(em(2.0))
+                                        .rounded(em(5.0))
                                         .bg(theme.surface)
                                         .border_1()
                                         .border_color(theme.border)
                                         .font_family("JetBrains Mono")
-                                        .text_size(px(10.5))
+                                        .text_size(em(10.5))
                                         .text_color(theme.muted)
                                         .child(keys),
                                 )
@@ -702,7 +704,7 @@ fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(em(16.0))
         .child(tab_header(
             theme,
             "Chat",
@@ -788,13 +790,13 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(em(14.0))
         .child(
             div()
                 .flex()
                 .items_start()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(em(12.0))
                 .child(tab_header(
                     theme,
                     tr(app.lang, "Anbieter"),
@@ -835,8 +837,8 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
 
             div()
                 .w_full()
-                .px(px(14.0))
-                .py(px(10.0))
+                .px(em(14.0))
+                .py(em(10.0))
                 .rounded(theme.radius_lg)
                 .bg(with_alpha(theme.surface, 0.55))
                 .border_1()
@@ -845,12 +847,12 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(em(10.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(em(10.0))
                         .min_w_0()
                         .child(provider_mark(pid, 16.0))
                         .child(
@@ -862,10 +864,10 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(em(6.0))
                                         .child(
                                             div()
-                                                .text_size(px(13.0))
+                                                .text_size(em(13.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(theme.text)
                                                 .child(meta.name),
@@ -881,7 +883,7 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                             },
                                         )),
                                 )
-                                .child(div().text_size(px(11.0)).text_color(theme.subtle).child(
+                                .child(div().text_size(em(11.0)).text_color(theme.subtle).child(
                                     SharedString::from(format!(
                                         "{} · {}",
                                         meta.vendor, version_text
@@ -893,7 +895,7 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(em(4.0))
                         .child(
                             btn_ghost(theme)
                                 .id(SharedString::from(format!("prov-def-{pid}")))
@@ -937,7 +939,7 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         .child(
                             div()
                                 .id(SharedString::from(format!("prov-en-{pid}")))
-                                .ml(px(4.0))
+                                .ml(em(4.0))
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.toggle_provider_enabled(&pid_toggle, cx);
                                 }))
@@ -955,7 +957,7 @@ fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
     div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(em(16.0))
         .child(tab_header(
             theme,
             tr(app.lang, "Terminal"),
@@ -972,7 +974,7 @@ fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .child(div().flex_1().child(app.settings_shell_input.clone()))
                         .child(
                             btn(theme)
@@ -992,8 +994,8 @@ fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(div().text_size(px(12.5)).text_color(theme.muted).child(
+                        .gap(em(8.0))
+                        .child(div().text_size(em(12.5)).text_color(theme.muted).child(
                             SharedString::from(format!("Schriftgröße: {font_size:.1} px")),
                         ))
                         .child(
@@ -1043,13 +1045,13 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
     div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(em(16.0))
         .child(
             div()
                 .flex()
                 .items_start()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(em(12.0))
                 .child(tab_header(
                     theme,
                     "Quorum Remote",
@@ -1090,10 +1092,10 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                 .child(
                     div()
                         .flex()
-                        .gap(px(8.0))
-                        .child(div().w(px(110.0)).child(app.host_port_input.clone()))
+                        .gap(em(8.0))
+                        .child(div().w(em(110.0)).child(app.host_port_input.clone()))
                         .child(div().flex_1().child(app.host_relay_url_input.clone()))
-                        .child(div().w(px(150.0)).child(app.host_relay_code_input.clone())),
+                        .child(div().w(em(150.0)).child(app.host_relay_code_input.clone())),
                 )
                 .child(
                     div()
@@ -1166,7 +1168,7 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                 .child(
                     div()
                         .flex()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .child(div().flex_1().child(app.host_password_input.clone()))
                         .child(
                             btn_primary(theme)
@@ -1201,7 +1203,7 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                 .when(remote.trusted_devices.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(em(12.0))
                             .text_color(theme.subtle)
                             .child("Noch keine gekoppelten Geräte."),
                     )
@@ -1210,8 +1212,8 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     let dev_id = dev.id.clone();
                     div()
                         .w_full()
-                        .px(px(10.0))
-                        .py(px(7.0))
+                        .px(em(10.0))
+                        .py(em(7.0))
                         .rounded(theme.radius_sm)
                         .bg(theme.overlay)
                         .flex()
@@ -1221,11 +1223,11 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(icon("smartphone", 13.5, theme.muted))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(em(12.5))
                                         .text_color(theme.text)
                                         .child(SharedString::from(dev.name.clone())),
                                 ),
@@ -1272,13 +1274,13 @@ fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
     div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(em(16.0))
         .child(
             div()
                 .flex()
                 .items_start()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(em(12.0))
                 .child(tab_header(
                     theme,
                     tr(app.lang, "Nutzung"),
@@ -1302,7 +1304,7 @@ fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
             div()
                 .w_full()
                 .flex()
-                .gap(px(10.0))
+                .gap(em(10.0))
                 .child(usage_kpi_card(
                     theme,
                     "claude",
@@ -1328,14 +1330,14 @@ fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
                 .child(
                     div()
                         .w_full()
-                        .h(px(136.0))
+                        .h(em(136.0))
                         .flex()
                         .items_end()
-                        .gap(px(6.0))
-                        .pt(px(8.0))
+                        .gap(em(6.0))
+                        .pt(em(8.0))
                         .when(days.is_empty(), |d| {
                             d.items_center().justify_center().child(
-                                div().text_size(px(12.0)).text_color(theme.subtle).child(
+                                div().text_size(em(12.0)).text_color(theme.subtle).child(
                                     if app.usage_loading {
                                         "Lade Verbrauchsdaten …"
                                     } else {
@@ -1359,11 +1361,11 @@ fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
                                 .flex_col()
                                 .items_center()
                                 .justify_end()
-                                .gap(px(4.0))
-                                .child(div().w_full().h(px(h)).rounded(px(4.0)).bg(theme.accent))
+                                .gap(em(4.0))
+                                .child(div().w_full().h(em(h)).rounded(em(4.0)).bg(theme.accent))
                                 .child(
                                     div()
-                                        .text_size(px(9.5))
+                                        .text_size(em(9.5))
                                         .text_color(theme.subtle)
                                         .child(SharedString::from(short_date)),
                                 )
@@ -1381,23 +1383,23 @@ fn usage_kpi_card(
 ) -> AnyElement {
     div()
         .flex_1()
-        .p(px(14.0))
+        .p(em(14.0))
         .rounded(theme.radius_lg)
         .bg(with_alpha(theme.surface, 0.55))
         .border_1()
         .border_color(theme.border)
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(em(8.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
+                .gap(em(7.0))
                 .child(provider_mark(provider_id, 13.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(em(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted)
                         .child(title),
@@ -1405,7 +1407,7 @@ fn usage_kpi_card(
         )
         .child(
             div()
-                .text_size(px(21.0))
+                .text_size(em(21.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.text)
                 .child(SharedString::from(value)),
@@ -1421,7 +1423,7 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
     div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(em(16.0))
         .child(tab_header(
             theme,
             "Software-Updates",
@@ -1448,13 +1450,13 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                 )
                 .child(
                     div()
-                        .p(px(2.0))
+                        .p(em(2.0))
                         .rounded(theme.radius_sm)
                         .bg(with_alpha(theme.base, 0.60))
                         .border_1()
                         .border_color(theme.border)
                         .flex()
-                        .gap(px(2.0))
+                        .gap(em(2.0))
                         .children(
                             [("release", "Stabil"), ("beta", "Beta"), ("dev", "Dev")]
                                 .into_iter()
@@ -1463,13 +1465,13 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                     div()
                                         .id(SharedString::from(format!("upd-ch-{id}")))
                                         .flex_1()
-                                        .py(px(6.0))
-                                        .rounded(px(5.0))
+                                        .py(em(6.0))
+                                        .rounded(em(5.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
-                                        .text_size(px(12.0))
+                                        .text_size(em(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .bg(if selected {
                                             theme.overlay
@@ -1492,7 +1494,7 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(em(8.0))
                         .child(
                             btn_primary(theme)
                                 .id("upd-check-btn")
@@ -1527,7 +1529,7 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                 )
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(em(12.0))
                         .text_color(theme.muted)
                         .child(SharedString::from(format!(
                             "Status: {}{}",
@@ -1541,7 +1543,7 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                 .when_some(upd.error.clone(), |d, err| {
                     d.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(em(12.0))
                             .text_color(theme.bad)
                             .child(SharedString::from(err)),
                     )
@@ -1554,10 +1556,10 @@ fn card_title(theme: &Theme, title: &'static str, hint: Option<&'static str>) ->
     div()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(em(2.0))
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(em(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(title),
@@ -1565,7 +1567,7 @@ fn card_title(theme: &Theme, title: &'static str, hint: Option<&'static str>) ->
         .when_some(hint, |d, text| {
             d.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(em(11.5))
                     .text_color(theme.subtle)
                     .child(text),
             )
@@ -1586,12 +1588,12 @@ fn inline_toggle(
     div()
         .id(id)
         .w_full()
-        .px(px(6.0))
-        .py(px(5.0))
+        .px(em(6.0))
+        .py(em(5.0))
         .rounded(theme.radius_sm)
         .flex()
         .items_center()
-        .gap(px(12.0))
+        .gap(em(12.0))
         .cursor_pointer()
         .hover(|s| s.bg(theme.hover))
         .on_click(on_click)
@@ -1604,13 +1606,13 @@ fn inline_toggle(
                 .flex_col()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(em(12.5))
                         .text_color(theme.text)
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(em(11.0))
                         .text_color(theme.subtle)
                         .truncate()
                         .child(hint),

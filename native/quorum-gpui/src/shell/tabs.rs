@@ -1,10 +1,10 @@
 use crate::app::QuorumApp;
 use crate::state::store::Route;
-use crate::theme::with_alpha;
+use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{btn_ghost, icon_btn, status_dot};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     if app.store.route != Route::Chat {
@@ -31,15 +31,15 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     div()
         .id("chat-tabs-bar")
         .w_full()
-        .h(px(36.0))
-        .px(px(6.0))
-        .pt(px(4.0))
+        .h(em(36.0))
+        .px(em(6.0))
+        .pt(em(4.0))
         .border_b_1()
         .border_color(theme.border)
         .bg(with_alpha(theme.base, 0.40))
         .flex()
         .items_end()
-        .gap(px(2.0))
+        .gap(em(2.0))
         .overflow_x_scroll()
         .flex_shrink_0()
         .children(valid_tabs.into_iter().map(|(tab_id, session)| {
@@ -53,15 +53,15 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                 session.title.clone()
             };
             div()
-                .h(px(32.0))
-                .min_w(px(92.0))
-                .max_w(px(220.0))
+                .h(em(32.0))
+                .min_w(em(92.0))
+                .max_w(em(220.0))
                 .flex_1()
-                .px(px(10.0))
+                .px(em(10.0))
                 .rounded_t(theme.radius_sm)
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(em(6.0))
                 .bg(if active {
                     theme.island
                 } else {
@@ -87,13 +87,13 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(em(6.0))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                             this.select_chat(&select_id, true, cx);
                         }))
                         .child(if running {
-                            status_dot(theme.accent, px(7.0)).into_any_element()
+                            status_dot(theme.accent, em(7.0)).into_any_element()
                         } else {
                             provider_mark(&session.provider, 11.0)
                         })
@@ -101,7 +101,7 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.0))
+                                .text_size(em(12.0))
                                 .font_weight(if active {
                                     FontWeight::MEDIUM
                                 } else {
@@ -125,7 +125,7 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .child(
             icon_btn(theme, 26.0)
                 .id("chat-tabs-new")
-                .mb(px(3.0))
+                .mb(em(3.0))
                 .on_click(cx.listener(|this, _ev, _win, cx| {
                     let prev = this.store.active_session_id.clone();
                     let new_id = this.store.create_session(None, None);
@@ -149,30 +149,30 @@ pub fn render_process_bar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
     let theme = &app.theme;
     div()
         .w_full()
-        .px(px(12.0))
-        .py(px(6.0))
+        .px(em(12.0))
+        .py(em(6.0))
         .border_t_1()
         .border_color(theme.border)
         .bg(theme.surface)
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(em(10.0))
         .flex_shrink_0()
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .child(status_dot(theme.accent, px(7.0)))
-                .child(div().text_size(px(11.5)).text_color(theme.muted).child(
+                .gap(em(8.0))
+                .child(status_dot(theme.accent, em(7.0)))
+                .child(div().text_size(em(11.5)).text_color(theme.muted).child(
                     SharedString::from(format!(
                         "{} aktive Antwort(en) laufen",
                         app.store.runs.len()
                     )),
                 )),
         )
-        .child(div().flex().items_center().gap(px(6.0)).children(
+        .child(div().flex().items_center().gap(em(6.0)).children(
             app.store.runs.values().take(3).map(|run| {
                 let title = app
                     .store

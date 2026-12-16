@@ -1,7 +1,7 @@
-use crate::theme::{Theme, with_alpha};
+use crate::theme::{Theme, em, with_alpha};
 use gpui::{
     ClipboardItem, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
-    Pixels, SharedString, Window, div, prelude::*, px,
+    Rems, SharedString, Window, div, prelude::*,
 };
 
 type InputCallback = Box<dyn Fn(&str, &mut Window, &mut Context<TextInput>)>;
@@ -15,9 +15,9 @@ pub struct TextInput {
     multiline: bool,
     password: bool,
     borderless: bool,
-    font_size: Pixels,
-    min_height: Pixels,
-    max_height: Option<Pixels>,
+    font_size: Rems,
+    min_height: Rems,
+    max_height: Option<Rems>,
     on_submit: Option<InputCallback>,
     on_change: Option<InputCallback>,
     theme: Theme,
@@ -34,8 +34,8 @@ impl TextInput {
             multiline: false,
             password: false,
             borderless: false,
-            font_size: px(13.0),
-            min_height: px(32.0),
+            font_size: em(13.0),
+            min_height: em(32.0),
             max_height: None,
             on_submit: None,
             on_change: None,
@@ -46,8 +46,8 @@ impl TextInput {
     pub fn multiline(mut self, multiline: bool) -> Self {
         self.multiline = multiline;
         if multiline {
-            self.min_height = px(44.0);
-            self.max_height = Some(px(210.0));
+            self.min_height = em(44.0);
+            self.max_height = Some(em(210.0));
         }
         self
     }
@@ -62,12 +62,12 @@ impl TextInput {
         self
     }
 
-    pub fn font_size(mut self, size: Pixels) -> Self {
+    pub fn font_size(mut self, size: Rems) -> Self {
         self.font_size = size;
         self
     }
 
-    pub fn min_height(mut self, height: Pixels) -> Self {
+    pub fn min_height(mut self, height: Rems) -> Self {
         self.min_height = height;
         self
     }
@@ -417,14 +417,14 @@ impl Render for TextInput {
             )
             .cursor_text()
             .text_size(self.font_size)
-            .line_height(px(20.0))
+            .line_height(em(20.0))
             .overflow_hidden();
 
         if !self.borderless {
             let border = if focused { theme.accent } else { theme.border };
             container = container
-                .px(px(10.0))
-                .py(px(6.0))
+                .px(em(10.0))
+                .py(em(6.0))
                 .rounded(theme.radius_sm)
                 .bg(theme.input)
                 .border_1()
@@ -440,9 +440,9 @@ impl Render for TextInput {
                     .when(focused, |d| {
                         d.child(
                             div()
-                                .w(px(1.5))
-                                .h(px(16.0))
-                                .mr(px(1.0))
+                                .w(em(1.5))
+                                .h(em(16.0))
+                                .mr(em(1.0))
                                 .bg(theme.accent)
                                 .flex_shrink_0(),
                         )
@@ -457,7 +457,7 @@ impl Render for TextInput {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(em(2.0))
                     .text_color(theme.text)
                     .children(
                         format!("{before}{}{after}", if focused { "│" } else { "" })
@@ -465,7 +465,7 @@ impl Render for TextInput {
                             .map(|line| {
                                 div()
                                     .w_full()
-                                    .min_h(px(18.0))
+                                    .min_h(em(18.0))
                                     .child(SharedString::from(line.to_owned()))
                             }),
                     ),
@@ -484,15 +484,15 @@ impl Render for TextInput {
                     d.child(
                         div()
                             .bg(with_alpha(theme.accent, 0.30))
-                            .rounded(px(3.0))
+                            .rounded(em(3.0))
                             .child(SharedString::from(selected)),
                     )
                 })
                 .when(focused, |d| {
                     d.child(
                         div()
-                            .w(px(1.5))
-                            .h(px(16.0))
+                            .w(em(1.5))
+                            .h(em(16.0))
                             .bg(theme.accent)
                             .flex_shrink_0(),
                     )

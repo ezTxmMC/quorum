@@ -1,4 +1,21 @@
-use gpui::{Hsla, Pixels, Rgba, px, rgba};
+use gpui::{Hsla, Pixels, Rems, Rgba, px, rems, rgba};
+
+pub const BASE_REM_PX: f32 = 16.0;
+
+// Maps a 1x design pixel value into Rems so text, icons, and layout controls
+// automatically honor OS font scaling (`cx.text_scale_factor()` -> `window.rem_size()`).
+pub const fn em(px_at_1x: f32) -> Rems {
+    rems(px_at_1x / BASE_REM_PX)
+}
+
+pub fn rem_size_for_scale(text_scale: f32) -> Pixels {
+    let clamped = if text_scale.is_finite() {
+        text_scale.clamp(0.75, 3.0)
+    } else {
+        1.0
+    };
+    px(BASE_REM_PX * clamped)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -34,10 +51,10 @@ pub struct Theme {
     pub bad_soft: Hsla,
     pub sheen: Hsla,
     pub shadow_color: Hsla,
-    pub radius_island: Pixels,
-    pub radius_lg: Pixels,
-    pub radius: Pixels,
-    pub radius_sm: Pixels,
+    pub radius_island: Rems,
+    pub radius_lg: Rems,
+    pub radius: Rems,
+    pub radius_sm: Rems,
 }
 
 impl Theme {
@@ -78,10 +95,10 @@ impl Theme {
                     bad_soft: with_alpha(bad, 0.15),
                     sheen: rgba(0xffffff0f).into(),
                     shadow_color: rgba(0x00000088).into(),
-                    radius_island: px(16.0),
-                    radius_lg: px(14.0),
-                    radius: px(10.0),
-                    radius_sm: px(7.0),
+                    radius_island: em(16.0),
+                    radius_lg: em(14.0),
+                    radius: em(10.0),
+                    radius_sm: em(7.0),
                 }
             }
             ThemeMode::Light => {
@@ -115,10 +132,10 @@ impl Theme {
                     bad_soft: with_alpha(bad, 0.14),
                     sheen: rgba(0xffffffb3).into(),
                     shadow_color: rgba(0x0f172a22).into(),
-                    radius_island: px(16.0),
-                    radius_lg: px(14.0),
-                    radius: px(10.0),
-                    radius_sm: px(7.0),
+                    radius_island: em(16.0),
+                    radius_lg: em(14.0),
+                    radius: em(10.0),
+                    radius_sm: em(7.0),
                 }
             }
         }
@@ -178,5 +195,14 @@ mod tests {
         let scaled = with_alpha(semi, 0.5);
         assert!(scaled.a < semi.a);
         assert!((scaled.a - semi.a * 0.5).abs() < 0.002);
+    }
+
+    #[test]
+    fn rem_size_follows_os_text_scale_and_clamps_invalid_values() {
+        assert_eq!(rem_size_for_scale(1.0), px(16.0));
+        assert_eq!(rem_size_for_scale(1.25), px(20.0));
+        assert_eq!(rem_size_for_scale(f32::NAN), px(16.0));
+        assert_eq!(rem_size_for_scale(0.1), px(12.0));
+        assert_eq!(rem_size_for_scale(9.0), px(48.0));
     }
 }

@@ -1,9 +1,10 @@
 use crate::app::QuorumApp;
 use crate::state::catalog::{PROVIDER_ORDER, cli_commands, provider_meta};
+use crate::theme::em;
 use crate::ui::brand::{provider_dot, provider_mark};
 use crate::ui::icons::icon;
 use crate::ui::primitives::{badge, btn, btn_primary, section_card};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
@@ -23,18 +24,18 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
         .id("tools-view-scroll")
         .size_full()
         .overflow_y_scroll()
-        .p(px(24.0))
+        .p(em(24.0))
         .flex()
         .flex_col()
         .items_center()
         .child(
             div()
                 .w_full()
-                .max_w(px(860.0))
+                .max_w(em(860.0))
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
-                .child(div().flex().flex_wrap().gap(px(6.0)).children(
+                .gap(em(16.0))
+                .child(div().flex().flex_wrap().gap(em(6.0)).children(
                     PROVIDER_ORDER.iter().take(5).map(|&pid| {
                         let pm = provider_meta(pid);
                         let selected = pid == active_provider;
@@ -65,11 +66,11 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(10.0))
+                                        .gap(em(10.0))
                                         .child(provider_mark(active_provider, 16.0))
                                         .child(
                                             div()
-                                                .text_size(px(15.0))
+                                                .text_size(em(15.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(theme.text)
                                                 .child(meta.name),
@@ -98,13 +99,13 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                         .child(
                             div()
                                 .font_family("JetBrains Mono")
-                                .text_size(px(11.5))
+                                .text_size(em(11.5))
                                 .text_color(theme.subtle)
                                 .child(SharedString::from(format!(
                                     "Version: {version} · Pfad: {path}"
                                 ))),
                         )
-                        .child(div().flex().flex_wrap().gap(px(6.0)).children(
+                        .child(div().flex().flex_wrap().gap(em(6.0)).children(
                             commands.iter().map(|cmd| {
                                 let args: Vec<String> =
                                     cmd.args.iter().map(|s| (*s).to_owned()).collect();
@@ -128,11 +129,11 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(7.0))
+                                .gap(em(7.0))
                                 .child(icon("square-terminal", 14.0, theme.muted))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(em(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text)
                                         .child("Eigener CLI-Befehl & Ausgabe"),
@@ -141,7 +142,7 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                         .child(
                             div()
                                 .flex()
-                                .gap(px(8.0))
+                                .gap(em(8.0))
                                 .child(div().flex_1().child(app.tools_cmd_input.clone()))
                                 .child(
                                     btn_primary(theme)
@@ -163,15 +164,15 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                         .child(
                             div()
                                 .w_full()
-                                .min_h(px(180.0))
-                                .p(px(10.0))
+                                .min_h(em(180.0))
+                                .p(em(10.0))
                                 .rounded(theme.radius_sm)
                                 .bg(theme.base)
                                 .border_1()
                                 .border_color(theme.border)
                                 .font_family("JetBrains Mono")
-                                .text_size(px(11.5))
-                                .line_height(px(17.0))
+                                .text_size(em(11.5))
+                                .line_height(em(17.0))
                                 .text_color(theme.text)
                                 .child(SharedString::from(if app.tools_output.is_empty() {
                                     "Klicke oben einen Diagnose-Befehl an oder gib Argumente ein."

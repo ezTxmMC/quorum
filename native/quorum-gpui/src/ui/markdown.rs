@@ -1,6 +1,6 @@
 use crate::i18n::{Lang, tr};
 use crate::state::models::{Block, CompactionInfo, MessageUsage};
-use crate::theme::{Theme, with_alpha};
+use crate::theme::{Theme, em, with_alpha};
 use crate::ui::icons::icon;
 use crate::ui::primitives::badge;
 use gpui::{AnyElement, ClipboardItem, FontWeight, SharedString, div, img, prelude::*, px};
@@ -222,8 +222,8 @@ fn render_inline(theme: &Theme, text: &str) -> AnyElement {
     {
         return div()
             .w_full()
-            .text_size(px(14.0))
-            .line_height(px(23.0))
+            .text_size(em(14.0))
+            .line_height(em(23.0))
             .text_color(theme.text)
             .child(SharedString::from(s.clone()))
             .into_any_element();
@@ -234,9 +234,9 @@ fn render_inline(theme: &Theme, text: &str) -> AnyElement {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_y(px(2.0))
-        .text_size(px(14.0))
-        .line_height(px(22.0))
+        .gap_y(em(2.0))
+        .text_size(em(14.0))
+        .line_height(em(22.0))
         .text_color(theme.text)
         .children(runs.into_iter().map(|run| {
             match run {
@@ -246,16 +246,16 @@ fn render_inline(theme: &Theme, text: &str) -> AnyElement {
                     .child(SharedString::from(s))
                     .into_any_element(),
                 InlineRun::Code(s) => div()
-                    .mx(px(2.0))
-                    .px(px(5.0))
-                    .py(px(1.0))
-                    .rounded(px(5.0))
+                    .mx(em(2.0))
+                    .px(em(5.0))
+                    .py(em(1.0))
+                    .rounded(em(5.0))
                     .bg(theme.overlay)
                     .border_1()
                     .border_color(theme.border)
                     .font_family("JetBrains Mono")
-                    .text_size(px(12.0))
-                    .line_height(px(16.0))
+                    .text_size(em(12.0))
+                    .line_height(em(16.0))
                     .text_color(theme.text)
                     .child(SharedString::from(s))
                     .into_any_element(),
@@ -270,18 +270,18 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(9.0))
+        .gap(em(9.0))
         .children(nodes.iter().enumerate().map(|(idx, node)| {
             match node {
                 MdNode::Heading { level, text } => {
                     let size = match level {
-                        1 => px(19.0),
-                        2 => px(16.5),
-                        _ => px(14.5),
+                        1 => em(19.0),
+                        2 => em(16.5),
+                        _ => em(14.5),
                     };
                     div()
                         .w_full()
-                        .pt(px(5.0))
+                        .pt(em(5.0))
                         .text_size(size)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
@@ -291,8 +291,8 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                 MdNode::Paragraph(p) => render_inline(theme, p),
                 MdNode::Quote(q) => div()
                     .w_full()
-                    .pl(px(12.0))
-                    .py(px(2.0))
+                    .pl(em(12.0))
+                    .py(em(2.0))
                     .border_l_2()
                     .border_color(theme.border_strong)
                     .text_color(theme.muted)
@@ -301,7 +301,7 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                 MdNode::Rule => div()
                     .w_full()
                     .h(px(1.0))
-                    .my(px(4.0))
+                    .my(em(4.0))
                     .bg(theme.border)
                     .into_any_element(),
                 MdNode::ListItem {
@@ -318,11 +318,11 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                         .w_full()
                         .flex()
                         .items_start()
-                        .gap(px(8.0))
-                        .pl(px(6.0))
+                        .gap(em(8.0))
+                        .pl(em(6.0))
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(em(13.5))
                                 .text_color(theme.subtle)
                                 .flex_shrink_0()
                                 .child(SharedString::from(bullet)),
@@ -357,13 +357,13 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .px(px(12.0))
-                                .py(px(6.0))
+                                .px(em(12.0))
+                                .py(em(6.0))
                                 .border_b_1()
                                 .border_color(with_alpha(theme.border, 0.7))
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(em(11.0))
                                         .font_family("JetBrains Mono")
                                         .text_color(theme.subtle)
                                         .child(SharedString::from(lang_label)),
@@ -371,13 +371,13 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                                 .child(
                                     div()
                                         .id(copy_id)
-                                        .px(px(7.0))
-                                        .py(px(2.0))
-                                        .rounded(px(5.0))
+                                        .px(em(7.0))
+                                        .py(em(2.0))
+                                        .rounded(em(5.0))
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.0))
-                                        .text_size(px(11.0))
+                                        .gap(em(4.0))
+                                        .text_size(em(11.0))
                                         .text_color(theme.muted)
                                         .cursor_pointer()
                                         .hover(|s| s.bg(theme.hover).text_color(theme.text))
@@ -393,11 +393,11 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                         .child(
                             div()
                                 .w_full()
-                                .px(px(13.0))
-                                .py(px(11.0))
+                                .px(em(13.0))
+                                .py(em(11.0))
                                 .font_family("JetBrains Mono")
-                                .text_size(px(12.5))
-                                .line_height(px(19.0))
+                                .text_size(em(12.5))
+                                .line_height(em(19.0))
                                 .text_color(theme.text)
                                 .child(SharedString::from(code.clone())),
                         )
@@ -421,13 +421,13 @@ pub fn render_block(
         Block::Text { text } => render_markdown(theme, lang, text, &block_key),
         Block::Inject { text } => div()
             .w_full()
-            .px(px(10.0))
-            .py(px(6.0))
+            .px(em(10.0))
+            .py(em(6.0))
             .rounded(theme.radius_sm)
             .border_1()
             .border_color(with_alpha(theme.accent, 0.3))
             .bg(theme.accent_soft)
-            .text_size(px(12.0))
+            .text_size(em(12.0))
             .text_color(theme.text)
             .child(SharedString::from(text.clone()))
             .into_any_element(),
@@ -448,16 +448,16 @@ pub fn render_block(
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .px(px(12.0))
-                        .py(px(8.0))
+                        .gap(em(8.0))
+                        .px(em(12.0))
+                        .py(em(8.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(with_alpha(theme.hover, 0.5)))
                         .on_click(move |_ev, win, cx| on_toggle_thinking(win, cx))
                         .child(icon("brain", 14.0, theme.subtle))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(em(12.5))
                                 .text_color(theme.subtle)
                                 .child(tr(lang, "Gedankengang")),
                         )
@@ -475,12 +475,12 @@ pub fn render_block(
                     d.child(
                         div()
                             .w_full()
-                            .px(px(12.0))
-                            .py(px(9.0))
+                            .px(em(12.0))
+                            .py(em(9.0))
                             .border_t_1()
                             .border_color(with_alpha(theme.border, 0.7))
-                            .text_size(px(12.5))
-                            .line_height(px(19.0))
+                            .text_size(em(12.5))
+                            .line_height(em(19.0))
                             .text_color(theme.muted)
                             .child(SharedString::from(text.clone())),
                     )
@@ -510,9 +510,9 @@ pub fn render_block(
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
-                .px(px(10.0))
-                .py(px(5.0))
+                .gap(em(7.0))
+                .px(em(10.0))
+                .py(em(5.0))
                 .rounded(theme.radius_sm)
                 .bg(with_alpha(theme.surface, 0.6))
                 .border_1()
@@ -531,7 +531,7 @@ pub fn render_block(
                 .child(
                     div()
                         .font_family("JetBrains Mono")
-                        .text_size(px(12.0))
+                        .text_size(em(12.0))
                         .text_color(theme.muted)
                         .child(SharedString::from(name.clone())),
                 )
@@ -543,12 +543,12 @@ pub fn render_block(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(em(4.0))
                 .when(exists, |d| {
                     d.child(
                         img(p)
-                            .max_w(px(420.0))
-                            .max_h(px(320.0))
+                            .max_w(em(420.0))
+                            .max_h(em(320.0))
                             .rounded(theme.radius)
                             .border_1()
                             .border_color(theme.border),
@@ -557,11 +557,11 @@ pub fn render_block(
                 .when(!exists, |d| {
                     d.child(
                         div()
-                            .px(px(10.0))
-                            .py(px(6.0))
+                            .px(em(10.0))
+                            .py(em(6.0))
                             .rounded(theme.radius_sm)
                             .bg(theme.surface)
-                            .text_size(px(11.5))
+                            .text_size(em(11.5))
                             .text_color(theme.subtle)
                             .child(SharedString::from(format!("Bild: {path}"))),
                     )
@@ -569,7 +569,7 @@ pub fn render_block(
                 .when_some(engine.clone(), |d, eng| {
                     d.child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(em(10.5))
                             .text_color(theme.subtle)
                             .child(SharedString::from(eng)),
                     )
@@ -618,12 +618,12 @@ pub fn render_usage_footer(theme: &Theme, usage: &MessageUsage) -> AnyElement {
         parts.push(format!("{:.1}s", ms as f64 / 1000.0));
     }
     div()
-        .pt(px(2.0))
+        .pt(em(2.0))
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(12.0))
-        .text_size(px(11.0))
+        .gap(em(12.0))
+        .text_size(em(11.0))
         .text_color(theme.subtle)
         .children(
             parts
