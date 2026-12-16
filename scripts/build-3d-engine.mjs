@@ -2,7 +2,8 @@ import { chmodSync, copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const exe = process.platform === 'win32' ? '.exe' : '';
-const source = join('native', 'quorum-core', 'target', 'release', `quorum-3d-engine${exe}`);
+const targetBase = process.env.CARGO_TARGET_DIR || join('native', 'quorum-core', 'target');
+const source = join(targetBase, 'release', `quorum-3d-engine${exe}`);
 const targetDir = join('native', 'bin');
 const target = join(targetDir, `quorum-3d-engine${exe}`);
 

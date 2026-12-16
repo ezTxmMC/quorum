@@ -39,6 +39,7 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       title: ${{ steps.meta.outputs.title }}
+      tauri_changed: ${{ steps.meta.outputs.tauri_changed }}
 
     steps:
       - name: Checkout Repository
@@ -62,6 +63,7 @@ jobs:
             echo "channel=dev" >> "$GITHUB_OUTPUT"
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
             echo "title=PR Build" >> "$GITHUB_OUTPUT"
+            echo "tauri_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -100,12 +102,20 @@ jobs:
             TITLE="Quorum ${TAG}"
           fi
 
+          TAURI_CHANGED="false"
+          if [ "$EVENT" = "workflow_dispatch" ] || [ "$CHANNEL" != "dev" ]; then
+            TAURI_CHANGED="true"
+          elif git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qE '^(src-tauri/|desktop/)'; then
+            TAURI_CHANGED="true"
+          fi
+
           echo "should_publish=true" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
-          echo "==> Target Tag: $TAG | Channel: $CHANNEL | Prerelease: $IS_PRERELEASE | Title: $TITLE"
+          echo "tauri_changed=$TAURI_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "==> Target Tag: $TAG | Channel: $CHANNEL | Prerelease: $IS_PRERELEASE | Tauri: $TAURI_CHANGED | Title: $TITLE"
 
       - name: Create GitHub Release
         if: steps.meta.outputs.should_publish == 'true'
@@ -131,6 +141,9 @@ jobs:
   ci:
     name: Lint, Typecheck & Tests
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: '-C link-arg=-fuse-ld=lld'
     defaults:
       run:
         shell: bash
@@ -143,13 +156,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: 'rustfmt, clippy'
+      - name: Install Fast Linker (lld)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-linux
+          workspaces: |
+            native/chat-host -> .cargo-target
+            native/quorum-core -> .cargo-target
+            native/updater -> .cargo-target
+            native/quorum-relay -> .cargo-target
+            mobile/quorum-remote/rust -> .cargo-target
       - uses: biomejs/setup-biome@v2
         with:
           version: '2.3.13'
       - run: npm ci
       - run: npm run lint && npm run typecheck
       - run: npm test && npm run test:integration
-      - run: npm run build
+      - run: npx vite build && npx vite build -c vite.cli.config.ts
       - run: |
           for crate in native/chat-host native/quorum-core native/updater native/quorum-relay mobile/quorum-remote/rust; do
             cargo fmt --manifest-path "$crate/Cargo.toml" --check
@@ -163,6 +187,9 @@ jobs:
     needs: meta
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: '-C link-arg=-fuse-ld=lld'
     defaults:
       run:
         shell: bash
@@ -180,6 +207,18 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Fast Linker (lld)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+
+      - name: Cache Rust Build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-linux
+          workspaces: |
+            native/chat-host -> .cargo-target
+            native/quorum-core -> .cargo-target
+            native/updater -> .cargo-target
+
       - name: Update package.json version
         run: npm version "${{ needs.meta.outputs.tag }}" --no-git-tag-version --allow-same-version
 
@@ -193,7 +232,14 @@ jobs:
         run: npm run build
 
       - name: Build Linux Packages
-        run: npx electron-builder --linux AppImage deb --x64 --publish never
+        env:
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+        run: |
+          EXTRA_ARGS=()
+          if [ "$CHANNEL" = "dev" ]; then
+            EXTRA_ARGS+=(-c.compression=store)
+          fi
+          npx electron-builder --linux AppImage deb --x64 --publish never "${EXTRA_ARGS[@]}"
 
       - name: Publish Linux Packages to Release
         if: needs.meta.outputs.should_publish == 'true'
@@ -268,6 +314,14 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust Build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.name }}
+          workspaces: |
+            native/chat-host -> .cargo-target
+            native/quorum-core -> .cargo-target
+
       - name: Update package.json version
         run: npm version "${{ needs.meta.outputs.tag }}" --no-git-tag-version --allow-same-version
 
@@ -278,10 +332,19 @@ jobs:
         run: npm run icons
 
       - name: Build Web, Electron & Native Binaries
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
         run: npm run build
 
       - name: Build Packages
-        run: npx electron-builder ${{ matrix.package }} --publish never
+        env:
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+        run: |
+          EXTRA_ARGS=()
+          if [ "$CHANNEL" = "dev" ]; then
+            EXTRA_ARGS+=(-c.compression=store)
+          fi
+          npx electron-builder ${{ matrix.package }} --publish never "${EXTRA_ARGS[@]}"
 
       - name: Publish Platform Packages to Release
         if: needs.meta.outputs.should_publish == 'true'
@@ -387,17 +450,23 @@ jobs:
         with:
           targets: 'aarch64-linux-android,x86_64-linux-android'
 
-      - name: Cache Cargo & Gradle
+      - name: Cache Rust Build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: remote-android-relay
+          workspaces: |
+            native/quorum-relay -> target
+            mobile/quorum-remote/rust -> target
+
+      - name: Cache Gradle
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-quorum-remote-${{ hashFiles('mobile/quorum-remote/rust/Cargo.lock', 'native/quorum-relay/Cargo.lock', 'mobile/quorum-remote/android/**/*.gradle.kts') }}
+          key: ${{ runner.os }}-quorum-gradle-${{ hashFiles('mobile/quorum-remote/android/**/*.gradle.kts') }}
           restore-keys: |
-            ${{ runner.os }}-quorum-remote-
+            ${{ runner.os }}-quorum-gradle-
 
       - name: Build Quorum Relay
         run: cargo build --locked --release --manifest-path native/quorum-relay/Cargo.toml
@@ -484,12 +553,15 @@ jobs:
   build-tauri:
     name: Tauri (${{ matrix.os }})
     needs: meta
+    if: needs.meta.outputs.tauri_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     continue-on-error: true
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -500,7 +572,14 @@ jobs:
         with:
           components: 'rustfmt'
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tauri-${{ matrix.os }}
+          workspaces: |
+            native/chat-host -> .cargo-target
+            native/quorum-core -> .cargo-target
+            src-tauri -> .cargo-target
       - run: npm ci
       - run: npm run build:tauri-assets && npm run build:web
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check

@@ -12,4 +12,5 @@ const crate = join(root, 'native', 'updater');
 execFileSync('cargo', ['build', '--release', '--locked', '--manifest-path', join(crate, 'Cargo.toml')], { stdio: 'inherit' });
 const output = join(root, 'native', 'bin');
 await mkdir(output, { recursive: true });
-await copyFile(join(crate, 'target', 'release', 'quorum-updater'), join(output, 'quorum-updater'));
+const targetBase = process.env.CARGO_TARGET_DIR || join(crate, 'target');
+await copyFile(join(targetBase, 'release', 'quorum-updater'), join(output, 'quorum-updater'));
