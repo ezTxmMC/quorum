@@ -2,7 +2,8 @@ use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::models::Block;
 use crate::state::store::{DockPanel, Route};
-use crate::ui::primitives::{badge, btn, btn_danger, btn_ghost, h_divider, island};
+use crate::ui::icons::icon;
+use crate::ui::primitives::{badge, btn, btn_danger, btn_ghost, h_divider, icon_btn, island};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 
 pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -15,13 +16,14 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
 
     let theme = &app.theme;
     let lang = app.lang;
-    let title = match panel {
-        DockPanel::Files => tr(lang, "Ordner"),
-        DockPanel::Agents => tr(lang, "Agenten & Aufgaben"),
-        DockPanel::Changes => tr(lang, "Änderungen"),
+    let (ico, title) = match panel {
+        DockPanel::Files => ("folder-tree", tr(lang, "Dateien")),
+        DockPanel::Agents => ("bot", tr(lang, "Agenten & Aufgaben")),
+        DockPanel::Changes => ("git-compare", tr(lang, "Änderungen")),
     };
 
     island(theme)
+        .ml(px(8.0))
         .w(px(310.0))
         .h_full()
         .flex()
@@ -32,7 +34,7 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
             div()
                 .w_full()
                 .px(px(12.0))
-                .py(px(9.0))
+                .py(px(8.0))
                 .border_b_1()
                 .border_color(theme.border)
                 .flex()
@@ -40,32 +42,39 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child(title),
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .child(icon(ico, 14.0, theme.muted))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(title),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(2.0))
                         .child(
-                            btn_ghost(theme)
+                            icon_btn(theme, 26.0)
                                 .id("dock-refresh")
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.refresh_dock(panel, cx);
                                 }))
-                                .child("↻"),
+                                .child(icon("refresh-cw", 13.0, theme.muted)),
                         )
                         .child(
-                            btn_ghost(theme)
+                            icon_btn(theme, 26.0)
                                 .id("dock-close")
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.store.active_dock = None;
                                     cx.notify();
                                 }))
-                                .child("✕"),
+                                .child(icon("x", 13.5, theme.muted)),
                         ),
                 ),
         )
@@ -112,12 +121,12 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                         .child(SharedString::from(cwd.clone())),
                 )
                 .child(
-                    btn_ghost(theme)
+                    icon_btn(theme, 24.0)
                         .id("dock-reveal-cwd")
                         .on_click(cx.listener(move |_this, _ev, _win, _cx| {
                             let _ = crate::state::backend::Backend::reveal_path(&reveal_cwd);
                         }))
-                        .child("Öffnen"),
+                        .child(icon("folder-open", 13.0, theme.muted)),
                 ),
         )
         .child(h_divider(theme))
@@ -152,7 +161,15 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                 .on_click(cx.listener(move |_this, _ev, _win, _cx| {
                     let _ = crate::state::backend::Backend::reveal_path(&full);
                 }))
-                .child(if entry.is_dir { "📁" } else { "📄" })
+                .child(icon(
+                    if entry.is_dir { "folder" } else { "file" },
+                    13.5,
+                    if entry.is_dir {
+                        theme.accent
+                    } else {
+                        theme.subtle
+                    },
+                ))
                 .child(SharedString::from(entry.name))
         }))
         .into_any_element()
@@ -225,6 +242,7 @@ fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                 this.stop_run(&run_id, cx);
                             }))
+                            .child(icon("square", 11.0, theme.bad))
                             .child("Stoppen"),
                     ),
             )
@@ -291,12 +309,21 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
         .gap(px(8.0))
         .overflow_y_scroll()
         .when(!git.branch.is_empty(), |d| {
-            d.child(badge(
-                theme,
-                format!("Branch: {}", git.branch),
-                theme.accent,
-                theme.accent_soft,
-            ))
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon("git-branch", 13.0, theme.accent))
+                    .child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(SharedString::from(git.branch.clone())),
+                    ),
+            )
         })
         .when_some(git.error.clone(), |d, err| {
             d.child(
@@ -411,11 +438,15 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child("Terminal")
+                        .gap(px(7.0))
+                        .child(icon("terminal", 13.5, theme.muted))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child("Terminal"),
+                        )
                         .when(term.exited, |d| {
                             d.child(badge(theme, "beendet", theme.warn, theme.warn_soft))
                         }),
@@ -439,12 +470,12 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                                 .child("Leeren"),
                         )
                         .child(
-                            btn_ghost(theme)
+                            icon_btn(theme, 24.0)
                                 .id("term-close")
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.toggle_terminal(cx);
                                 }))
-                                .child("✕"),
+                                .child(icon("x", 13.0, theme.muted)),
                         ),
                 ),
         )

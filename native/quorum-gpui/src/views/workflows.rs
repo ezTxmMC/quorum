@@ -1,6 +1,7 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
-use crate::ui::primitives::{badge, btn, btn_danger, btn_ghost, btn_primary, section_card};
+use crate::ui::icons::icon;
+use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, icon_btn, section_card};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 
 pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -43,7 +44,8 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.create_workflow(cx);
                         }))
-                        .child(format!("+ {}", tr(lang, "Neuer Workflow"))),
+                        .child(icon("plus", 14.5, theme.accent_fg))
+                        .child(tr(lang, "Neuer Workflow")),
                 )
                 .child(
                     div().flex().gap(px(6.0)).child(
@@ -53,7 +55,8 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             .on_click(cx.listener(|this, _ev, _win, cx| {
                                 this.refresh_workflows(cx);
                             }))
-                            .child("↻ Laden"),
+                            .child(icon("refresh-cw", 13.0, theme.muted))
+                            .child("Aktualisieren"),
                     ),
                 )
                 .child(
@@ -99,36 +102,54 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                         .id(SharedString::from(format!("wf-sel-{}", wf.id)))
                                         .flex_1()
                                         .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.store.active_workflow_id = Some(wid.clone());
                                             cx.notify();
                                         }))
+                                        .child(icon(
+                                            "workflow",
+                                            14.0,
+                                            if is_active {
+                                                theme.accent
+                                            } else {
+                                                theme.subtle
+                                            },
+                                        ))
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.text)
-                                                .truncate()
-                                                .child(SharedString::from(wf.name.clone())),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(theme.subtle)
-                                                .child(SharedString::from(format!(
-                                                    "{} Knoten",
-                                                    wf.nodes.len()
-                                                ))),
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(theme.text)
+                                                        .truncate()
+                                                        .child(SharedString::from(wf.name.clone())),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.5))
+                                                        .text_color(theme.subtle)
+                                                        .child(SharedString::from(format!(
+                                                            "{} Knoten",
+                                                            wf.nodes.len()
+                                                        ))),
+                                                ),
                                         ),
                                 )
                                 .child(
-                                    btn_ghost(theme)
+                                    icon_btn(theme, 24.0)
                                         .id(SharedString::from(format!("wf-del-{}", wf.id)))
+                                        .hover(|s| s.bg(theme.bad_soft))
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.delete_workflow(&del_id, cx);
                                         }))
-                                        .child("✕"),
+                                        .child(icon("trash-2", 12.5, theme.subtle)),
                                 )
                         })),
                 ),
@@ -140,17 +161,31 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                 .min_w_0()
                 .h_full()
                 .overflow_y_scroll()
-                .p(px(18.0))
+                .p(px(20.0))
                 .flex()
                 .flex_col()
                 .gap(px(14.0))
                 .when_none(&active, |d| {
                     d.child(
                         div()
-                            .p(px(24.0))
-                            .text_size(px(13.0))
-                            .text_color(theme.subtle)
-                            .child("Erstelle einen neuen Workflow oder wähle links einen aus."),
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(10.0))
+                            .py(px(64.0))
+                            .child(icon("workflow", 28.0, theme.accent))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child("Workflows"),
+                            )
+                            .child(div().text_size(px(12.5)).text_color(theme.subtle).child(
+                                "Erstelle einen neuen Workflow oder wähle links einen aus.",
+                            )),
                     )
                 })
                 .when_some(active.cloned(), |d, wf| {
@@ -165,10 +200,17 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             .gap(px(10.0))
                             .child(
                                 div()
-                                    .text_size(px(16.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(SharedString::from(wf.name.clone())),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(icon("workflow", 17.0, theme.accent))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(SharedString::from(wf.name.clone())),
+                                    ),
                             )
                             .child(
                                 div()
@@ -180,6 +222,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                                 this.save_workflow(&save_id, cx);
                                             }))
+                                            .child(icon("check", 13.0, theme.muted))
                                             .child(tr(lang, "Speichern")),
                                     )
                                     .when_some(app.wf_running_id.clone(), |row, active_run| {
@@ -191,6 +234,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                         this.cancel_workflow_run(&active_run, cx);
                                                     },
                                                 ))
+                                                .child(icon("square", 12.0, theme.bad))
                                                 .child(tr(lang, "Stoppen")),
                                         )
                                     })
@@ -200,6 +244,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                                 this.run_workflow(&run_id, cx);
                                             }))
+                                            .child(icon("play", 13.0, theme.accent_fg))
                                             .child(tr(lang, "Ausführen")),
                                     ),
                             ),
@@ -221,7 +266,8 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.add_workflow_node(&target, kind, label, cx);
                                         }))
-                                        .child(format!("+ {label}"))
+                                        .child(icon("plus", 12.5, theme.accent))
+                                        .child(label)
                                 }),
                             )),
                     )
@@ -272,15 +318,16 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                             ),
                                     )
                                     .child(
-                                        btn_ghost(theme)
+                                        icon_btn(theme, 24.0)
                                             .id(SharedString::from(format!(
                                                 "wf-rm-node-{}",
                                                 node.id
                                             )))
+                                            .hover(|s| s.bg(theme.bad_soft))
                                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                                 this.remove_workflow_node(&wf_rm, &node_rm, cx);
                                             }))
-                                            .child("✕"),
+                                            .child(icon("x", 12.5, theme.subtle)),
                                     )
                             })),
                     )

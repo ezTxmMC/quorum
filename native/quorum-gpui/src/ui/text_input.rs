@@ -62,6 +62,20 @@ impl TextInput {
         self
     }
 
+    pub fn font_size(mut self, size: Pixels) -> Self {
+        self.font_size = size;
+        self
+    }
+
+    pub fn min_height(mut self, height: Pixels) -> Self {
+        self.min_height = height;
+        self
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+        self.placeholder = placeholder.into();
+    }
+
     pub fn on_submit(
         mut self,
         handler: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
@@ -406,9 +420,7 @@ impl Render for TextInput {
             .line_height(px(20.0))
             .overflow_hidden();
 
-        if self.borderless {
-            container = container.px(px(4.0)).py(px(4.0));
-        } else {
+        if !self.borderless {
             let border = if focused { theme.accent } else { theme.border };
             container = container
                 .px(px(10.0))

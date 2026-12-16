@@ -58,6 +58,9 @@ pub struct QuorumApp {
     pub sidebar_search: Entity<TextInput>,
     pub sidebar_view_menu_open: bool,
     pub tools_menu_open: bool,
+    pub panels_menu_open: bool,
+    pub hovered_chat_id: Option<String>,
+    pub hovered_project_key: Option<String>,
     pub chat_scroll: ScrollHandle,
 
     pub composer: Entity<TextInput>,
@@ -65,6 +68,8 @@ pub struct QuorumApp {
     pub model_picker_open: bool,
     pub picker_provider: String,
     pub picker_search: Entity<TextInput>,
+    pub picker_show_hidden: bool,
+    pub chat_mode_popover_open: bool,
     pub mode_popover_open: bool,
     pub effort_popover_open: bool,
     pub system_prompt_input: Entity<TextInput>,
@@ -73,6 +78,7 @@ pub struct QuorumApp {
 
     pub threed: ThreeDState,
     pub threed_prompt: Entity<TextInput>,
+    pub threed_open_menu_open: bool,
 
     pub remote_ui: RemoteUiState,
     pub remote_host_input: Entity<TextInput>,
@@ -103,6 +109,7 @@ pub struct QuorumApp {
 
     pub settings_cwd_input: Entity<TextInput>,
     pub settings_shell_input: Entity<TextInput>,
+    pub settings_search: Entity<TextInput>,
     pub usage_loading: bool,
 
     pub last_save_at: Instant,
@@ -133,25 +140,35 @@ impl QuorumApp {
 
         let sidebar_search = cx.new(|cx| {
             let weak_s = weak.clone();
-            TextInput::new(cx, theme, "Chats durchsuchen …").on_change(move |_t, _w, cx| {
-                let _ = weak_s.update(cx, |_app, cx| cx.notify());
-            })
+            TextInput::new(cx, theme, "Suchen …")
+                .borderless(true)
+                .font_size(px(12.5))
+                .min_height(px(20.0))
+                .on_change(move |_t, _w, cx| {
+                    let _ = weak_s.update(cx, |_app, cx| cx.notify());
+                })
         });
         let picker_search = cx.new(|cx| {
             let weak_p = weak.clone();
-            TextInput::new(cx, theme, "Modelle filtern …").on_change(move |_t, _w, cx| {
-                let _ = weak_p.update(cx, |_app, cx| cx.notify());
-            })
+            TextInput::new(cx, theme, "Modelle suchen …")
+                .borderless(true)
+                .font_size(px(12.5))
+                .min_height(px(20.0))
+                .on_change(move |_t, _w, cx| {
+                    let _ = weak_p.update(cx, |_app, cx| cx.notify());
+                })
         });
         let composer = cx.new(|cx| {
             let weak_c = weak.clone();
             TextInput::new(
                 cx,
                 theme,
-                "Nachricht schreiben … (Shift+Enter für Zeilenumbruch)",
+                "Nachricht an Claude Code …   (/ für Befehle, @ für Dateien)",
             )
             .multiline(true)
             .borderless(true)
+            .font_size(px(14.0))
+            .min_height(px(42.0))
             .on_submit(move |_text, _win, cx| {
                 let _ = weak_c.update(cx, |app, cx| app.submit_composer(cx));
             })
@@ -167,11 +184,14 @@ impl QuorumApp {
         });
         let threed_prompt = cx.new(|cx| {
             let weak_3 = weak.clone();
-            TextInput::new(cx, theme, "3D-Modell beschreiben oder anpassen …").on_submit(
-                move |_t, _w, cx| {
+            TextInput::new(cx, theme, "3D-Modell beschreiben oder anpassen …")
+                .multiline(true)
+                .borderless(true)
+                .font_size(px(13.5))
+                .min_height(px(36.0))
+                .on_submit(move |_t, _w, cx| {
                     let _ = weak_3.update(cx, |app, cx| app.run_threed_prompt(cx));
-                },
-            )
+                })
         });
 
         let remote_host_input = cx.new(|cx| TextInput::new(cx, theme, "192.168.1.42"));
@@ -235,6 +255,16 @@ impl QuorumApp {
             input.set_text(default_shell, cx);
             input
         });
+        let settings_search = cx.new(|cx| {
+            let weak_ss = weak.clone();
+            TextInput::new(cx, theme, "Suchen …")
+                .borderless(true)
+                .font_size(px(12.0))
+                .min_height(px(20.0))
+                .on_change(move |_t, _w, cx| {
+                    let _ = weak_ss.update(cx, |_app, cx| cx.notify());
+                })
+        });
 
         let mut app = Self {
             store,
@@ -252,12 +282,17 @@ impl QuorumApp {
             sidebar_search,
             sidebar_view_menu_open: false,
             tools_menu_open: false,
+            panels_menu_open: false,
+            hovered_chat_id: None,
+            hovered_project_key: None,
             chat_scroll: ScrollHandle::new(),
             composer,
             attachments: Vec::new(),
             model_picker_open: false,
             picker_provider: initial_provider,
             picker_search,
+            picker_show_hidden: false,
+            chat_mode_popover_open: false,
             mode_popover_open: false,
             effort_popover_open: false,
             system_prompt_input,
@@ -265,6 +300,7 @@ impl QuorumApp {
             terminal_input,
             threed: ThreeDState::new(),
             threed_prompt,
+            threed_open_menu_open: false,
             remote_ui: RemoteUiState::new(),
             remote_host_input,
             remote_port_input,
@@ -290,6 +326,7 @@ impl QuorumApp {
             tools_output: String::new(),
             settings_cwd_input,
             settings_shell_input,
+            settings_search,
             usage_loading: false,
             last_save_at: Instant::now(),
             last_remote_push_at: Instant::now(),
@@ -376,6 +413,14 @@ impl QuorumApp {
         let first_id = persisted.sessions.first().map(|s| s.id.clone());
 
         self.store.data = persisted;
+        self.store
+            .open_tabs
+            .retain(|id| self.store.data.sessions.iter().any(|s| &s.id == id));
+        if let Some(active) = self.store.active_session_id.as_deref()
+            && !self.store.data.sessions.iter().any(|s| s.id == active)
+        {
+            self.store.active_session_id = None;
+        }
         if self.store.active_session_id.is_none()
             && let Some(fid) = first_id
         {
@@ -427,7 +472,16 @@ impl QuorumApp {
 
     fn apply_initial_view(&mut self, spec: &str, cx: &mut Context<Self>) {
         match spec {
+            "empty" => self.new_chat(None, None, cx),
+            "panels" => {
+                self.panels_menu_open = true;
+                cx.notify();
+            }
             "3d" => self.navigate(Route::ThreeD, cx),
+            "3d:viewport" => {
+                self.threed.show_demo_viewport = true;
+                self.navigate(Route::ThreeD, cx);
+            }
             "remote" => self.navigate(Route::Remote, cx),
             "remote:host" => {
                 self.remote_ui.sub_tab = crate::views::remote::RemoteSubTab::Host;
@@ -2149,19 +2203,25 @@ impl QuorumApp {
     }
 
     fn sync_option_inputs_from_active(&mut self, cx: &mut Context<Self>) {
-        let (sp, ea) = self
+        let (sp, ea, prov_name) = self
             .store
             .active_session()
             .map(|s| {
                 (
                     s.options.system_prompt.clone().unwrap_or_default(),
                     s.options.extra_args.clone().unwrap_or_default(),
+                    crate::state::catalog::provider_meta(&s.provider).name,
                 )
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| (String::new(), String::new(), "Claude Code"));
         self.system_prompt_input
             .update(cx, |i, cx| i.set_text(sp, cx));
         self.extra_args_input.update(cx, |i, cx| i.set_text(ea, cx));
+        let placeholder = format!("Nachricht an {prov_name} …   (/ für Befehle, @ für Dateien)");
+        self.composer.update(cx, |i, cx| {
+            i.set_placeholder(placeholder);
+            cx.notify();
+        });
     }
 
     fn propagate_theme_to_inputs(&self, cx: &mut Context<Self>) {
@@ -2191,6 +2251,7 @@ impl QuorumApp {
             &self.tools_cmd_input,
             &self.settings_cwd_input,
             &self.settings_shell_input,
+            &self.settings_search,
         ];
         for entity in all {
             entity.update(cx, |input, cx| {
@@ -2211,8 +2272,14 @@ impl QuorumApp {
         match event.keystroke.key.as_str() {
             "escape" => {
                 self.model_picker_open = false;
+                self.chat_mode_popover_open = false;
                 self.mode_popover_open = false;
                 self.effort_popover_open = false;
+                self.panels_menu_open = false;
+                self.sidebar_view_menu_open = false;
+                self.tools_menu_open = false;
+                self.threed_open_menu_open = false;
+                self.store.options_open = false;
                 self.store.settings_tab = None;
                 self.store.import_modal_open = false;
                 cx.notify();
@@ -2285,21 +2352,22 @@ impl Render for QuorumApp {
                     this.threed.drag = None;
                 }),
             )
-            .p(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
             .child(topbar::render_topbar(self, window, cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .px(px(8.0))
+                    .pb(px(6.0))
                     .flex()
-                    .gap(px(8.0))
                     .child(sidebar::render_sidebar(self, cx))
                     .child(
                         island(&theme)
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .h_full()
@@ -2313,6 +2381,8 @@ impl Render for QuorumApp {
                     )
                     .child(dock::render_dock(self, cx)),
             )
+            .child(topbar::render_panels_popover(self, cx))
+            .child(sidebar::render_sidebar_overlays(self, cx))
             .child(render_pair_banner(self, cx))
             .when(self.model_picker_open, |d| {
                 let entity_close = cx.entity().downgrade();
@@ -2320,6 +2390,8 @@ impl Render for QuorumApp {
                 let entity_model = cx.entity().downgrade();
                 let entity_hide = cx.entity().downgrade();
                 let entity_older = cx.entity().downgrade();
+                let entity_show_hidden = cx.entity().downgrade();
+                let entity_manage = cx.entity().downgrade();
                 let props = ModelPickerProps {
                     theme: &theme,
                     selected_provider: &self.picker_provider,
@@ -2330,6 +2402,7 @@ impl Render for QuorumApp {
                     hidden_models: &self.store.data.settings.hidden_models,
                     statuses: &self.store.statuses,
                     show_older: self.store.data.settings.show_older_models.unwrap_or(false),
+                    show_hidden: self.picker_show_hidden,
                     search_input: self.picker_search.clone(),
                     query: &picker_query,
                 };
@@ -2355,6 +2428,7 @@ impl Render for QuorumApp {
                                 session.updated_at = now_ms();
                                 app.store.dirty_profile = true;
                             }
+                            app.sync_option_inputs_from_active(cx);
                             app.model_picker_open = false;
                             cx.notify();
                         });
@@ -2383,6 +2457,18 @@ impl Render for QuorumApp {
                             app.store.data.settings.show_older_models = Some(next);
                             app.store.dirty_profile = true;
                             cx.notify();
+                        });
+                    },
+                    move |_win, cx| {
+                        let _ = entity_show_hidden.update(cx, |app, cx| {
+                            app.picker_show_hidden = !app.picker_show_hidden;
+                            cx.notify();
+                        });
+                    },
+                    move |_win, cx| {
+                        let _ = entity_manage.update(cx, |app, cx| {
+                            app.model_picker_open = false;
+                            app.open_settings(SettingsTab::Providers, cx);
                         });
                     },
                 ))

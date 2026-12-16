@@ -14,6 +14,7 @@ pub struct Theme {
     pub island_edge: Hsla,
     pub surface: Hsla,
     pub overlay: Hsla,
+    pub composer_bg: Hsla,
     pub input: Hsla,
     pub hover: Hsla,
     pub active: Hsla,
@@ -57,6 +58,7 @@ impl Theme {
                     island_edge: rgba(0xffffff12).into(),
                     surface: rgb_u32(0x1e222b).into(),
                     overlay: rgb_u32(0x252a36).into(),
+                    composer_bg: rgb_u32(0x1f232c).into(),
                     input: rgb_u32(0x202530).into(),
                     hover: rgb_u32(0x292f3d).into(),
                     active: rgb_u32(0x32394a).into(),
@@ -93,6 +95,7 @@ impl Theme {
                     island_edge: rgba(0x0f172a14).into(),
                     surface: rgb_u32(0xffffff).into(),
                     overlay: rgb_u32(0xffffff).into(),
+                    composer_bg: rgb_u32(0xffffff).into(),
                     input: rgb_u32(0xffffff).into(),
                     hover: rgb_u32(0xefeee9).into(),
                     active: rgb_u32(0xe5e3dc).into(),
@@ -122,21 +125,24 @@ impl Theme {
     }
 }
 
-pub const ACCENT_PRESETS: [(&str, &str); 6] = [
+// Exact 7 accent swatches from SettingsModal.tsx.
+pub const ACCENT_PRESETS: [(&str, &str); 7] = [
     ("Indigo", "#7c8cff"),
-    ("Sky", "#38bdf8"),
-    ("Emerald", "#34d399"),
+    ("Terracotta", "#d97757"),
+    ("Emerald", "#10a37f"),
+    ("Blue", "#4c8bf5"),
+    ("Fuchsia", "#e879f9"),
     ("Amber", "#f59e0b"),
-    ("Rose", "#fb7185"),
-    ("Violet", "#a78bfa"),
+    ("Cyan", "#22d3ee"),
 ];
 
 pub fn rgb_u32(hex: u32) -> Rgba {
     gpui::rgb(hex)
 }
 
+// Scales existing alpha (matching CSS/Tailwind `/opacity` modifiers on semi-transparent borders).
 pub fn with_alpha(mut color: Hsla, alpha: f32) -> Hsla {
-    color.a = alpha.clamp(0.0, 1.0);
+    color.a = (color.a * alpha).clamp(0.0, 1.0);
     color
 }
 
@@ -164,5 +170,13 @@ mod tests {
         assert_eq!(parse_hex_rgb("4f7bff"), Some(0x4f7bff));
         assert_eq!(parse_hex_rgb("#abc"), Some(0xaabbcc));
         assert_eq!(parse_hex_rgb("invalid"), None);
+    }
+
+    #[test]
+    fn with_alpha_scales_existing_translucency() {
+        let semi: Hsla = rgba(0xffffff29).into();
+        let scaled = with_alpha(semi, 0.5);
+        assert!(scaled.a < semi.a);
+        assert!((scaled.a - semi.a * 0.5).abs() < 0.002);
     }
 }

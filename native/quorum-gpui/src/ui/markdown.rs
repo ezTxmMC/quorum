@@ -1,6 +1,7 @@
 use crate::i18n::{Lang, tr};
 use crate::state::models::{Block, CompactionInfo, MessageUsage};
 use crate::theme::{Theme, with_alpha};
+use crate::ui::icons::icon;
 use crate::ui::primitives::badge;
 use gpui::{AnyElement, ClipboardItem, FontWeight, SharedString, div, img, prelude::*, px};
 use std::cell::RefCell;
@@ -221,8 +222,8 @@ fn render_inline(theme: &Theme, text: &str) -> AnyElement {
     {
         return div()
             .w_full()
-            .text_size(px(13.5))
-            .line_height(px(21.0))
+            .text_size(px(14.0))
+            .line_height(px(23.0))
             .text_color(theme.text)
             .child(SharedString::from(s.clone()))
             .into_any_element();
@@ -232,28 +233,30 @@ fn render_inline(theme: &Theme, text: &str) -> AnyElement {
         .w_full()
         .flex()
         .flex_wrap()
-        .items_baseline()
-        .text_size(px(13.5))
-        .line_height(px(21.0))
+        .items_center()
+        .gap_y(px(2.0))
+        .text_size(px(14.0))
+        .line_height(px(22.0))
         .text_color(theme.text)
         .children(runs.into_iter().map(|run| {
             match run {
                 InlineRun::Plain(s) => div().child(SharedString::from(s)).into_any_element(),
                 InlineRun::Bold(s) => div()
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(SharedString::from(s))
                     .into_any_element(),
                 InlineRun::Code(s) => div()
-                    .mx(px(1.5))
+                    .mx(px(2.0))
                     .px(px(5.0))
                     .py(px(1.0))
-                    .rounded(px(4.0))
-                    .bg(theme.surface)
+                    .rounded(px(5.0))
+                    .bg(theme.overlay)
                     .border_1()
                     .border_color(theme.border)
                     .font_family("JetBrains Mono")
                     .text_size(px(12.0))
-                    .text_color(theme.accent)
+                    .line_height(px(16.0))
+                    .text_color(theme.text)
                     .child(SharedString::from(s))
                     .into_any_element(),
             }
@@ -267,18 +270,18 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(9.0))
         .children(nodes.iter().enumerate().map(|(idx, node)| {
             match node {
                 MdNode::Heading { level, text } => {
                     let size = match level {
-                        1 => px(18.0),
-                        2 => px(15.5),
-                        _ => px(14.0),
+                        1 => px(19.0),
+                        2 => px(16.5),
+                        _ => px(14.5),
                     };
                     div()
                         .w_full()
-                        .pt(px(4.0))
+                        .pt(px(5.0))
                         .text_size(size)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
@@ -288,10 +291,10 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                 MdNode::Paragraph(p) => render_inline(theme, p),
                 MdNode::Quote(q) => div()
                     .w_full()
-                    .pl(px(10.0))
-                    .py(px(3.0))
+                    .pl(px(12.0))
+                    .py(px(2.0))
                     .border_l_2()
-                    .border_color(theme.accent)
+                    .border_color(theme.border_strong)
                     .text_color(theme.muted)
                     .child(render_inline(theme, q))
                     .into_any_element(),
@@ -316,10 +319,10 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                         .flex()
                         .items_start()
                         .gap(px(8.0))
-                        .pl(px(4.0))
+                        .pl(px(6.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(13.5))
                                 .text_color(theme.subtle)
                                 .flex_shrink_0()
                                 .child(SharedString::from(bullet)),
@@ -343,10 +346,10 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                         .w_full()
                         .flex()
                         .flex_col()
-                        .rounded(theme.radius_sm)
+                        .rounded(theme.radius)
                         .border_1()
                         .border_color(theme.border)
-                        .bg(theme.base)
+                        .bg(theme.surface)
                         .overflow_hidden()
                         .child(
                             div()
@@ -354,11 +357,10 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .bg(theme.surface)
+                                .px(px(12.0))
+                                .py(px(6.0))
                                 .border_b_1()
-                                .border_color(theme.border)
+                                .border_color(with_alpha(theme.border, 0.7))
                                 .child(
                                     div()
                                         .text_size(px(11.0))
@@ -372,6 +374,9 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                                         .px(px(7.0))
                                         .py(px(2.0))
                                         .rounded(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
                                         .text_size(px(11.0))
                                         .text_color(theme.muted)
                                         .cursor_pointer()
@@ -381,16 +386,18 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                                                 copy_payload.clone(),
                                             ));
                                         })
+                                        .child(icon("copy", 11.5, theme.muted))
                                         .child(copy_label),
                                 ),
                         )
                         .child(
                             div()
                                 .w_full()
-                                .p(px(10.0))
+                                .px(px(13.0))
+                                .py(px(11.0))
                                 .font_family("JetBrains Mono")
-                                .text_size(px(12.0))
-                                .line_height(px(18.0))
+                                .text_size(px(12.5))
+                                .line_height(px(19.0))
                                 .text_color(theme.text)
                                 .child(SharedString::from(code.clone())),
                         )
@@ -407,6 +414,7 @@ pub fn render_block(
     block: &Block,
     block_key: String,
     thinking_expanded: bool,
+    live: bool,
     on_toggle_thinking: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     match block {
@@ -425,15 +433,14 @@ pub fn render_block(
             .into_any_element(),
         Block::Thinking { text } => {
             let toggle_id = SharedString::from(format!("think-{block_key}"));
-            let preview_chars = text.chars().count();
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .rounded(theme.radius_sm)
+                .rounded(theme.radius)
                 .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
+                .border_color(with_alpha(theme.border, 0.8))
+                .bg(with_alpha(theme.surface, 0.50))
                 .overflow_hidden()
                 .child(
                     div()
@@ -441,129 +448,93 @@ pub fn render_block(
                         .w_full()
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .px(px(10.0))
-                        .py(px(6.0))
+                        .gap(px(8.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme.hover))
+                        .hover(|s| s.bg(with_alpha(theme.hover, 0.5)))
                         .on_click(move |_ev, win, cx| on_toggle_thinking(win, cx))
+                        .child(icon("brain", 14.0, theme.subtle))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .text_size(px(12.0))
-                                .text_color(theme.muted)
-                                .child(if thinking_expanded { "▾" } else { "▸" })
+                                .text_size(px(12.5))
+                                .text_color(theme.subtle)
                                 .child(tr(lang, "Gedankengang")),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.subtle)
-                                .child(SharedString::from(format!("{preview_chars} Z."))),
-                        ),
+                        .child(icon(
+                            if thinking_expanded {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            12.0,
+                            theme.subtle,
+                        )),
                 )
                 .when(thinking_expanded, |d| {
                     d.child(
                         div()
                             .w_full()
-                            .px(px(10.0))
-                            .py(px(8.0))
+                            .px(px(12.0))
+                            .py(px(9.0))
                             .border_t_1()
-                            .border_color(theme.border)
-                            .text_size(px(12.0))
-                            .line_height(px(18.0))
+                            .border_color(with_alpha(theme.border, 0.7))
+                            .text_size(px(12.5))
+                            .line_height(px(19.0))
                             .text_color(theme.muted)
                             .child(SharedString::from(text.clone())),
                     )
                 })
                 .into_any_element()
         }
+        // Matches MessageView.tsx:155: finished messages keep tool history in the Agents dock,
+        // only active streaming runs render compact live tool activity inline.
         Block::Tool {
             name,
-            input,
-            output,
             running,
             is_error,
             ..
         } => {
+            if !live && !running.unwrap_or(false) {
+                return div().into_any_element();
+            }
             let is_running = running.unwrap_or(false);
             let failed = is_error.unwrap_or(false);
-            let (tone, tone_bg, status_label) = if is_running {
-                (theme.accent, theme.accent_soft, "läuft …")
+            let tone = if is_running {
+                theme.accent
             } else if failed {
-                (theme.bad, theme.bad_soft, "Fehler")
+                theme.bad
             } else {
-                (theme.ok, theme.ok_soft, "fertig")
+                theme.ok
             };
-            let input_preview = compact_json_preview(input, 120);
-            let output_preview = output.as_deref().map(|o| clip_lines(o, 6, 360));
             div()
-                .w_full()
                 .flex()
-                .flex_col()
-                .gap(px(5.0))
+                .items_center()
+                .gap(px(7.0))
                 .px(px(10.0))
-                .py(px(7.0))
+                .py(px(5.0))
                 .rounded(theme.radius_sm)
+                .bg(with_alpha(theme.surface, 0.6))
                 .border_1()
                 .border_color(theme.border)
-                .bg(theme.surface)
+                .child(icon(
+                    if is_running {
+                        "loader-circle"
+                    } else if failed {
+                        "circle-alert"
+                    } else {
+                        "circle-check"
+                    },
+                    13.0,
+                    tone,
+                ))
                 .child(
                     div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .w(px(7.0))
-                                        .h(px(7.0))
-                                        .rounded_full()
-                                        .bg(tone)
-                                        .flex_shrink_0(),
-                                )
-                                .child(
-                                    div()
-                                        .font_family("JetBrains Mono")
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .child(SharedString::from(name.clone())),
-                                ),
-                        )
-                        .child(badge(theme, status_label, tone, tone_bg)),
+                        .font_family("JetBrains Mono")
+                        .text_size(px(12.0))
+                        .text_color(theme.muted)
+                        .child(SharedString::from(name.clone())),
                 )
-                .when(!input_preview.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .font_family("JetBrains Mono")
-                            .text_size(px(11.0))
-                            .text_color(theme.subtle)
-                            .child(SharedString::from(input_preview)),
-                    )
-                })
-                .when_some(output_preview, |d, out| {
-                    d.child(
-                        div()
-                            .w_full()
-                            .p(px(7.0))
-                            .rounded(px(6.0))
-                            .bg(theme.base)
-                            .font_family("JetBrains Mono")
-                            .text_size(px(11.0))
-                            .text_color(if failed { theme.bad } else { theme.muted })
-                            .child(SharedString::from(out)),
-                    )
-                })
                 .into_any_element()
         }
         Block::Image { path, engine } => {
@@ -578,7 +549,7 @@ pub fn render_block(
                         img(p)
                             .max_w(px(420.0))
                             .max_h(px(320.0))
-                            .rounded(theme.radius_sm)
+                            .rounded(theme.radius)
                             .border_1()
                             .border_color(theme.border),
                     )
@@ -624,12 +595,12 @@ pub fn render_compaction(theme: &Theme, info: &CompactionInfo) -> AnyElement {
 }
 
 pub fn render_usage_footer(theme: &Theme, usage: &MessageUsage) -> AnyElement {
-    let mut parts = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     if let Some(in_t) = usage.input_tokens {
-        parts.push(format!("In {}", fmt_tokens(in_t)));
+        parts.push(format!("↑ {}", fmt_tokens(in_t)));
     }
     if let Some(out_t) = usage.output_tokens {
-        parts.push(format!("Out {}", fmt_tokens(out_t)));
+        parts.push(format!("↓ {}", fmt_tokens(out_t)));
     }
     if let Some(cached) = usage.cached_tokens
         && cached > 0
@@ -639,7 +610,7 @@ pub fn render_usage_footer(theme: &Theme, usage: &MessageUsage) -> AnyElement {
     if let Some(cost) = usage.cost_usd
         && cost > 0.0
     {
-        parts.push(format!("${cost:.4}"));
+        parts.push(format!("≈ ${cost:.3}"));
     }
     if let Some(ms) = usage.duration_ms
         && ms > 0
@@ -647,9 +618,18 @@ pub fn render_usage_footer(theme: &Theme, usage: &MessageUsage) -> AnyElement {
         parts.push(format!("{:.1}s", ms as f64 / 1000.0));
     }
     div()
+        .pt(px(2.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(12.0))
         .text_size(px(11.0))
         .text_color(theme.subtle)
-        .child(SharedString::from(parts.join(" · ")))
+        .children(
+            parts
+                .into_iter()
+                .map(|p| div().child(SharedString::from(p))),
+        )
         .into_any_element()
 }
 
@@ -661,34 +641,6 @@ pub fn fmt_tokens(count: u64) -> String {
         return format!("{:.1}k", count as f64 / 1_000.0);
     }
     count.to_string()
-}
-
-fn compact_json_preview(val: &serde_json::Value, max_chars: usize) -> String {
-    if val.is_null() {
-        return String::new();
-    }
-    let raw = if let Some(s) = val.as_str() {
-        s.to_owned()
-    } else {
-        val.to_string()
-    };
-    let single = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = single.chars();
-    let clipped: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        return format!("{clipped}…");
-    }
-    clipped
-}
-
-fn clip_lines(text: &str, max_lines: usize, max_chars: usize) -> String {
-    let joined: String = text.lines().take(max_lines).collect::<Vec<_>>().join("\n");
-    let mut chars = joined.chars();
-    let clipped: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() || text.lines().count() > max_lines {
-        return format!("{clipped}\n…");
-    }
-    clipped
 }
 
 #[cfg(test)]

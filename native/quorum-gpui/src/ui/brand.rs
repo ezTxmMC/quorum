@@ -80,12 +80,50 @@ pub fn provider_color(provider_id: &str) -> Hsla {
     rgb_u32(provider_meta(provider_id).color).into()
 }
 
+pub fn provider_icon_name(provider_id: &str) -> &'static str {
+    match provider_id {
+        "claude" => "sparkles",
+        "codex" => "terminal-square",
+        "antigravity" => "orbit",
+        "kimi" => "moon-star",
+        "opencode" => "code-xml",
+        "acp" => "plug-zap",
+        "ollama" => "server",
+        "local" => "cpu",
+        "api" => "cloud",
+        _ => "sparkles",
+    }
+}
+
+// Matches ProviderMark in src/components/ui.tsx (size + 8 rounded-md box with 18% provider tint).
+pub fn provider_mark(provider_id: &str, size: f32) -> AnyElement {
+    let color = provider_color(provider_id);
+    let bg = with_alpha(color, 0.18);
+    let box_size = px(size + 8.0);
+    div()
+        .w(box_size)
+        .h(box_size)
+        .rounded(px(6.0))
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .child(crate::ui::icons::icon(
+            provider_icon_name(provider_id),
+            (size - 2.0).max(8.0),
+            color,
+        ))
+        .into_any_element()
+}
+
+// Matches Dot in src/components/ModelPicker.tsx.
 pub fn provider_dot(provider_id: &str, diameter: f32) -> AnyElement {
     let color = provider_color(provider_id);
-    let halo = with_alpha(color, 0.24);
+    let halo = with_alpha(color, 0.22);
     div()
-        .w(px(diameter + 4.0))
-        .h(px(diameter + 4.0))
+        .w(px(diameter + 3.0))
+        .h(px(diameter + 3.0))
         .rounded_full()
         .bg(halo)
         .flex()

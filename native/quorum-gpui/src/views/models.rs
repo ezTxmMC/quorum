@@ -1,4 +1,5 @@
 use crate::app::QuorumApp;
+use crate::ui::icons::icon;
 use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, section_card};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 
@@ -14,7 +15,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .id("models-view-scroll")
         .size_full()
         .overflow_y_scroll()
-        .p(px(20.0))
+        .p(px(24.0))
         .flex()
         .flex_col()
         .items_center()
@@ -24,66 +25,85 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                 .max_w(px(860.0))
                 .flex()
                 .flex_col()
-                .gap(px(14.0))
+                .gap(px(16.0))
+                .child(
+                    section_card(theme).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(icon("cpu", 16.0, theme.accent))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(
+                                                "Lokale KI-Laufzeit (Python · llama.cpp · Diffusers)",
+                                            ),
+                                    )
+                                    .child(badge(
+                                        theme,
+                                        if py_ready {
+                                            "Bereit"
+                                        } else {
+                                            "Nicht eingerichtet"
+                                        },
+                                        if py_ready { theme.ok } else { theme.warn },
+                                        if py_ready {
+                                            theme.ok_soft
+                                        } else {
+                                            theme.warn_soft
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(6.0))
+                                    .child(
+                                        btn(theme)
+                                            .id("models-refresh-btn")
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.refresh_local_models(cx);
+                                            }))
+                                            .child(icon("refresh-cw", 13.0, theme.muted))
+                                            .child("Aktualisieren"),
+                                    )
+                                    .when(!py_ready, |d| {
+                                        d.child(
+                                            btn_primary(theme)
+                                                .id("models-py-setup")
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.setup_python_env(cx);
+                                                }))
+                                                .child(icon("download", 13.0, theme.accent_fg))
+                                                .child("Einrichten"),
+                                        )
+                                    }),
+                            ),
+                    ),
+                )
                 .child(
                     section_card(theme)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .justify_between()
+                                .gap(px(7.0))
+                                .child(icon("search", 14.0, theme.muted))
                                 .child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(14.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.text)
-                                                .child("Lokale KI-Laufzeit (Python · llama.cpp · Diffusers)"),
-                                        )
-                                        .child(badge(
-                                            theme,
-                                            if py_ready { "Bereit" } else { "Nicht eingerichtet" },
-                                            if py_ready { theme.ok } else { theme.warn },
-                                            if py_ready { theme.ok_soft } else { theme.warn_soft },
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
-                                        .child(
-                                            btn(theme)
-                                                .id("models-refresh-btn")
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.refresh_local_models(cx);
-                                                }))
-                                                .child("↻ Aktualisieren"),
-                                        )
-                                        .when(!py_ready, |d| {
-                                            d.child(
-                                                btn_primary(theme)
-                                                    .id("models-py-setup")
-                                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                        this.setup_python_env(cx);
-                                                    }))
-                                                    .child("Einrichten"),
-                                            )
-                                        }),
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child("Hugging Face durchsuchen"),
                                 ),
-                        ),
-                )
-                .child(
-                    section_card(theme)
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child("Hugging Face durchsuchen"),
                         )
                         .child(
                             div()
@@ -96,6 +116,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
                                             this.search_hf_models(cx);
                                         }))
+                                        .child(icon("search", 13.0, theme.accent_fg))
                                         .child("Suchen"),
                                 ),
                         )
@@ -142,6 +163,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.download_hf_model(&dl_repo, cx);
                                         }))
+                                        .child(icon("download", 13.0, theme.muted))
                                         .child("Laden"),
                                 )
                         })),
@@ -150,13 +172,20 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                     section_card(theme)
                         .child(
                             div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(SharedString::from(format!(
-                                    "Installierte lokale Modelle ({})",
-                                    app.local_models.len()
-                                ))),
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(icon("package", 14.0, theme.muted))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(format!(
+                                            "Installierte lokale Modelle ({})",
+                                            app.local_models.len()
+                                        ))),
+                                ),
                         )
                         .when(app.local_models.is_empty(), |d| {
                             d.child(
@@ -197,6 +226,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.delete_local_model(&del_id, cx);
                                         }))
+                                        .child(icon("trash-2", 12.5, theme.bad))
                                         .child("Löschen"),
                                 )
                         })),

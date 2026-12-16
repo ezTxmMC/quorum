@@ -226,17 +226,29 @@ impl AppStore {
             extra: HashMap::new(),
         };
         self.data.sessions.insert(0, session);
-        self.select_session(&id, true);
+        self.select_session(&id, false);
         self.dirty_profile = true;
         id
     }
 
-    pub fn select_session(&mut self, session_id: &str, open_tab: bool) {
+    pub fn select_session(&mut self, session_id: &str, open_new_tab: bool) {
+        let previous = self.active_session_id.clone();
         self.active_session_id = Some(session_id.to_owned());
         self.route = Route::Chat;
-        if open_tab && !self.open_tabs.iter().any(|t| t == session_id) {
-            self.open_tabs.push(session_id.to_owned());
+        if self.open_tabs.iter().any(|t| t == session_id) {
+            return;
         }
+        if open_new_tab || self.open_tabs.is_empty() {
+            self.open_tabs.push(session_id.to_owned());
+            return;
+        }
+        if let Some(prev_id) = previous
+            && let Some(slot) = self.open_tabs.iter_mut().find(|t| **t == prev_id)
+        {
+            *slot = session_id.to_owned();
+            return;
+        }
+        self.open_tabs.push(session_id.to_owned());
     }
 
     pub fn close_tab(&mut self, session_id: &str) {

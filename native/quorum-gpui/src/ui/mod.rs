@@ -1,4 +1,5 @@
 pub mod brand;
+pub mod icons;
 pub mod markdown;
 pub mod picker;
 pub mod primitives;

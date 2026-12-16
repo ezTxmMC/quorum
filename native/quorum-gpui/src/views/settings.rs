@@ -3,12 +3,73 @@ use crate::i18n::{Lang, tr};
 use crate::state::catalog::{ordered_providers, provider_meta};
 use crate::state::store::{Route, SettingsTab};
 use crate::theme::{ACCENT_PRESETS, Theme, ThemeMode, rgb_u32, with_alpha};
-use crate::ui::brand::provider_dot;
+use crate::ui::brand::provider_mark;
+use crate::ui::icons::icon;
 use crate::ui::markdown::fmt_tokens;
 use crate::ui::primitives::{
-    badge, btn, btn_danger, btn_ghost, btn_primary, island_float, section_card, toggle_pill,
+    badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, island_float, section_card,
+    toggle_switch,
 };
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+
+struct SearchEntry {
+    tab: SettingsTab,
+    title: &'static str,
+    keywords: &'static str,
+}
+
+const SETTINGS_INDEX: &[SearchEntry] = &[
+    SearchEntry {
+        tab: SettingsTab::General,
+        title: "Darstellung",
+        keywords: "theme dunkel hell sprache language akzentfarbe farbe design",
+    },
+    SearchEntry {
+        tab: SettingsTab::General,
+        title: "Leistung & Grafik",
+        keywords: "hardwarebeschleunigung gpu vulkan grafik performance rendering",
+    },
+    SearchEntry {
+        tab: SettingsTab::General,
+        title: "Workspace",
+        keywords: "projektordner ordner seitenleiste sidebar anheften",
+    },
+    SearchEntry {
+        tab: SettingsTab::General,
+        title: "Tastenkürzel",
+        keywords: "shortcuts tasten kürzel keyboard strg",
+    },
+    SearchEntry {
+        tab: SettingsTab::Chat,
+        title: "Neue Chats & Modellauswahl",
+        keywords: "ältere modelle nutzung chatbox letzter chat import",
+    },
+    SearchEntry {
+        tab: SettingsTab::Providers,
+        title: "Anbieter",
+        keywords: "cli claude codex antigravity kimi opencode ollama api sortieren deaktivieren",
+    },
+    SearchEntry {
+        tab: SettingsTab::Terminal,
+        title: "Terminal & Shell",
+        keywords: "bash zsh fish shell pfad schriftgröße font",
+    },
+    SearchEntry {
+        tab: SettingsTab::Remote,
+        title: "Quorum Remote",
+        keywords: "remote android handy mobile lan ip relay code passwort argon2",
+    },
+    SearchEntry {
+        tab: SettingsTab::Usage,
+        title: "Nutzung & Kontingente",
+        keywords: "token kosten verbrauch limits statistik kimi claude codex",
+    },
+    SearchEntry {
+        tab: SettingsTab::Updates,
+        title: "Software-Updates",
+        keywords: "update version kanal release beta dev sha256",
+    },
+];
 
 pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let Some(active_tab) = app.store.settings_tab else {
@@ -16,22 +77,46 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
     };
     let theme = &app.theme;
     let lang = app.lang;
+    let search_query = app.settings_search.read(cx).text().trim().to_lowercase();
 
     let tabs = [
-        (SettingsTab::General, tr(lang, "Allgemein")),
-        (SettingsTab::Chat, "Chat"),
-        (SettingsTab::Providers, tr(lang, "Anbieter")),
-        (SettingsTab::Terminal, tr(lang, "Terminal")),
-        (SettingsTab::Remote, "Remote"),
-        (SettingsTab::Usage, tr(lang, "Nutzung")),
-        (SettingsTab::Updates, tr(lang, "Updates")),
+        (
+            SettingsTab::General,
+            "sliders-horizontal",
+            tr(lang, "Allgemein"),
+        ),
+        (SettingsTab::Chat, "message-circle", "Chat"),
+        (SettingsTab::Providers, "plug", tr(lang, "Anbieter")),
+        (
+            SettingsTab::Terminal,
+            "square-terminal",
+            tr(lang, "Terminal"),
+        ),
+        (SettingsTab::Remote, "smartphone", "Remote"),
+        (
+            SettingsTab::Usage,
+            "chart-no-axes-column",
+            tr(lang, "Nutzung"),
+        ),
+        (SettingsTab::Updates, "sparkles", tr(lang, "Updates")),
     ];
+
+    let search_hits: Vec<&SearchEntry> = if search_query.is_empty() {
+        Vec::new()
+    } else {
+        SETTINGS_INDEX
+            .iter()
+            .filter(|e| {
+                e.title.to_lowercase().contains(&search_query) || e.keywords.contains(&search_query)
+            })
+            .collect()
+    };
 
     div()
         .id("settings-backdrop")
         .absolute()
         .inset_0()
-        .bg(with_alpha(theme.base, 0.62))
+        .bg(with_alpha(theme.base, 0.58))
         .flex()
         .items_center()
         .justify_center()
@@ -42,114 +127,181 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
         .child(
             island_float(theme)
                 .id("settings-modal-shell")
-                .w(px(900.0))
-                .h(px(640.0))
+                .w(px(980.0))
+                .h(px(690.0))
+                .rounded(px(14.0))
                 .flex()
                 .overflow_hidden()
                 .on_click(|_ev, _win, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .w(px(210.0))
+                        .w(px(208.0))
                         .h_full()
-                        .bg(theme.island)
+                        .bg(with_alpha(theme.surface, 0.80))
                         .border_r_1()
                         .border_color(theme.border)
                         .p(px(12.0))
                         .flex()
                         .flex_col()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
                         .child(
                             div()
-                                .text_size(px(14.5))
+                                .px(px(6.0))
+                                .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
-                                .px(px(6.0))
                                 .child(tr(lang, "Einstellungen")),
                         )
-                        .child(div().flex_1().flex().flex_col().gap(px(3.0)).children(
-                            tabs.into_iter().map(|(tab, label)| {
-                                let selected = tab == active_tab;
-                                div()
-                                    .id(SharedString::from(format!("set-tab-{label}")))
-                                    .w_full()
-                                    .px(px(10.0))
-                                    .py(px(7.0))
-                                    .rounded(theme.radius_sm)
-                                    .cursor_pointer()
-                                    .bg(if selected {
-                                        theme.active
-                                    } else {
-                                        gpui::transparent_black()
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(theme.radius_sm)
+                                .bg(theme.input)
+                                .border_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(icon("search", 13.0, theme.subtle))
+                                .child(div().flex_1().min_w_0().child(app.settings_search.clone()))
+                                .when(!search_query.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .id("set-search-clear")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.settings_search
+                                                    .update(cx, |i, cx| i.clear(cx));
+                                                cx.notify();
+                                            }))
+                                            .child(icon("x", 11.5, theme.subtle)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .when(!search_query.is_empty(), |nav| {
+                                    nav.when(search_hits.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(8.0))
+                                                .py(px(6.0))
+                                                .text_size(px(11.5))
+                                                .text_color(theme.subtle)
+                                                .child("Keine Treffer."),
+                                        )
                                     })
-                                    .text_size(px(12.5))
-                                    .font_weight(if selected {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if selected { theme.text } else { theme.muted })
-                                    .hover(|s| s.bg(theme.hover).text_color(theme.text))
-                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                        this.open_settings(tab, cx);
+                                    .children(
+                                        search_hits.into_iter().map(|hit| {
+                                            let target_tab = hit.tab;
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "set-hit-{}",
+                                                    hit.title
+                                                )))
+                                                .w_full()
+                                                .px(px(9.0))
+                                                .py(px(7.0))
+                                                .rounded(theme.radius_sm)
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(theme.hover))
+                                                .on_click(cx.listener(
+                                                    move |this, _ev, _win, cx| {
+                                                        this.settings_search
+                                                            .update(cx, |i, cx| i.clear(cx));
+                                                        this.open_settings(target_tab, cx);
+                                                    },
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .text_color(theme.text)
+                                                        .child(hit.title),
+                                                )
+                                        }),
+                                    )
+                                })
+                                .when(search_query.is_empty(), |nav| {
+                                    nav.children(tabs.into_iter().map(|(tab, ico, label)| {
+                                        let selected = tab == active_tab;
+                                        div()
+                                            .id(SharedString::from(format!("set-tab-{label}")))
+                                            .w_full()
+                                            .px(px(9.0))
+                                            .py(px(7.0))
+                                            .rounded(theme.radius_sm)
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .cursor_pointer()
+                                            .bg(if selected {
+                                                theme.active
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .text_size(px(12.5))
+                                            .font_weight(if selected {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if selected {
+                                                theme.text
+                                            } else {
+                                                theme.muted
+                                            })
+                                            .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.open_settings(tab, cx);
+                                            }))
+                                            .child(icon(
+                                                ico,
+                                                14.0,
+                                                if selected { theme.accent } else { theme.subtle },
+                                            ))
+                                            .child(label)
                                     }))
-                                    .child(label)
-                            }),
-                        ))
+                                }),
+                        )
                         .child(
                             div()
                                 .px(px(6.0))
+                                .font_family("JetBrains Mono")
                                 .text_size(px(10.5))
                                 .text_color(theme.subtle)
                                 .child(SharedString::from(format!(
-                                    "Quorum GPUI v{}",
+                                    "Quorum v{}",
                                     env!("CARGO_PKG_VERSION")
                                 ))),
                         ),
                 )
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
+                        .bg(with_alpha(theme.island, 0.92))
                         .flex()
                         .flex_col()
-                        .child(
-                            div()
-                                .w_full()
-                                .px(px(18.0))
-                                .py(px(12.0))
-                                .border_b_1()
-                                .border_color(theme.border)
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(15.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child(tab_title(lang, active_tab)),
-                                )
-                                .child(
-                                    btn_ghost(theme)
-                                        .id("settings-close-btn")
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.store.settings_tab = None;
-                                            cx.notify();
-                                        }))
-                                        .child("✕"),
-                                ),
-                        )
                         .child(
                             div()
                                 .id("settings-content-scroll")
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
-                                .p(px(18.0))
+                                .p(px(24.0))
+                                .pr(px(48.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(14.0))
+                                .gap(px(18.0))
                                 .child(match active_tab {
                                     SettingsTab::General => render_general_tab(app, cx),
                                     SettingsTab::Chat => render_chat_tab(app, cx),
@@ -159,22 +311,53 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                     SettingsTab::Usage => render_usage_tab(app, cx),
                                     SettingsTab::Updates => render_updates_tab(app, cx),
                                 }),
+                        )
+                        .child(
+                            icon_btn(theme, 28.0)
+                                .id("settings-close-btn")
+                                .absolute()
+                                .top(px(14.0))
+                                .right(px(14.0))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.store.settings_tab = None;
+                                    cx.notify();
+                                }))
+                                .child(icon("x", 15.0, theme.muted)),
                         ),
                 ),
         )
         .into_any_element()
 }
 
-fn tab_title(lang: Lang, tab: SettingsTab) -> &'static str {
-    match tab {
-        SettingsTab::General => tr(lang, "Allgemein"),
-        SettingsTab::Chat => "Chat",
-        SettingsTab::Providers => tr(lang, "Anbieter"),
-        SettingsTab::Terminal => tr(lang, "Terminal"),
-        SettingsTab::Remote => "Remote-Einstellungen",
-        SettingsTab::Usage => tr(lang, "Nutzung"),
-        SettingsTab::Updates => tr(lang, "Updates"),
-    }
+fn tab_header(theme: &Theme, title: &'static str, subtitle: &'static str) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(17.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(theme.muted)
+                .child(subtitle),
+        )
+        .into_any_element()
+}
+
+fn field_caption(theme: &Theme, label: &'static str) -> AnyElement {
+    div()
+        .mb(px(4.0))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted)
+        .child(label)
+        .into_any_element()
 }
 
 fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -182,164 +365,328 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
     let lang = app.lang;
     let settings = &app.store.data.settings;
     let is_dark = app.theme.mode == ThemeMode::Dark;
+    let shortcuts = [
+        ("Strg+B", "Seitenleiste ein-/ausblenden"),
+        ("Strg+N", "Neuer Chat"),
+        ("Strg+,", "Einstellungen öffnen"),
+        ("Esc", "Dialog oder Menü schließen"),
+    ];
 
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(px(16.0))
+        .child(tab_header(
+            theme,
+            tr(lang, "Allgemein"),
+            "Darstellung, Sprache, Workspace und Tastenkürzel.",
+        ))
         .child(
             section_card(theme)
-                .child(row_label(
-                    theme,
-                    "Darstellung",
-                    "Sofortiger Wechsel ohne Neustart.",
-                ))
+                .child(card_title(theme, "Darstellung", None))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .gap(px(14.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(field_caption(theme, "Theme"))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .p(px(2.0))
+                                        .rounded(theme.radius_sm)
+                                        .bg(with_alpha(theme.base, 0.60))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .flex()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .id("set-theme-dark")
+                                                .flex_1()
+                                                .py(px(6.0))
+                                                .rounded(px(5.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap(px(6.0))
+                                                .cursor_pointer()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .bg(if is_dark {
+                                                    theme.overlay
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .text_color(if is_dark {
+                                                    theme.text
+                                                } else {
+                                                    theme.subtle
+                                                })
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.set_theme_mode("dark", cx);
+                                                }))
+                                                .child(icon(
+                                                    "moon",
+                                                    13.0,
+                                                    if is_dark { theme.text } else { theme.subtle },
+                                                ))
+                                                .child(tr(lang, "Dunkel")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("set-theme-light")
+                                                .flex_1()
+                                                .py(px(6.0))
+                                                .rounded(px(5.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap(px(6.0))
+                                                .cursor_pointer()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .bg(if !is_dark {
+                                                    theme.overlay
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .text_color(if !is_dark {
+                                                    theme.text
+                                                } else {
+                                                    theme.subtle
+                                                })
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.set_theme_mode("light", cx);
+                                                }))
+                                                .child(icon(
+                                                    "sun",
+                                                    13.0,
+                                                    if !is_dark {
+                                                        theme.text
+                                                    } else {
+                                                        theme.subtle
+                                                    },
+                                                ))
+                                                .child(tr(lang, "Hell")),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(field_caption(theme, tr(lang, "Sprache")))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .p(px(2.0))
+                                        .rounded(theme.radius_sm)
+                                        .bg(with_alpha(theme.base, 0.60))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .flex()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .id("set-lang-de")
+                                                .flex_1()
+                                                .py(px(6.0))
+                                                .rounded(px(5.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .bg(if lang == Lang::De {
+                                                    theme.overlay
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .text_color(if lang == Lang::De {
+                                                    theme.text
+                                                } else {
+                                                    theme.subtle
+                                                })
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.set_language(Lang::De, cx);
+                                                }))
+                                                .child("Deutsch"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("set-lang-en")
+                                                .flex_1()
+                                                .py(px(6.0))
+                                                .rounded(px(5.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .bg(if lang == Lang::En {
+                                                    theme.overlay
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .text_color(if lang == Lang::En {
+                                                    theme.text
+                                                } else {
+                                                    theme.subtle
+                                                })
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.set_language(Lang::En, cx);
+                                                }))
+                                                .child("English"),
+                                        ),
+                                ),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
-                        .gap(px(8.0))
-                        .child(
-                            btn(theme)
-                                .id("set-theme-dark")
-                                .bg(if is_dark {
-                                    theme.accent_soft
-                                } else {
-                                    theme.overlay
-                                })
-                                .text_color(if is_dark { theme.accent } else { theme.text })
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.set_theme_mode("dark", cx);
-                                }))
-                                .child(tr(lang, "Dunkel")),
-                        )
-                        .child(
-                            btn(theme)
-                                .id("set-theme-light")
-                                .bg(if !is_dark {
-                                    theme.accent_soft
-                                } else {
-                                    theme.overlay
-                                })
-                                .text_color(if !is_dark { theme.accent } else { theme.text })
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.set_theme_mode("light", cx);
-                                }))
-                                .child(tr(lang, "Hell")),
-                        ),
-                ),
-        )
-        .child(
-            section_card(theme)
-                .child(row_label(
-                    theme,
-                    tr(lang, "Sprache"),
-                    "Reaktiver Sprachwechsel (ohne Reload).",
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(
-                            btn(theme)
-                                .id("set-lang-de")
-                                .bg(if lang == Lang::De {
-                                    theme.accent_soft
-                                } else {
-                                    theme.overlay
-                                })
-                                .text_color(if lang == Lang::De {
-                                    theme.accent
-                                } else {
-                                    theme.text
-                                })
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.set_language(Lang::De, cx);
-                                }))
-                                .child("Deutsch"),
-                        )
-                        .child(
-                            btn(theme)
-                                .id("set-lang-en")
-                                .bg(if lang == Lang::En {
-                                    theme.accent_soft
-                                } else {
-                                    theme.overlay
-                                })
-                                .text_color(if lang == Lang::En {
-                                    theme.accent
-                                } else {
-                                    theme.text
-                                })
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.set_language(Lang::En, cx);
-                                }))
-                                .child("English"),
-                        ),
-                ),
-        )
-        .child(
-            section_card(theme)
-                .child(row_label(
-                    theme,
-                    tr(lang, "Akzentfarbe"),
-                    "Lumen-Akzent für Fokus, Buttons und aktive Markierungen.",
-                ))
-                .child(div().flex().flex_wrap().gap(px(8.0)).children(
-                    ACCENT_PRESETS.into_iter().map(|(name, hex)| {
-                        let active = settings.accent.eq_ignore_ascii_case(hex);
-                        let color_u32 = crate::theme::parse_hex_rgb(hex).unwrap_or(0x7c8cff);
-                        btn(theme)
-                            .id(SharedString::from(format!("set-accent-{name}")))
-                            .bg(if active { theme.active } else { theme.overlay })
-                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                this.set_accent(hex, cx);
-                            }))
-                            .child(
+                        .flex_col()
+                        .child(field_caption(theme, tr(lang, "Akzentfarbe")))
+                        .child(div().flex().flex_wrap().gap(px(10.0)).children(
+                            ACCENT_PRESETS.into_iter().map(|(name, hex)| {
+                                let active = settings.accent.eq_ignore_ascii_case(hex);
+                                let color_u32 =
+                                    crate::theme::parse_hex_rgb(hex).unwrap_or(0x7c8cff);
                                 div()
-                                    .w(px(12.0))
-                                    .h(px(12.0))
+                                    .id(SharedString::from(format!("set-accent-{name}")))
+                                    .w(px(28.0))
+                                    .h(px(28.0))
                                     .rounded_full()
-                                    .bg(rgb_u32(color_u32)),
-                            )
-                            .child(name)
+                                    .bg(rgb_u32(color_u32))
+                                    .border_2()
+                                    .border_color(if active {
+                                        theme.text
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.set_accent(hex, cx);
+                                    }))
+                            }),
+                        )),
+                ),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title(theme, "Leistung & Grafik", None))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(theme.radius_sm)
+                        .bg(with_alpha(theme.base, 0.50))
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(icon("cpu", 13.5, theme.ok))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(theme.muted)
+                                        .child("GPU-Beschleunigung aktiv"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family("JetBrains Mono")
+                                .text_size(px(10.5))
+                                .text_color(theme.subtle)
+                                .child("GPUI · Vulkan / WGPU nativ"),
+                        ),
+                ),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title(theme, "Workspace", None))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(field_caption(theme, "Standard-Projektordner"))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(div().flex_1().child(app.settings_cwd_input.clone()))
+                                .child(
+                                    btn(theme)
+                                        .id("set-pick-cwd")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.pick_default_cwd(cx);
+                                        }))
+                                        .child(icon("folder", 13.5, theme.muted))
+                                        .child("Ordner …"),
+                                ),
+                        ),
+                )
+                .child(inline_toggle(
+                    theme,
+                    "set-sidebar-pin",
+                    "Seitenleiste standardmäßig einblenden",
+                    "Hält die Chat-Seitenleiste nach dem Start geöffnet.",
+                    settings.sidebar_pinned,
+                    false,
+                    cx.listener(|this, _ev, _win, cx| {
+                        this.toggle_sidebar(cx);
                     }),
                 )),
         )
         .child(
             section_card(theme)
-                .child(row_label(
-                    theme,
-                    "Standard-Projektordner",
-                    "Wird für neue Chats ohne Auswahl verwendet.",
-                ))
+                .child(card_title(theme, "Tastenkürzel", None))
                 .child(
                     div()
                         .flex()
-                        .gap(px(8.0))
-                        .child(div().flex_1().child(app.settings_cwd_input.clone()))
-                        .child(
-                            btn(theme)
-                                .id("set-pick-cwd")
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.pick_default_cwd(cx);
-                                }))
-                                .child("Ordner …"),
-                        ),
+                        .flex_col()
+                        .gap(px(6.0))
+                        .children(shortcuts.into_iter().map(|(keys, desc)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(theme.muted)
+                                        .child(desc),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(5.0))
+                                        .bg(theme.surface)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .font_family("JetBrains Mono")
+                                        .text_size(px(10.5))
+                                        .text_color(theme.muted)
+                                        .child(keys),
+                                )
+                        })),
                 ),
-        )
-        .child(
-            section_card(theme).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(row_label(
-                        theme,
-                        "GPU-Beschleunigung (Vulkan / Metal / DX12)",
-                        "GPUI rendert nativ auf der GPU — 0 WebView-Overhead.",
-                    ))
-                    .child(badge(theme, "Nativ aktiv", theme.ok, theme.ok_soft)),
-            ),
         )
         .into_any_element()
 }
@@ -355,63 +702,81 @@ fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .child(toggle_row(
+        .gap(px(16.0))
+        .child(tab_header(
             theme,
-            "set-chat-older",
-            "Ältere / Legacy-Modelle anzeigen",
-            "Blendet auch ältere Modellgenerationen in der Modellauswahl ein.",
-            show_older,
-            cx.listener(|this, _ev, _win, cx| {
-                let next = !this.store.data.settings.show_older_models.unwrap_or(false);
-                this.store.data.settings.show_older_models = Some(next);
-                this.store.dirty_profile = true;
-                cx.notify();
-            }),
+            "Chat",
+            "Standardverhalten für neue Chats, Modellauswahl und Import.",
         ))
-        .child(toggle_row(
-            theme,
-            "set-chat-usage",
-            "Nutzungslimits im Composer anzeigen",
-            "Zeigt verbleibende Kontingente direkt bei der Eingabe.",
-            show_usage,
-            cx.listener(|this, _ev, _win, cx| {
-                let next = !this
-                    .store
-                    .data
-                    .settings
-                    .show_usage_in_composer
-                    .unwrap_or(true);
-                this.store.data.settings.show_usage_in_composer = Some(next);
-                this.store.dirty_profile = true;
-                cx.notify();
-            }),
-        ))
-        .child(toggle_row(
-            theme,
-            "set-chat-remember",
-            "Letzten Chat beim Start öffnen",
-            "Stellt die zuletzt geöffnete Unterhaltung automatisch wieder her.",
-            remember,
-            cx.listener(|this, _ev, _win, cx| {
-                let next = !this.store.data.settings.remember_last_chat.unwrap_or(true);
-                this.store.data.settings.remember_last_chat = Some(next);
-                this.store.dirty_profile = true;
-                cx.notify();
-            }),
-        ))
-        .child(toggle_row(
-            theme,
-            "set-chat-import",
-            "Externe CLI-Verläufe automatisch importieren",
-            "Synchronisiert lokale Claude-, Codex-, Antigravity- und Kimi-Sitzungen.",
-            auto_import,
-            cx.listener(|this, _ev, _win, cx| {
-                this.store.data.settings.auto_import = !this.store.data.settings.auto_import;
-                this.store.dirty_profile = true;
-                cx.notify();
-            }),
-        ))
+        .child(
+            section_card(theme)
+                .child(card_title(theme, "Neue Chats", None))
+                .child(inline_toggle(
+                    theme,
+                    "set-chat-older",
+                    "Ältere / Legacy-Modelle anzeigen",
+                    "Blendet auch ältere Modellgenerationen in der Modellauswahl ein.",
+                    show_older,
+                    false,
+                    cx.listener(|this, _ev, _win, cx| {
+                        let next = !this.store.data.settings.show_older_models.unwrap_or(false);
+                        this.store.data.settings.show_older_models = Some(next);
+                        this.store.dirty_profile = true;
+                        cx.notify();
+                    }),
+                ))
+                .child(inline_toggle(
+                    theme,
+                    "set-chat-usage",
+                    "Nutzungslimits im Composer anzeigen",
+                    "Zeigt verbleibende Kontingente direkt bei der Eingabe.",
+                    show_usage,
+                    false,
+                    cx.listener(|this, _ev, _win, cx| {
+                        let next = !this
+                            .store
+                            .data
+                            .settings
+                            .show_usage_in_composer
+                            .unwrap_or(true);
+                        this.store.data.settings.show_usage_in_composer = Some(next);
+                        this.store.dirty_profile = true;
+                        cx.notify();
+                    }),
+                ))
+                .child(inline_toggle(
+                    theme,
+                    "set-chat-remember",
+                    "Letzten Chat beim Start öffnen",
+                    "Stellt die zuletzt geöffnete Unterhaltung automatisch wieder her.",
+                    remember,
+                    false,
+                    cx.listener(|this, _ev, _win, cx| {
+                        let next = !this.store.data.settings.remember_last_chat.unwrap_or(true);
+                        this.store.data.settings.remember_last_chat = Some(next);
+                        this.store.dirty_profile = true;
+                        cx.notify();
+                    }),
+                )),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title(theme, "Import", None))
+                .child(inline_toggle(
+                    theme,
+                    "set-chat-import",
+                    "Externe CLI-Verläufe automatisch importieren",
+                    "Synchronisiert lokale Claude-, Codex-, Antigravity- und Kimi-Sitzungen.",
+                    auto_import,
+                    false,
+                    cx.listener(|this, _ev, _win, cx| {
+                        this.store.data.settings.auto_import =
+                            !this.store.data.settings.auto_import;
+                        this.store.dirty_profile = true;
+                        cx.notify();
+                    }),
+                )),
+        )
         .into_any_element()
 }
 
@@ -423,25 +788,26 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     div()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(14.0))
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_between()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.muted)
-                        .child("Anbieter sortieren (↑/↓) oder deaktivieren:"),
-                )
+                .gap(px(12.0))
+                .child(tab_header(
+                    theme,
+                    tr(app.lang, "Anbieter"),
+                    "Reihenfolge festlegen, Anbieter aktivieren oder deaktivieren.",
+                ))
                 .child(
                     btn(theme)
                         .id("set-prov-redetect")
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.detect_providers(cx);
                         }))
-                        .child("↻ Anbieter prüfen"),
+                        .child(icon("refresh-cw", 13.0, theme.muted))
+                        .child("Anbieter prüfen"),
                 ),
         )
         .children(order.iter().enumerate().map(|(idx, &pid)| {
@@ -469,10 +835,10 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
 
             div()
                 .w_full()
-                .px(px(12.0))
-                .py(px(9.0))
-                .rounded(theme.radius)
-                .bg(theme.surface)
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(theme.radius_lg)
+                .bg(with_alpha(theme.surface, 0.55))
                 .border_1()
                 .border_color(theme.border)
                 .when(is_disabled, |d| d.opacity(0.55))
@@ -484,9 +850,9 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(9.0))
+                        .gap(px(10.0))
                         .min_w_0()
-                        .child(provider_dot(pid, 8.0))
+                        .child(provider_mark(pid, 16.0))
                         .child(
                             div()
                                 .flex()
@@ -550,31 +916,32 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         )
                         .when(idx > 0, |d| {
                             d.child(
-                                btn_ghost(theme)
+                                icon_btn(theme, 26.0)
                                     .id(SharedString::from(format!("prov-up-{pid}")))
                                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                                         this.move_provider(&pid_up, -1, cx);
                                     }))
-                                    .child("↑"),
+                                    .child(icon("arrow-up", 13.0, theme.muted)),
                             )
                         })
                         .when(idx + 1 < total, |d| {
                             d.child(
-                                btn_ghost(theme)
+                                icon_btn(theme, 26.0)
                                     .id(SharedString::from(format!("prov-dn-{pid}")))
                                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                                         this.move_provider(&pid_down, 1, cx);
                                     }))
-                                    .child("↓"),
+                                    .child(icon("arrow-down", 13.0, theme.muted)),
                             )
                         })
                         .child(
                             div()
                                 .id(SharedString::from(format!("prov-en-{pid}")))
+                                .ml(px(4.0))
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.toggle_provider_enabled(&pid_toggle, cx);
                                 }))
-                                .child(toggle_pill(theme, !is_disabled)),
+                                .child(toggle_switch(theme, !is_disabled, false)),
                         ),
                 )
         }))
@@ -585,67 +952,82 @@ fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
     let theme = &app.theme;
     let font_size = app.store.data.settings.terminal.font_size.unwrap_or(13.0);
 
-    section_card(theme)
-        .child(row_label(
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(tab_header(
             theme,
-            "Shell & Schriftgröße",
-            "Gilt für das integrierte Chat-Terminal.",
+            tr(app.lang, "Terminal"),
+            "Shell-Programm und Darstellung des integrierten Chat-Terminals.",
         ))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().flex_1().child(app.settings_shell_input.clone()))
-                .child(
-                    btn(theme)
-                        .id("term-save-shell")
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            let val = this.settings_shell_input.read(cx).text().trim().to_owned();
-                            this.store.data.settings.terminal.shell =
-                                if val.is_empty() { None } else { Some(val) };
-                            this.store.dirty_profile = true;
-                            this.set_toast("Terminal-Shell gespeichert.", cx);
-                        }))
-                        .child("Speichern"),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            section_card(theme)
+                .child(card_title(
+                    theme,
+                    "Shell & Schriftgröße",
+                    Some("Gilt für das integrierte Chat-Terminal."),
+                ))
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .text_color(theme.muted)
-                        .child(SharedString::from(format!(
-                            "Schriftgröße: {font_size:.1} px"
-                        ))),
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(app.settings_shell_input.clone()))
+                        .child(
+                            btn(theme)
+                                .id("term-save-shell")
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    let val =
+                                        this.settings_shell_input.read(cx).text().trim().to_owned();
+                                    this.store.data.settings.terminal.shell =
+                                        if val.is_empty() { None } else { Some(val) };
+                                    this.store.dirty_profile = true;
+                                    this.set_toast("Terminal-Shell gespeichert.", cx);
+                                }))
+                                .child("Speichern"),
+                        ),
                 )
                 .child(
-                    btn(theme)
-                        .id("term-font-minus")
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            let cur = this.store.data.settings.terminal.font_size.unwrap_or(13.0);
-                            this.store.data.settings.terminal.font_size =
-                                Some((cur - 0.5).max(10.0));
-                            this.store.dirty_profile = true;
-                            cx.notify();
-                        }))
-                        .child("−"),
-                )
-                .child(
-                    btn(theme)
-                        .id("term-font-plus")
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            let cur = this.store.data.settings.terminal.font_size.unwrap_or(13.0);
-                            this.store.data.settings.terminal.font_size =
-                                Some((cur + 0.5).min(22.0));
-                            this.store.dirty_profile = true;
-                            cx.notify();
-                        }))
-                        .child("+"),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().text_size(px(12.5)).text_color(theme.muted).child(
+                            SharedString::from(format!("Schriftgröße: {font_size:.1} px")),
+                        ))
+                        .child(
+                            icon_btn(theme, 28.0)
+                                .id("term-font-minus")
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.surface)
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    let cur =
+                                        this.store.data.settings.terminal.font_size.unwrap_or(13.0);
+                                    this.store.data.settings.terminal.font_size =
+                                        Some((cur - 0.5).max(10.0));
+                                    this.store.dirty_profile = true;
+                                    cx.notify();
+                                }))
+                                .child(icon("minus", 13.0, theme.text)),
+                        )
+                        .child(
+                            icon_btn(theme, 28.0)
+                                .id("term-font-plus")
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.surface)
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    let cur =
+                                        this.store.data.settings.terminal.font_size.unwrap_or(13.0);
+                                    this.store.data.settings.terminal.font_size =
+                                        Some((cur + 0.5).min(22.0));
+                                    this.store.dirty_profile = true;
+                                    cx.notify();
+                                }))
+                                .child(icon("plus", 13.0, theme.text)),
+                        ),
                 ),
         )
         .into_any_element()
@@ -661,48 +1043,49 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(16.0))
         .child(
-            section_card(theme).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(row_label(
-                        theme,
-                        "Host-Konfiguration & Sicherheit",
-                        "Live-Kopplungscodes und Fernsteuerung findest du im Remote-Tab.",
-                    ))
-                    .child(
-                        btn_primary(theme)
-                            .id("set-jump-remote-tab")
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.store.settings_tab = None;
-                                this.navigate(Route::Remote, cx);
-                            }))
-                            .child("Remote-Tab öffnen →"),
-                    ),
-            ),
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(12.0))
+                .child(tab_header(
+                    theme,
+                    "Quorum Remote",
+                    "Host-Konfiguration, Netzwerk, Argon2id-Passwort und gekoppelte Geräte.",
+                ))
+                .child(
+                    btn_primary(theme)
+                        .id("set-jump-remote-tab")
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.store.settings_tab = None;
+                            this.navigate(Route::Remote, cx);
+                        }))
+                        .child(icon("smartphone", 13.5, theme.accent_fg))
+                        .child("Remote-Tab öffnen"),
+                ),
         )
-        .child(toggle_row(
+        .child(section_card(theme).child(inline_toggle(
             theme,
             "set-remote-enabled",
             "Remote-Host auf diesem PC aktivieren",
             "Erlaubt Verbindungen von Quorum Remote (Android & Desktop).",
             enabled,
+            false,
             cx.listener(|this, _ev, _win, cx| {
                 let next = !this.store.data.settings.remote.enabled.unwrap_or(false);
                 this.store.data.settings.remote.enabled = Some(next);
                 this.store.dirty_profile = true;
                 this.apply_remote_host_config(cx);
             }),
-        ))
+        )))
         .child(
             section_card(theme)
-                .child(row_label(
+                .child(card_title(
                     theme,
                     "LAN-Port & Relay-Server",
-                    "Port für lokale Verbindungen und optionaler WebSocket-Relay.",
+                    Some("Port für lokale Verbindungen und optionaler WebSocket-Relay."),
                 ))
                 .child(
                     div()
@@ -717,33 +1100,26 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
-                            div()
-                                .id("set-remote-relay-toggle")
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    let next = !this
-                                        .store
-                                        .data
-                                        .settings
-                                        .remote
-                                        .relay_enabled
-                                        .unwrap_or(false);
-                                    this.store.data.settings.remote.relay_enabled = Some(next);
-                                    this.store.dirty_profile = true;
-                                    this.apply_remote_host_config(cx);
-                                }))
-                                .child(toggle_pill(theme, relay_enabled))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.text)
-                                        .child("Relay-Bridge aktiv"),
-                                ),
-                        )
+                        .child(inline_toggle(
+                            theme,
+                            "set-remote-relay-toggle",
+                            "Relay-Bridge aktiv",
+                            "Verbindet diesen PC über einen externen Relay-Server.",
+                            relay_enabled,
+                            false,
+                            cx.listener(|this, _ev, _win, cx| {
+                                let next = !this
+                                    .store
+                                    .data
+                                    .settings
+                                    .remote
+                                    .relay_enabled
+                                    .unwrap_or(false);
+                                this.store.data.settings.remote.relay_enabled = Some(next);
+                                this.store.dirty_profile = true;
+                                this.apply_remote_host_config(cx);
+                            }),
+                        ))
                         .child(
                             btn(theme)
                                 .id("set-remote-save-net")
@@ -761,10 +1137,12 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(row_label(
+                        .child(card_title(
                             theme,
                             "Host-Passwort (Argon2id)",
-                            "Ermöglicht direktes Verbinden ohne 6-stelligen Bestätigungscode.",
+                            Some(
+                                "Ermöglicht direktes Verbinden ohne 6-stelligen Bestätigungscode.",
+                            ),
                         ))
                         .child(badge(
                             theme,
@@ -797,6 +1175,7 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                                     let pw = this.host_password_input.read(cx).text().to_owned();
                                     this.set_remote_host_password(Some(pw), cx);
                                 }))
+                                .child(icon("key-round", 13.0, theme.accent_fg))
                                 .child("Setzen"),
                         )
                         .when(host.has_password, |d| {
@@ -806,6 +1185,7 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                                     .on_click(cx.listener(|this, _ev, _win, cx| {
                                         this.set_remote_host_password(None, cx);
                                     }))
+                                    .child(icon("trash-2", 13.0, theme.bad))
                                     .child("Entfernen"),
                             )
                         }),
@@ -813,16 +1193,11 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
         )
         .child(
             section_card(theme)
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child(SharedString::from(format!(
-                            "Vertrauenswürdige Geräte ({})",
-                            remote.trusted_devices.len()
-                        ))),
-                )
+                .child(card_title(
+                    theme,
+                    "Vertrauenswürdige Geräte",
+                    Some("Dauerhaft gekoppelte Clients mit direktem Zugriff."),
+                ))
                 .when(remote.trusted_devices.is_empty(), |d| {
                     d.child(
                         div()
@@ -844,9 +1219,16 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(12.5))
-                                .text_color(theme.text)
-                                .child(SharedString::from(dev.name.clone())),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(icon("smartphone", 13.5, theme.muted))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(dev.name.clone())),
+                                ),
                         )
                         .child(
                             btn_danger(theme)
@@ -890,28 +1272,29 @@ fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(16.0))
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_between()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.muted)
-                        .child("14-Tage-Token-Verbrauch (Claude Code · Codex · Kimi Code)"),
-                )
+                .gap(px(12.0))
+                .child(tab_header(
+                    theme,
+                    tr(app.lang, "Nutzung"),
+                    "14-Tage-Token-Verbrauch über Claude Code, GPT Codex und Kimi Code.",
+                ))
                 .child(
                     btn(theme)
                         .id("usage-refresh-btn")
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.refresh_usage(cx);
                         }))
+                        .child(icon("refresh-cw", 13.0, theme.muted))
                         .child(if app.usage_loading {
                             "Lädt …"
                         } else {
-                            "↻ Aktualisieren"
+                            "Aktualisieren"
                         }),
                 ),
         )
@@ -922,40 +1305,45 @@ fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
                 .gap(px(10.0))
                 .child(usage_kpi_card(
                     theme,
+                    "claude",
                     "Claude Code",
                     fmt_tokens(claude_14),
-                    0xd97757,
                 ))
                 .child(usage_kpi_card(
                     theme,
+                    "codex",
                     "GPT Codex",
                     fmt_tokens(codex_14),
-                    0x10a37f,
                 ))
                 .child(usage_kpi_card(
                     theme,
+                    "kimi",
                     "Kimi Code",
                     fmt_tokens(kimi_14),
-                    0x38bdf8,
                 )),
         )
         .child(
             section_card(theme)
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child("Tagesverlauf (letzte 14 Tage)"),
-                )
+                .child(card_title(theme, "Tagesverlauf (letzte 14 Tage)", None))
                 .child(
                     div()
                         .w_full()
-                        .h(px(130.0))
+                        .h(px(136.0))
                         .flex()
                         .items_end()
                         .gap(px(6.0))
                         .pt(px(8.0))
+                        .when(days.is_empty(), |d| {
+                            d.items_center().justify_center().child(
+                                div().text_size(px(12.0)).text_color(theme.subtle).child(
+                                    if app.usage_loading {
+                                        "Lade Verbrauchsdaten …"
+                                    } else {
+                                        "Noch keine Verbrauchsdaten für die letzten 14 Tage."
+                                    },
+                                ),
+                            )
+                        })
                         .children(days.iter().map(|day| {
                             let total = day.claude.input
                                 + day.claude.output
@@ -985,39 +1373,39 @@ fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
         .into_any_element()
 }
 
-fn usage_kpi_card(theme: &Theme, title: &'static str, value: String, color: u32) -> AnyElement {
+fn usage_kpi_card(
+    theme: &Theme,
+    provider_id: &'static str,
+    title: &'static str,
+    value: String,
+) -> AnyElement {
     div()
         .flex_1()
-        .p(px(12.0))
-        .rounded(theme.radius)
-        .bg(theme.surface)
+        .p(px(14.0))
+        .rounded(theme.radius_lg)
+        .bg(with_alpha(theme.surface, 0.55))
         .border_1()
         .border_color(theme.border)
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(px(8.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .w(px(8.0))
-                        .h(px(8.0))
-                        .rounded_full()
-                        .bg(rgb_u32(color)),
-                )
+                .gap(px(7.0))
+                .child(provider_mark(provider_id, 13.0))
                 .child(
                     div()
                         .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted)
                         .child(title),
                 ),
         )
         .child(
             div()
-                .text_size(px(20.0))
+                .text_size(px(21.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.text)
                 .child(SharedString::from(value)),
@@ -1030,104 +1418,139 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
     let upd = &app.store.updater;
     let channel = app.store.data.settings.update_channel.as_str();
 
-    section_card(theme)
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(tab_header(
+            theme,
+            "Software-Updates",
+            "Release-Kanal wählen und Updates mit SHA-256-Prüfung installieren.",
+        ))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(row_label(
-                    theme,
-                    "Quorum-Updates",
-                    "Schnelles natives Update mit SHA-256-Verifikation.",
-                ))
-                .child(badge(
-                    theme,
-                    format!("v{}", upd.current_version),
-                    theme.accent,
-                    theme.accent_soft,
-                )),
-        )
-        .child(
-            div().flex().items_center().gap(px(6.0)).children(
-                [("release", "Stabil"), ("beta", "Beta"), ("dev", "Dev")]
-                    .into_iter()
-                    .map(|(id, label)| {
-                        let selected = channel == id;
-                        btn(theme)
-                            .id(SharedString::from(format!("upd-ch-{id}")))
-                            .bg(if selected {
-                                theme.accent_soft
-                            } else {
-                                theme.overlay
-                            })
-                            .text_color(if selected { theme.accent } else { theme.text })
-                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                this.set_update_channel(id, cx);
-                            }))
-                            .child(label)
-                    }),
-            ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            section_card(theme)
                 .child(
-                    btn_primary(theme)
-                        .id("upd-check-btn")
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            this.check_updates(cx);
-                        }))
-                        .child("Auf Updates prüfen"),
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(card_title(
+                            theme,
+                            "Quorum-Updates",
+                            Some("Schnelles natives Update mit SHA-256-Verifikation."),
+                        ))
+                        .child(badge(
+                            theme,
+                            format!("v{}", upd.current_version),
+                            theme.accent,
+                            theme.accent_soft,
+                        )),
                 )
-                .when(upd.status == "available", |d| {
+                .child(
+                    div()
+                        .p(px(2.0))
+                        .rounded(theme.radius_sm)
+                        .bg(with_alpha(theme.base, 0.60))
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .gap(px(2.0))
+                        .children(
+                            [("release", "Stabil"), ("beta", "Beta"), ("dev", "Dev")]
+                                .into_iter()
+                                .map(|(id, label)| {
+                                    let selected = channel == id;
+                                    div()
+                                        .id(SharedString::from(format!("upd-ch-{id}")))
+                                        .flex_1()
+                                        .py(px(6.0))
+                                        .rounded(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .bg(if selected {
+                                            theme.overlay
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .text_color(if selected {
+                                            theme.text
+                                        } else {
+                                            theme.subtle
+                                        })
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.set_update_channel(id, cx);
+                                        }))
+                                        .child(label)
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            btn_primary(theme)
+                                .id("upd-check-btn")
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.check_updates(cx);
+                                }))
+                                .child(icon("refresh-cw", 13.0, theme.accent_fg))
+                                .child("Auf Updates prüfen"),
+                        )
+                        .when(upd.status == "available", |d| {
+                            d.child(
+                                btn(theme)
+                                    .id("upd-dl-btn")
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.download_update(cx);
+                                    }))
+                                    .child(icon("download", 13.0, theme.muted))
+                                    .child("Herunterladen"),
+                            )
+                        })
+                        .when(upd.status == "ready", |d| {
+                            d.child(
+                                btn_primary(theme)
+                                    .id("upd-install-btn")
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.install_update(cx);
+                                    }))
+                                    .child(icon("sparkles", 13.0, theme.accent_fg))
+                                    .child("Jetzt neu starten"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.muted)
+                        .child(SharedString::from(format!(
+                            "Status: {}{}",
+                            upd.status,
+                            upd.latest_version
+                                .as_deref()
+                                .map(|v| format!(" · Neu: {v}"))
+                                .unwrap_or_default()
+                        ))),
+                )
+                .when_some(upd.error.clone(), |d, err| {
                     d.child(
-                        btn(theme)
-                            .id("upd-dl-btn")
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.download_update(cx);
-                            }))
-                            .child("Herunterladen"),
-                    )
-                })
-                .when(upd.status == "ready", |d| {
-                    d.child(
-                        btn_primary(theme)
-                            .id("upd-install-btn")
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.install_update(cx);
-                            }))
-                            .child("Jetzt neu starten"),
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.bad)
+                            .child(SharedString::from(err)),
                     )
                 }),
         )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.muted)
-                .child(SharedString::from(format!(
-                    "Status: {}{}",
-                    upd.status,
-                    upd.latest_version
-                        .as_deref()
-                        .map(|v| format!(" · Neu: {v}"))
-                        .unwrap_or_default()
-                ))),
-        )
-        .when_some(upd.error.clone(), |d, err| {
-            d.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.bad)
-                    .child(SharedString::from(err)),
-            )
-        })
         .into_any_element()
 }
 
-fn row_label(theme: &Theme, title: &'static str, hint: &'static str) -> AnyElement {
+fn card_title(theme: &Theme, title: &'static str, hint: Option<&'static str>) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -1139,36 +1562,58 @@ fn row_label(theme: &Theme, title: &'static str, hint: &'static str) -> AnyEleme
                 .text_color(theme.text)
                 .child(title),
         )
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(theme.subtle)
-                .child(hint),
-        )
+        .when_some(hint, |d, text| {
+            d.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.subtle)
+                    .child(text),
+            )
+        })
         .into_any_element()
 }
 
-fn toggle_row(
+// Matches Toggle in src/components/ui.tsx: 32x18 switch pill on the LEFT of label + hint.
+fn inline_toggle(
     theme: &Theme,
     id: &'static str,
     title: &'static str,
     hint: &'static str,
-    active: bool,
+    checked: bool,
+    danger: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    section_card(theme)
+    div()
+        .id(id)
+        .w_full()
+        .px(px(6.0))
+        .py(px(5.0))
+        .rounded(theme.radius_sm)
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.hover))
+        .on_click(on_click)
+        .child(toggle_switch(theme, checked, danger))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(row_label(theme, title, hint))
+                .flex_col()
                 .child(
                     div()
-                        .id(id)
-                        .on_click(on_click)
-                        .child(toggle_pill(theme, active)),
+                        .text_size(px(12.5))
+                        .text_color(theme.text)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.subtle)
+                        .truncate()
+                        .child(hint),
                 ),
         )
         .into_any_element()

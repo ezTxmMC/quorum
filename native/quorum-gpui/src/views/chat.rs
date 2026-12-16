@@ -6,10 +6,34 @@ use crate::state::catalog::{
 use crate::state::models::Message;
 use crate::state::store::{format_ago, short_path};
 use crate::theme::with_alpha;
-use crate::ui::brand::{provider_dot, quorum_logo};
+use crate::ui::brand::{provider_dot, provider_mark};
+use crate::ui::icons::icon;
 use crate::ui::markdown::{render_block, render_compaction, render_usage_footer};
-use crate::ui::primitives::{badge, btn, btn_danger, btn_ghost, btn_primary, island_float};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use crate::ui::primitives::{
+    btn, btn_ghost, btn_primary, composer_shell, h_divider, icon_btn, island_float, toggle_pill,
+};
+use gpui::{AnyElement, BoxShadow, Context, FontWeight, SharedString, div, point, prelude::*, px};
+
+struct ComposerMeta {
+    session_id: String,
+    provider: String,
+    model_label: String,
+    mode_id: &'static str,
+    mode_label: &'static str,
+    modes: &'static [crate::state::catalog::ModeChoice],
+    efforts: Vec<String>,
+    current_effort: String,
+    chat_kind: String,
+    ultracode: bool,
+    supports_direct: bool,
+    supports_ultracode: bool,
+    text_only: bool,
+    cwd_short: String,
+    msg_count: usize,
+    running: bool,
+    active_run_id: Option<String>,
+    can_send: bool,
+}
 
 pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
@@ -22,28 +46,24 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(14.0))
-            .child(quorum_logo(48.0))
+            .gap(px(16.0))
+            .pb(px(64.0))
             .child(
                 div()
-                    .text_size(px(18.0))
+                    .text_size(px(24.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
-                    .child("Willkommen bei Quorum"),
-            )
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(theme.muted)
-                    .child("Starte einen neuen Chat oder wähle eine bestehende Unterhaltung."),
+                    .child("Mit Dateien und Werkzeugen am Projekt arbeiten"),
             )
             .child(
                 btn_primary(theme)
                     .id("chat-empty-new")
+                    .gap(px(7.0))
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         this.new_chat(None, None, cx);
                     }))
-                    .child(format!("+ {}", tr(lang, "Neuer Chat"))),
+                    .child(icon("plus", 15.0, theme.accent_fg))
+                    .child(tr(lang, "Neuer Chat")),
             )
             .into_any_element();
     };
@@ -85,7 +105,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .options
         .effort
         .clone()
-        .unwrap_or_else(|| "medium".to_owned());
+        .unwrap_or_else(|| "high".to_owned());
     let modes = modes_for_provider(&provider);
     let mode_id = current_mode_id(&provider, &session.options);
     let mode_label = modes
@@ -93,568 +113,889 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .find(|m| m.id == mode_id)
         .map(|m| m.label)
         .unwrap_or("Auto");
-    let chat_mode = session.options.chat_mode.as_deref().unwrap_or("agent");
-    let ultracode = session.options.ultracode.unwrap_or(false);
-    let cwd_short = short_path(&session.cwd);
-
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .min_h_0()
-        .when(app.store.options_open, |d| {
-            d.child(render_options_strip(app, &session_id, cx))
+    let chat_kind = session
+        .options
+        .chat_mode
+        .as_deref()
+        .map(|m| match m {
+            "text" | "direct" => "text",
+            "image" => "image",
+            _ => "coding",
         })
-        .child(
-            div()
-                .id("chat-messages-scroll")
-                .track_scroll(&app.chat_scroll)
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .px(px(20.0))
-                .py(px(18.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(820.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(16.0))
-                        .when(session.messages.is_empty(), |d| {
-                            d.child(render_empty_chat_hero(
-                                app,
-                                &provider,
-                                &model_label,
-                                &cwd_short,
-                                cx,
-                            ))
-                        })
-                        .children(
-                            session
-                                .messages
-                                .iter()
-                                .map(|msg| render_message(app, msg, running, cx)),
-                        ),
-                ),
-        )
-        .when(!queued.is_empty(), |d| {
-            d.child(
+        .unwrap_or("coding")
+        .to_owned();
+    let text_only = matches!(provider.as_str(), "ollama" | "local" | "api");
+    let can_send = !app.composer.read(cx).text().trim().is_empty() || !app.attachments.is_empty();
+
+    let composer_meta = ComposerMeta {
+        session_id: session_id.clone(),
+        provider: provider.clone(),
+        model_label,
+        mode_id,
+        mode_label,
+        modes,
+        efforts,
+        current_effort,
+        chat_kind: chat_kind.clone(),
+        ultracode: session.options.ultracode.unwrap_or(false),
+        supports_direct: meta.supports_direct,
+        supports_ultracode: meta.supports_ultracode,
+        text_only,
+        cwd_short: short_path(&session.cwd),
+        msg_count: session.messages.len(),
+        running,
+        active_run_id,
+        can_send,
+    };
+
+    if session.messages.is_empty() {
+        let headline = match chat_kind.as_str() {
+            "text" => "Fragen, schreiben und besprechen",
+            "image" => "Bilder erzeugen und bearbeiten",
+            _ => "Mit Dateien und Werkzeugen am Projekt arbeiten",
+        };
+        return div()
+            .relative()
+            .size_full()
+            .flex()
+            .min_h_0()
+            .child(
                 div()
-                    .w_full()
-                    .px(px(20.0))
-                    .pb(px(6.0))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(px(16.0))
+                    .pb(px(64.0))
                     .flex()
+                    .flex_col()
+                    .items_center()
                     .justify_center()
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(820.0))
-                            .p(px(8.0))
-                            .rounded(theme.radius_sm)
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(
+                            .mb(px(28.0))
+                            .text_size(px(24.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(headline),
+                    )
+                    .child(render_composer_block(app, &composer_meta, true, cx))
+                    .when(
+                        chat_kind == "coding" && !text_only && !composer_meta.cwd_short.is_empty(),
+                        |d| {
+                            d.child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.subtle)
-                                    .child(SharedString::from(format!(
-                                        "Warteschlange ({})",
-                                        queued.len()
-                                    ))),
-                            )
-                            .children(queued.into_iter().map(|item| {
-                                let sid_rm = session_id.clone();
-                                let qid = item.id.clone();
-                                div()
-                                    .w_full()
+                                    .id("empty-chat-cwd-pill")
+                                    .mt(px(16.0))
+                                    .px(px(12.0))
+                                    .py(px(5.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(with_alpha(theme.surface, 0.60))
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(theme.overlay)
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(12.0))
+                                    .gap(px(7.0))
+                                    .text_size(px(12.5))
+                                    .text_color(theme.muted)
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.border_color(theme.border_strong)
+                                            .bg(theme.hover)
                                             .text_color(theme.text)
-                                            .truncate()
-                                            .child(SharedString::from(item.text)),
-                                    )
-                                    .child(
-                                        btn_ghost(theme)
-                                            .id(SharedString::from(format!("q-rm-{qid}")))
-                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                                if let Some(list) =
-                                                    this.store.queued.get_mut(&sid_rm)
-                                                {
-                                                    list.retain(|q| q.id != qid);
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .child("✕"),
-                                    )
-                            })),
+                                    })
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.pick_cwd_for_active_chat(cx);
+                                    }))
+                                    .child(icon("folder", 14.0, theme.subtle))
+                                    .child(SharedString::from(composer_meta.cwd_short.clone())),
+                            )
+                        },
                     ),
             )
-        })
+            .when(app.store.options_open, |d| {
+                d.child(render_options_panel(app, &session_id, cx))
+            })
+            .into_any_element();
+    }
+
+    let last_idx = session.messages.len().saturating_sub(1);
+
+    div()
+        .relative()
+        .size_full()
+        .flex()
+        .min_h_0()
         .child(
             div()
-                .w_full()
-                .px(px(20.0))
-                .pb(px(14.0))
-                .pt(px(4.0))
+                .flex_1()
+                .min_w_0()
+                .h_full()
                 .flex()
                 .flex_col()
-                .items_center()
-                .gap(px(6.0))
-                .flex_shrink_0()
-                .when(app.mode_popover_open && !modes.is_empty(), |d| {
-                    let prov_clone = provider.clone();
+                .min_h_0()
+                .child(
+                    div()
+                        .id("chat-messages-scroll")
+                        .track_scroll(&app.chat_scroll)
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .px(px(16.0))
+                        .py(px(24.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(1024.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(24.0))
+                                .children(session.messages.iter().enumerate().map(|(i, msg)| {
+                                    let is_live = running && i == last_idx;
+                                    render_message(app, msg, is_live, cx)
+                                })),
+                        ),
+                )
+                .when(!queued.is_empty(), |d| {
                     d.child(
                         div()
                             .w_full()
-                            .max_w(px(820.0))
-                            .p(px(8.0))
-                            .rounded(theme.radius)
-                            .bg(theme.overlay)
-                            .border_1()
-                            .border_color(theme.border_strong)
+                            .px(px(16.0))
+                            .pb(px(6.0))
                             .flex()
-                            .flex_wrap()
-                            .gap(px(6.0))
-                            .children(modes.iter().map(|choice| {
-                                let selected = choice.id == mode_id;
-                                let p = prov_clone.clone();
-                                let cid = choice.id;
+                            .justify_center()
+                            .child(
                                 div()
-                                    .id(SharedString::from(format!("mode-choice-{cid}")))
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .rounded(theme.radius_sm)
-                                    .cursor_pointer()
-                                    .bg(if selected {
-                                        theme.accent_soft
-                                    } else {
-                                        theme.surface
-                                    })
+                                    .w_full()
+                                    .max_w(px(1024.0))
+                                    .p(px(8.0))
+                                    .rounded(theme.radius)
+                                    .bg(theme.surface)
                                     .border_1()
-                                    .border_color(if selected {
-                                        theme.accent
-                                    } else {
-                                        theme.border
-                                    })
-                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                        this.store.update_active_options(|opts| {
-                                            apply_mode_patch(&p, cid, opts);
-                                        });
-                                        this.mode_popover_open = false;
-                                        cx.notify();
-                                    }))
+                                    .border_color(theme.border)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.0))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if selected {
-                                                theme.accent
-                                            } else {
-                                                theme.text
-                                            })
-                                            .child(choice.label),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.subtle)
-                                            .child(choice.hint),
+                                            .child(SharedString::from(format!(
+                                                "Warteschlange ({})",
+                                                queued.len()
+                                            ))),
                                     )
-                            })),
+                                    .children(queued.into_iter().map(|item| {
+                                        let sid_rm = session_id.clone();
+                                        let qid = item.id.clone();
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .px(px(8.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .bg(theme.overlay)
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(px(12.0))
+                                                    .text_color(theme.text)
+                                                    .truncate()
+                                                    .child(SharedString::from(item.text)),
+                                            )
+                                            .child(
+                                                icon_btn(theme, 22.0)
+                                                    .id(SharedString::from(format!("q-rm-{qid}")))
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            if let Some(list) =
+                                                                this.store.queued.get_mut(&sid_rm)
+                                                            {
+                                                                list.retain(|q| q.id != qid);
+                                                            }
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child(icon("x", 12.0, theme.subtle)),
+                                            )
+                                    })),
+                            ),
                     )
                 })
-                .when(app.effort_popover_open && !efforts.is_empty(), |d| {
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(16.0))
+                        .pb(px(14.0))
+                        .pt(px(4.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .flex_shrink_0()
+                        .child(render_composer_block(app, &composer_meta, false, cx)),
+                ),
+        )
+        .when(app.store.options_open, |d| {
+            d.child(render_options_panel(app, &session_id, cx))
+        })
+        .into_any_element()
+}
+
+fn render_composer_block(
+    app: &QuorumApp,
+    meta: &ComposerMeta,
+    centered: bool,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let max_width = if centered { px(768.0) } else { px(1024.0) };
+    let (chat_ico, chat_label) = match meta.chat_kind.as_str() {
+        "text" => ("message-square", "Text"),
+        "image" => ("image", "Bild"),
+        _ => ("code-2", "Coding"),
+    };
+    let mode_ico = match meta.mode_id {
+        "plan" | "review" => "map",
+        "full" => "zap",
+        "ask" => "message-circle-question",
+        _ => "shield-check",
+    };
+    let effort_label = effort_display_name(&meta.current_effort);
+    let tune_label = if meta.ultracode {
+        if meta.efforts.is_empty() {
+            "Ultracode".to_owned()
+        } else {
+            format!("{effort_label} · Ultracode")
+        }
+    } else {
+        effort_label.to_owned()
+    };
+    let show_tune = !meta.efforts.is_empty() || meta.supports_ultracode;
+
+    div()
+        .w_full()
+        .max_w(max_width)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .when(app.chat_mode_popover_open, |d| {
+            d.child(render_chat_mode_popover(app, &meta.chat_kind, cx))
+        })
+        .when(app.mode_popover_open && !meta.modes.is_empty(), |d| {
+            d.child(render_mode_popover(app, meta, cx))
+        })
+        .when(app.effort_popover_open && show_tune, |d| {
+            d.child(render_tune_popover(app, meta, cx))
+        })
+        .child(
+            composer_shell(theme)
+                .w_full()
+                .flex()
+                .flex_col()
+                .when(!app.attachments.is_empty(), |d| {
                     d.child(
                         div()
-                            .w_full()
-                            .max_w(px(820.0))
-                            .p(px(8.0))
-                            .rounded(theme.radius)
-                            .bg(theme.overlay)
-                            .border_1()
-                            .border_color(theme.border_strong)
+                            .px(px(14.0))
+                            .pt(px(10.0))
                             .flex()
                             .flex_wrap()
                             .gap(px(6.0))
-                            .children(efforts.iter().map(|eff| {
-                                let selected = eff == &current_effort;
-                                let eff_owned = eff.clone();
+                            .children(app.attachments.iter().enumerate().map(|(i, path)| {
                                 div()
-                                    .id(SharedString::from(format!("eff-choice-{eff}")))
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(theme.radius_sm)
-                                    .cursor_pointer()
-                                    .bg(if selected {
-                                        theme.accent_soft
-                                    } else {
-                                        theme.surface
-                                    })
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded_full()
+                                    .bg(theme.surface)
                                     .border_1()
-                                    .border_color(if selected {
-                                        theme.accent
-                                    } else {
-                                        theme.border
-                                    })
-                                    .text_size(px(12.0))
-                                    .text_color(if selected { theme.accent } else { theme.text })
-                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                        let next = eff_owned.clone();
-                                        this.store.update_active_options(|opts| {
-                                            opts.effort = Some(next);
-                                        });
-                                        this.effort_popover_open = false;
-                                        cx.notify();
-                                    }))
-                                    .child(SharedString::from(eff.clone()))
+                                    .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(11.0))
+                                    .text_color(theme.muted)
+                                    .child(icon("file", 11.5, theme.subtle))
+                                    .child(SharedString::from(short_path(path)))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("att-rm-{i}")))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                if i < this.attachments.len() {
+                                                    this.attachments.remove(i);
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(icon("x", 11.0, theme.subtle)),
+                                    )
                             })),
                     )
                 })
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(820.0))
-                        .p(px(10.0))
-                        .rounded(theme.radius_lg)
-                        .bg(theme.input)
-                        .border_1()
-                        .border_color(theme.border_strong)
+                        .px(px(14.0))
+                        .pt(px(11.0))
+                        .pb(px(4.0))
+                        .child(app.composer.clone()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .border_t_1()
+                        .border_color(with_alpha(theme.border, 0.6))
+                        .px(px(10.0))
+                        .py(px(7.0))
                         .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .when(!app.attachments.is_empty(), |d| {
-                            d.child(div().flex().flex_wrap().gap(px(6.0)).children(
-                                app.attachments.iter().enumerate().map(|(i, path)| {
+                        .items_center()
+                        .gap(px(3.0))
+                        .child(
+                            icon_btn(theme, 28.0)
+                                .id("composer-attach-btn")
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.pick_attachments(cx);
+                                }))
+                                .child(icon("paperclip", 14.5, theme.muted)),
+                        )
+                        .when(!meta.text_only, |row| {
+                            row.child(
+                                btn_ghost(theme)
+                                    .id("composer-chatmode-btn")
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .gap(px(5.0))
+                                    .bg(if app.chat_mode_popover_open {
+                                        theme.active
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.chat_mode_popover_open = !this.chat_mode_popover_open;
+                                        this.mode_popover_open = false;
+                                        this.effort_popover_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(chat_ico, 13.5, theme.muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(theme.muted)
+                                            .child(chat_label),
+                                    )
+                                    .child(icon("chevron-down", 12.0, theme.subtle)),
+                            )
+                        })
+                        .child(
+                            btn_ghost(theme)
+                                .id("composer-model-btn")
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .gap(px(6.0))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.chat_mode_popover_open = false;
+                                    this.mode_popover_open = false;
+                                    this.effort_popover_open = false;
+                                    this.open_model_picker(cx);
+                                }))
+                                .child(provider_dot(&meta.provider, 7.0))
+                                .child(
                                     div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(meta.model_label.clone())),
+                                )
+                                .child(icon("chevron-down", 12.0, theme.subtle)),
+                        )
+                        .when(
+                            meta.chat_kind == "coding" && !meta.modes.is_empty(),
+                            |row| {
+                                row.child(
+                                    btn_ghost(theme)
+                                        .id("composer-mode-btn")
                                         .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded_full()
-                                        .bg(theme.surface)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_size(px(11.0))
-                                        .text_color(theme.muted)
-                                        .child(SharedString::from(short_path(path)))
+                                        .py(px(4.0))
+                                        .gap(px(5.0))
+                                        .bg(if app.mode_popover_open {
+                                            theme.active
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.mode_popover_open = !this.mode_popover_open;
+                                            this.chat_mode_popover_open = false;
+                                            this.effort_popover_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child(icon(
+                                            mode_ico,
+                                            13.0,
+                                            if meta.mode_id == "full" {
+                                                theme.warn
+                                            } else {
+                                                theme.muted
+                                            },
+                                        ))
                                         .child(
                                             div()
-                                                .id(SharedString::from(format!("att-rm-{i}")))
-                                                .cursor_pointer()
-                                                .hover(|s| s.text_color(theme.bad))
-                                                .on_click(cx.listener(
-                                                    move |this, _ev, _win, cx| {
-                                                        if i < this.attachments.len() {
-                                                            this.attachments.remove(i);
-                                                            cx.notify();
-                                                        }
-                                                    },
-                                                ))
-                                                .child("✕"),
+                                                .text_size(px(12.0))
+                                                .text_color(if meta.mode_id == "full" {
+                                                    theme.warn
+                                                } else {
+                                                    theme.muted
+                                                })
+                                                .child(meta.mode_label),
                                         )
-                                }),
-                            ))
+                                        .child(icon("chevron-down", 12.0, theme.subtle)),
+                                )
+                            },
+                        )
+                        .when(show_tune, |row| {
+                            row.child(
+                                btn_ghost(theme)
+                                    .id("composer-effort-btn")
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .gap(px(5.0))
+                                    .bg(if app.effort_popover_open {
+                                        theme.active
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.effort_popover_open = !this.effort_popover_open;
+                                        this.chat_mode_popover_open = false;
+                                        this.mode_popover_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(
+                                        if meta.ultracode { "rocket" } else { "brain" },
+                                        13.0,
+                                        if meta.ultracode {
+                                            theme.accent
+                                        } else {
+                                            theme.muted
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(if meta.ultracode {
+                                                theme.accent
+                                            } else {
+                                                theme.muted
+                                            })
+                                            .child(SharedString::from(tune_label)),
+                                    )
+                                    .child(icon("chevron-down", 12.0, theme.subtle)),
+                            )
                         })
-                        .child(app.composer.clone())
+                        .child(div().flex_1())
+                        .when(meta.msg_count >= 4, |row| {
+                            let sid_compact = meta.session_id.clone();
+                            row.child(
+                                icon_btn(theme, 28.0)
+                                    .id("composer-compact-btn")
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.compact_chat(&sid_compact, cx);
+                                    }))
+                                    .child(icon("fold-vertical", 14.0, theme.muted)),
+                            )
+                        })
+                        .when_some(meta.active_run_id.clone(), |row, run_id| {
+                            row.child(
+                                div()
+                                    .id("composer-stop-btn")
+                                    .h(px(32.0))
+                                    .w(px(44.0))
+                                    .rounded_full()
+                                    .bg(theme.bad_soft)
+                                    .border_1()
+                                    .border_color(with_alpha(theme.bad, 0.35))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(with_alpha(theme.bad, 0.25)))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.stop_run(&run_id, cx);
+                                    }))
+                                    .child(icon("square", 13.0, theme.bad)),
+                            )
+                        })
                         .child(
                             div()
-                                .w_full()
+                                .id("composer-send-btn")
+                                .h(px(32.0))
+                                .w(px(44.0))
+                                .rounded_full()
+                                .bg(theme.accent)
                                 .flex()
                                 .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child(
-                                            btn(theme)
-                                                .id("composer-model-btn")
-                                                .px(px(9.0))
-                                                .py(px(4.0))
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.open_model_picker(cx);
-                                                }))
-                                                .child(provider_dot(&provider, 7.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.0))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .child(SharedString::from(model_label)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.0))
-                                                        .text_color(theme.subtle)
-                                                        .child("▾"),
-                                                ),
-                                        )
-                                        .when(!modes.is_empty(), |row| {
-                                            row.child(
-                                                btn_ghost(theme)
-                                                    .id("composer-mode-btn")
-                                                    .bg(theme.surface)
-                                                    .border_1()
-                                                    .border_color(theme.border)
-                                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                        this.mode_popover_open =
-                                                            !this.mode_popover_open;
-                                                        this.effort_popover_open = false;
-                                                        cx.notify();
-                                                    }))
-                                                    .child(format!("Modus: {mode_label}")),
-                                            )
-                                        })
-                                        .when(!efforts.is_empty(), |row| {
-                                            row.child(
-                                                btn_ghost(theme)
-                                                    .id("composer-effort-btn")
-                                                    .bg(theme.surface)
-                                                    .border_1()
-                                                    .border_color(theme.border)
-                                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                        this.effort_popover_open =
-                                                            !this.effort_popover_open;
-                                                        this.mode_popover_open = false;
-                                                        cx.notify();
-                                                    }))
-                                                    .child(format!("Effort: {current_effort}")),
-                                            )
-                                        })
-                                        .when(meta.supports_direct, |row| {
-                                            row.child(
-                                                btn_ghost(theme)
-                                                    .id("composer-chatmode-btn")
-                                                    .bg(if chat_mode == "direct" {
-                                                        theme.accent_soft
-                                                    } else {
-                                                        theme.surface
-                                                    })
-                                                    .text_color(if chat_mode == "direct" {
-                                                        theme.accent
-                                                    } else {
-                                                        theme.muted
-                                                    })
-                                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                        this.store.update_active_options(|opts| {
-                                                            let next = if opts.chat_mode.as_deref()
-                                                                == Some("direct")
-                                                            {
-                                                                "agent"
-                                                            } else {
-                                                                "direct"
-                                                            };
-                                                            opts.chat_mode = Some(next.to_owned());
-                                                        });
-                                                        cx.notify();
-                                                    }))
-                                                    .child(if chat_mode == "direct" {
-                                                        "Direkt"
-                                                    } else {
-                                                        "Agent"
-                                                    }),
-                                            )
-                                        })
-                                        .when(meta.supports_ultracode, |row| {
-                                            row.child(
-                                                btn_ghost(theme)
-                                                    .id("composer-ultracode-btn")
-                                                    .bg(if ultracode {
-                                                        theme.accent_soft
-                                                    } else {
-                                                        theme.surface
-                                                    })
-                                                    .text_color(if ultracode {
-                                                        theme.accent
-                                                    } else {
-                                                        theme.muted
-                                                    })
-                                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                        this.store.update_active_options(|opts| {
-                                                            opts.ultracode = Some(
-                                                                !opts.ultracode.unwrap_or(false),
-                                                            );
-                                                        });
-                                                        cx.notify();
-                                                    }))
-                                                    .child("Ultra"),
-                                            )
-                                        })
-                                        .child(
-                                            btn_ghost(theme)
-                                                .id("composer-cwd-btn")
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.pick_cwd_for_active_chat(cx);
-                                                }))
-                                                .child(SharedString::from(format!(
-                                                    "📁 {}",
-                                                    if cwd_short.is_empty() {
-                                                        "Ordner"
-                                                    } else {
-                                                        &cwd_short
-                                                    }
-                                                ))),
-                                        )
-                                        .child(
-                                            btn_ghost(theme)
-                                                .id("composer-attach-btn")
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.pick_attachments(cx);
-                                                }))
-                                                .child("📎"),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .when_some(active_run_id, |d, run_id| {
-                                            d.child(
-                                                btn_danger(theme)
-                                                    .id("composer-stop-btn")
-                                                    .on_click(cx.listener(
-                                                        move |this, _ev, _win, cx| {
-                                                            this.stop_run(&run_id, cx);
-                                                        },
-                                                    ))
-                                                    .child(tr(lang, "Stoppen")),
-                                            )
-                                        })
-                                        .child(
-                                            btn_primary(theme)
-                                                .id("composer-send-btn")
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.submit_composer(cx);
-                                                }))
-                                                .child(if running {
-                                                    tr(lang, "Einreihen")
-                                                } else {
-                                                    tr(lang, "Senden")
-                                                }),
-                                        ),
-                                ),
+                                .justify_center()
+                                .cursor_pointer()
+                                .when(!meta.can_send, |d| d.opacity(0.38))
+                                .when(meta.can_send, |d| d.hover(|s| s.opacity(0.92)))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.submit_composer(cx);
+                                }))
+                                .child(icon(
+                                    if meta.running && meta.supports_direct {
+                                        "send"
+                                    } else if meta.running {
+                                        "plus"
+                                    } else {
+                                        "arrow-up"
+                                    },
+                                    16.0,
+                                    theme.accent_fg,
+                                )),
                         ),
                 ),
         )
         .into_any_element()
 }
 
-fn render_empty_chat_hero(
+fn render_chat_mode_popover(
     app: &QuorumApp,
-    provider: &str,
-    model_label: &str,
-    cwd_short: &str,
+    current: &str,
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
-    let prompts = [
-        "Analysiere dieses Projekt und gib mir einen Architektur-Überblick.",
-        "Finde Performance-Engpässe und schlage konkrete Optimierungen vor.",
-        "Prüfe Git-Status, offene Änderungen und mögliche Bugs.",
+    let items = [
+        (
+            "text",
+            "message-square",
+            "Text",
+            "Nur Gespräch ohne Projektzugriff",
+        ),
+        (
+            "coding",
+            "code-2",
+            "Coding",
+            "Mit Dateien, Shell und Werkzeugen",
+        ),
+        (
+            "image",
+            "image",
+            "Bildgenerierung",
+            "Bilder erzeugen und bearbeiten",
+        ),
     ];
 
-    div()
-        .w_full()
-        .py(px(48.0))
+    island_float(theme)
+        .w(px(270.0))
+        .p(px(5.0))
+        .rounded(theme.radius)
         .flex()
         .flex_col()
-        .items_center()
-        .gap(px(14.0))
-        .child(quorum_logo(44.0))
+        .gap(px(2.0))
+        .children(items.into_iter().map(|(id, ico, label, hint)| {
+            let selected = id == current;
+            div()
+                .id(SharedString::from(format!("chatkind-{id}")))
+                .w_full()
+                .px(px(9.0))
+                .py(px(7.0))
+                .rounded(theme.radius_sm)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .bg(if selected {
+                    theme.active
+                } else {
+                    gpui::transparent_black()
+                })
+                .hover(|s| s.bg(theme.hover))
+                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                    this.store.update_active_options(|opts| {
+                        opts.chat_mode = Some(id.to_owned());
+                    });
+                    this.chat_mode_popover_open = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(
+                            ico,
+                            14.0,
+                            if selected { theme.accent } else { theme.muted },
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(theme.subtle)
+                                        .child(hint),
+                                ),
+                        ),
+                )
+                .when(selected, |row| row.child(icon("check", 13.0, theme.accent)))
+        }))
+        .into_any_element()
+}
+
+fn render_mode_popover(
+    app: &QuorumApp,
+    meta: &ComposerMeta,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let prov = meta.provider.clone();
+
+    island_float(theme)
+        .w(px(270.0))
+        .p(px(5.0))
+        .rounded(theme.radius)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .children(meta.modes.iter().map(|choice| {
+            let selected = choice.id == meta.mode_id;
+            let p = prov.clone();
+            let cid = choice.id;
+            let ico = match cid {
+                "plan" | "review" => "map",
+                "full" => "zap",
+                "ask" => "message-circle-question",
+                _ => "shield-check",
+            };
+            div()
+                .id(SharedString::from(format!("mode-choice-{cid}")))
+                .w_full()
+                .px(px(9.0))
+                .py(px(6.0))
+                .rounded(theme.radius_sm)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .bg(if selected {
+                    theme.active
+                } else {
+                    gpui::transparent_black()
+                })
+                .hover(|s| s.bg(theme.hover))
+                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                    this.store.update_active_options(|opts| {
+                        apply_mode_patch(&p, cid, opts);
+                    });
+                    this.mode_popover_open = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(
+                            ico,
+                            13.5,
+                            if cid == "full" {
+                                theme.warn
+                            } else if selected {
+                                theme.accent
+                            } else {
+                                theme.muted
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(choice.label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(theme.subtle)
+                                        .child(choice.hint),
+                                ),
+                        ),
+                )
+                .when(selected, |row| row.child(icon("check", 13.0, theme.accent)))
+        }))
+        .child(div().my(px(3.0)).child(h_divider(theme)))
         .child(
             div()
-                .text_size(px(19.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child("Womit sollen wir starten?"),
-        )
-        .child(
-            div()
+                .id("mode-open-cli-options")
+                .w_full()
+                .px(px(9.0))
+                .py(px(6.0))
+                .rounded(theme.radius_sm)
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(badge(
-                    theme,
-                    format!("{} · {model_label}", provider_meta(provider).name),
-                    theme.accent,
-                    theme.accent_soft,
-                ))
-                .when(!cwd_short.is_empty(), |d| {
-                    d.child(badge(
-                        theme,
-                        format!("📁 {cwd_short}"),
-                        theme.muted,
-                        theme.surface,
-                    ))
-                }),
-        )
-        .child(
-            div()
-                .w_full()
-                .max_w(px(620.0))
-                .pt(px(8.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .children(prompts.into_iter().enumerate().map(|(i, sample)| {
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.hover))
+                .on_click(cx.listener(|this, _ev, _win, cx| {
+                    this.mode_popover_open = false;
+                    this.store.options_open = true;
+                    cx.notify();
+                }))
+                .child(icon("sliders-horizontal", 13.0, theme.muted))
+                .child(
                     div()
-                        .id(SharedString::from(format!("quick-prompt-{i}")))
-                        .w_full()
-                        .px(px(12.0))
-                        .py(px(9.0))
-                        .rounded(theme.radius)
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_size(px(12.5))
+                        .text_size(px(12.0))
                         .text_color(theme.muted)
-                        .cursor_pointer()
-                        .hover(|s| {
-                            s.bg(theme.hover)
-                                .border_color(theme.border_strong)
-                                .text_color(theme.text)
-                        })
-                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            this.composer.update(cx, |input, cx| {
-                                input.set_text(sample, cx);
-                            });
-                            this.submit_composer(cx);
-                        }))
-                        .child(sample)
-                })),
+                        .child("Weitere CLI-Optionen …"),
+                ),
         )
         .into_any_element()
+}
+
+fn render_tune_popover(
+    app: &QuorumApp,
+    meta: &ComposerMeta,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+
+    island_float(theme)
+        .w(px(280.0))
+        .p(px(10.0))
+        .rounded(theme.radius)
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .when(!meta.efforts.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.subtle)
+                            .child("DENKTIEFE (EFFORT)"),
+                    )
+                    .child(div().flex().flex_wrap().gap(px(4.0)).children(
+                        meta.efforts.iter().map(|eff| {
+                            let selected = eff == &meta.current_effort;
+                            let eff_owned = eff.clone();
+                            div()
+                                .id(SharedString::from(format!("eff-choice-{eff}")))
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .rounded(theme.radius_sm)
+                                .cursor_pointer()
+                                .bg(if selected {
+                                    theme.accent_soft
+                                } else {
+                                    theme.surface
+                                })
+                                .border_1()
+                                .border_color(if selected { theme.accent } else { theme.border })
+                                .text_size(px(11.5))
+                                .font_weight(if selected {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if selected { theme.accent } else { theme.text })
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    let next = eff_owned.clone();
+                                    this.store.update_active_options(|opts| {
+                                        opts.effort = Some(next);
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(effort_display_name(eff))
+                        }),
+                    )),
+            )
+        })
+        .when(meta.supports_ultracode, |d| {
+            d.child(h_divider(theme)).child(
+                div()
+                    .id("tune-ultracode-toggle")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                        this.store.update_active_options(|opts| {
+                            opts.ultracode = Some(!opts.ultracode.unwrap_or(false));
+                        });
+                        cx.notify();
+                    }))
+                    .child(toggle_pill(theme, meta.ultracode))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(icon("rocket", 12.5, theme.accent))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .child("Ultracode"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.subtle)
+                                    .child("Erweiterte Code-Analyse & Planung"),
+                            ),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+fn effort_display_name(raw: &str) -> &'static str {
+    match raw {
+        "low" => "Niedrig",
+        "medium" => "Mittel",
+        "high" => "Hoch",
+        "xhigh" => "Extra hoch",
+        "max" => "Maximum",
+        _ => "Auto",
+    }
 }
 
 fn render_message(
     app: &QuorumApp,
     msg: &Message,
-    session_running: bool,
+    live: bool,
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
@@ -677,15 +1018,25 @@ fn render_message(
             .justify_end()
             .child(
                 div()
-                    .max_w(px(640.0))
-                    .px(px(14.0))
+                    .max_w(px(760.0))
+                    .px(px(16.0))
                     .py(px(10.0))
-                    .rounded(theme.radius_lg)
-                    .bg(with_alpha(theme.accent, 0.16))
+                    .rounded_tl(px(16.0))
+                    .rounded_tr(px(16.0))
+                    .rounded_bl(px(16.0))
+                    .rounded_br(px(6.0))
+                    .bg(theme.surface)
                     .border_1()
-                    .border_color(with_alpha(theme.accent, 0.30))
-                    .text_size(px(13.5))
-                    .line_height(px(20.0))
+                    .border_color(with_alpha(theme.border_strong, 0.70))
+                    .shadow(vec![BoxShadow {
+                        color: theme.sheen,
+                        offset: point(px(0.0), px(1.0)),
+                        blur_radius: px(0.0),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    }])
+                    .text_size(px(14.0))
+                    .line_height(px(22.0))
                     .text_color(theme.text)
                     .child(SharedString::from(user_text)),
             )
@@ -693,62 +1044,44 @@ fn render_message(
     }
 
     let prov = msg.provider.as_deref().unwrap_or("claude");
-    let label = msg
-        .model
-        .clone()
-        .unwrap_or_else(|| provider_meta(prov).name.to_owned());
+    let prov_name = provider_meta(prov).name;
 
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(px(8.0))
+                .child(provider_mark(prov, 12.0))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .child(provider_dot(prov, 7.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.muted)
-                                .child(SharedString::from(label)),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.subtle)
-                        .child(SharedString::from(format_ago(msg.created_at))),
+                        .child(prov_name),
                 ),
         )
         .when_some(msg.compaction.as_ref(), |d, comp| {
             d.child(render_compaction(theme, comp))
         })
-        .when(
-            msg.blocks.is_empty() && msg.error.is_none() && session_running,
-            |d| {
-                d.child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.subtle)
-                        .child(tr(lang, "Denkt nach …")),
-                )
-            },
-        )
+        .when(msg.blocks.is_empty() && msg.error.is_none() && live, |d| {
+            d.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme.subtle)
+                    .child(tr(lang, "Denkt nach …")),
+            )
+        })
         .children(msg.blocks.iter().enumerate().map(|(bi, block)| {
             let key = format!("{}-{bi}", msg.id);
             let expanded = app.store.expanded_thinking.contains(&key);
             let toggle_key = key.clone();
             let entity = cx.entity().downgrade();
-            render_block(theme, lang, block, key, expanded, move |_win, cx| {
+            render_block(theme, lang, block, key, expanded, live, move |_win, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if !this.store.expanded_thinking.remove(&toggle_key) {
                         this.store.expanded_thinking.insert(toggle_key.clone());
@@ -761,13 +1094,13 @@ fn render_message(
             d.child(
                 div()
                     .w_full()
-                    .px(px(11.0))
-                    .py(px(8.0))
-                    .rounded(theme.radius_sm)
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .rounded(theme.radius)
                     .bg(theme.bad_soft)
                     .border_1()
                     .border_color(with_alpha(theme.bad, 0.35))
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(theme.bad)
                     .child(SharedString::from(err)),
             )
@@ -778,7 +1111,7 @@ fn render_message(
         .into_any_element()
 }
 
-fn render_options_strip(
+fn render_options_panel(
     app: &QuorumApp,
     session_id: &str,
     cx: &mut Context<QuorumApp>,
@@ -787,72 +1120,120 @@ fn render_options_strip(
     let sid = session_id.to_owned();
 
     div()
-        .w_full()
-        .px(px(16.0))
-        .py(px(10.0))
-        .bg(theme.surface)
-        .border_b_1()
+        .w(px(360.0))
+        .h_full()
+        .flex_shrink_0()
+        .border_l_1()
         .border_color(theme.border)
+        .bg(theme.island)
         .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(10.0))
+        .flex_col()
         .child(
             div()
-                .flex_1()
-                .min_w(px(220.0))
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.subtle)
-                        .child("System-Prompt"),
-                )
-                .child(app.system_prompt_input.clone()),
-        )
-        .child(
-            div()
-                .w(px(220.0))
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.subtle)
-                        .child("Zusatz-CLI-Argumente"),
-                )
-                .child(app.extra_args_input.clone()),
-        )
-        .child(
-            div()
+                .w_full()
+                .px(px(14.0))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(theme.border)
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .pt(px(14.0))
+                .justify_between()
                 .child(
-                    btn(theme)
-                        .id("opt-save-btn")
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            let sp = this.system_prompt_input.read(cx).text().trim().to_owned();
-                            let ea = this.extra_args_input.read(cx).text().trim().to_owned();
-                            this.store.update_active_options(|opts| {
-                                opts.system_prompt = if sp.is_empty() { None } else { Some(sp) };
-                                opts.extra_args = if ea.is_empty() { None } else { Some(ea) };
-                            });
-                            this.set_toast("Chat-Optionen gespeichert.", cx);
-                        }))
-                        .child("Übernehmen"),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .child(icon("sliders-horizontal", 14.0, theme.muted))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child("CLI-Optionen"),
+                        ),
                 )
                 .child(
-                    btn(theme)
-                        .id("opt-compact-btn")
-                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            this.compact_chat(&sid, cx);
+                    icon_btn(theme, 26.0)
+                        .id("opt-panel-close")
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.store.options_open = false;
+                            cx.notify();
                         }))
-                        .child("Kompaktieren"),
+                        .child(icon("x", 13.5, theme.muted)),
+                ),
+        )
+        .child(
+            div()
+                .id("opt-panel-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.muted)
+                                .child("System-Prompt"),
+                        )
+                        .child(app.system_prompt_input.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.muted)
+                                .child("Zusätzliche CLI-Argumente"),
+                        )
+                        .child(app.extra_args_input.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            btn_primary(theme)
+                                .id("opt-save-btn")
+                                .flex_1()
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    let sp = this.system_prompt_input.read(cx).text().to_owned();
+                                    let ea = this.extra_args_input.read(cx).text().to_owned();
+                                    if let Some(s) =
+                                        this.store.data.sessions.iter_mut().find(|s| s.id == sid)
+                                    {
+                                        s.options.system_prompt =
+                                            if sp.trim().is_empty() { None } else { Some(sp) };
+                                        s.options.extra_args =
+                                            if ea.trim().is_empty() { None } else { Some(ea) };
+                                        this.store.dirty_profile = true;
+                                    }
+                                    this.set_toast("CLI-Optionen gespeichert.", cx);
+                                }))
+                                .child("Übernehmen"),
+                        )
+                        .child(
+                            btn(theme)
+                                .id("opt-pick-cwd")
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.pick_cwd_for_active_chat(cx);
+                                }))
+                                .child(icon("folder", 13.0, theme.muted))
+                                .child("Ordner"),
+                        ),
                 ),
         )
         .into_any_element()
@@ -863,11 +1244,13 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
         return div().into_any_element();
     }
     let theme = &app.theme;
+    let lang = app.lang;
+
     div()
         .id("import-modal-backdrop")
         .absolute()
         .inset_0()
-        .bg(with_alpha(theme.base, 0.6))
+        .bg(with_alpha(theme.base, 0.55))
         .flex()
         .items_center()
         .justify_center()
@@ -877,63 +1260,87 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
         }))
         .child(
             island_float(theme)
-                .id("import-modal-box")
-                .w(px(600.0))
-                .max_h(px(520.0))
-                .p(px(16.0))
+                .id("import-modal-card")
+                .w(px(640.0))
+                .h(px(480.0))
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .overflow_hidden()
                 .on_click(|_ev, _win, cx| cx.stop_propagation())
                 .child(
                     div()
+                        .w_full()
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .border_b_1()
+                        .border_color(theme.border)
                         .flex()
                         .items_center()
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(icon("download", 15.0, theme.accent))
                                 .child(
-                                    "Verläufe importieren (Claude · Codex · Antigravity · Kimi)",
+                                    div()
+                                        .text_size(px(14.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(tr(lang, "Sessions importieren")),
                                 ),
                         )
                         .child(
-                            btn_ghost(theme)
-                                .id("import-close")
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.store.import_modal_open = false;
-                                    cx.notify();
-                                }))
-                                .child("✕"),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    btn(theme)
+                                        .id("import-refresh-btn")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.open_import_modal(cx);
+                                        }))
+                                        .child(icon("refresh-cw", 12.5, theme.muted))
+                                        .child("Aktualisieren"),
+                                )
+                                .child(
+                                    icon_btn(theme, 28.0)
+                                        .id("import-close-btn")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.store.import_modal_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child(icon("x", 14.0, theme.muted)),
+                                ),
                         ),
                 )
                 .child(
                     div()
-                        .id("import-entries-scroll")
+                        .id("import-list-scroll")
                         .flex_1()
-                        .min_h(px(220.0))
-                        .max_h(px(380.0))
+                        .min_h_0()
+                        .p(px(12.0))
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .gap(px(5.0))
+                        .gap(px(6.0))
                         .when(app.store.import_entries.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .p(px(16.0))
+                                    .p(px(20.0))
                                     .text_size(px(12.5))
                                     .text_color(theme.subtle)
-                                    .child("Keine externen Sitzungen gefunden."),
+                                    .child("Keine importierbaren externen CLI-Sitzungen gefunden."),
                             )
                         })
-                        .children(app.store.import_entries.iter().take(60).map(|entry| {
-                            let entry_clone = entry.clone();
+                        .children(app.store.import_entries.iter().map(|entry| {
+                            let entry_owned = entry.clone();
                             div()
                                 .w_full()
-                                .px(px(10.0))
-                                .py(px(8.0))
+                                .px(px(12.0))
+                                .py(px(9.0))
                                 .rounded(theme.radius_sm)
                                 .bg(theme.surface)
                                 .border_1()
@@ -944,12 +1351,12 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                 .gap(px(10.0))
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.0))
-                                        .child(provider_dot(&entry.provider, 7.0))
+                                        .gap(px(10.0))
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(provider_mark(&entry.provider, 13.0))
                                         .child(
                                             div()
                                                 .flex()
@@ -958,6 +1365,7 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                                 .child(
                                                     div()
                                                         .text_size(px(12.5))
+                                                        .font_weight(FontWeight::MEDIUM)
                                                         .text_color(theme.text)
                                                         .truncate()
                                                         .child(SharedString::from(
@@ -969,20 +1377,22 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                                         .text_size(px(11.0))
                                                         .text_color(theme.subtle)
                                                         .truncate()
-                                                        .child(SharedString::from(
-                                                            entry.cwd.clone(),
-                                                        )),
+                                                        .child(SharedString::from(format!(
+                                                            "{} · {}",
+                                                            short_path(&entry.cwd),
+                                                            format_ago(entry.updated_at)
+                                                        ))),
                                                 ),
                                         ),
                                 )
                                 .child(
-                                    btn(theme)
+                                    btn_primary(theme)
                                         .id(SharedString::from(format!(
-                                            "import-one-{}",
-                                            entry.session_id
+                                            "imp-btn-{}-{}",
+                                            entry.provider, entry.session_id
                                         )))
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                            this.import_single_entry(&entry_clone, cx);
+                                            this.import_single_entry(&entry_owned, cx);
                                         }))
                                         .child("Importieren"),
                                 )

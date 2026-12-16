@@ -1,6 +1,7 @@
 use crate::app::QuorumApp;
 use crate::state::catalog::{PROVIDER_ORDER, cli_commands, provider_meta};
-use crate::ui::brand::provider_dot;
+use crate::ui::brand::{provider_dot, provider_mark};
+use crate::ui::icons::icon;
 use crate::ui::primitives::{badge, btn, btn_primary, section_card};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 
@@ -22,7 +23,7 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
         .id("tools-view-scroll")
         .size_full()
         .overflow_y_scroll()
-        .p(px(20.0))
+        .p(px(24.0))
         .flex()
         .flex_col()
         .items_center()
@@ -32,7 +33,7 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                 .max_w(px(860.0))
                 .flex()
                 .flex_col()
-                .gap(px(14.0))
+                .gap(px(16.0))
                 .child(div().flex().flex_wrap().gap(px(6.0)).children(
                     PROVIDER_ORDER.iter().take(5).map(|&pid| {
                         let pm = provider_meta(pid);
@@ -64,8 +65,8 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.0))
-                                        .child(provider_dot(active_provider, 8.0))
+                                        .gap(px(10.0))
+                                        .child(provider_mark(active_provider, 16.0))
                                         .child(
                                             div()
                                                 .text_size(px(15.0))
@@ -90,7 +91,8 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
                                             this.detect_providers(cx);
                                         }))
-                                        .child("↻ Neu erkennen"),
+                                        .child(icon("refresh-cw", 13.0, theme.muted))
+                                        .child("Neu erkennen"),
                                 ),
                         )
                         .child(
@@ -115,6 +117,7 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                                         this.run_cli_tool(&prov, args.clone(), cx);
                                     }))
+                                    .child(icon("terminal", 12.5, theme.muted))
                                     .child(cmd.label)
                             }),
                         )),
@@ -123,10 +126,17 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                     section_card(theme)
                         .child(
                             div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child("Eigener CLI-Befehl & Ausgabe"),
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(icon("square-terminal", 14.0, theme.muted))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child("Eigener CLI-Befehl & Ausgabe"),
+                                ),
                         )
                         .child(
                             div()
@@ -146,6 +156,7 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                             let prov = this.tools_provider.clone();
                                             this.run_cli_tool(&prov, args, cx);
                                         }))
+                                        .child(icon("play", 12.5, theme.accent_fg))
                                         .child("Ausführen"),
                                 ),
                         )

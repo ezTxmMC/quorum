@@ -2,7 +2,8 @@ use crate::state::catalog::{enabled_providers, models_for_provider, provider_met
 use crate::state::models::{ModelInfo, ProviderStatus};
 use crate::theme::{Theme, with_alpha};
 use crate::ui::brand::provider_dot;
-use crate::ui::primitives::{btn_ghost, island_float};
+use crate::ui::icons::icon;
+use crate::ui::primitives::{icon_btn, island_float, status_dot};
 use crate::ui::text_input::TextInput;
 use gpui::{AnyElement, Entity, FontWeight, SharedString, div, prelude::*, px};
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ pub struct ModelPickerProps<'a> {
     pub hidden_models: &'a HashMap<String, Vec<String>>,
     pub statuses: &'a HashMap<String, ProviderStatus>,
     pub show_older: bool,
+    pub show_hidden: bool,
     pub search_input: Entity<TextInput>,
     pub query: &'a str,
 }
@@ -29,6 +31,8 @@ pub fn render_model_picker(
     on_pick_model: impl Fn(String, String, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
     on_toggle_hide_model: impl Fn(String, String, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
     on_toggle_older: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_toggle_show_hidden: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_open_manage: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let theme = props.theme;
     let providers = enabled_providers(props.provider_order, props.disabled_providers);
@@ -37,13 +41,21 @@ pub fn render_model_picker(
     let all_models =
         all_models_including_hidden(props.selected_provider, props.statuses, props.show_older);
     let hidden_for_provider = props.hidden_models.get(props.selected_provider);
+    let hidden_count = all_models
+        .iter()
+        .filter(|m| hidden_for_provider.is_some_and(|list| list.iter().any(|h| h == &m.id)))
+        .count();
+
     let filtered_models: Vec<(ModelInfo, bool)> = all_models
         .into_iter()
         .map(|m| {
             let hidden = hidden_for_provider.is_some_and(|list| list.iter().any(|h| h == &m.id));
             (m, hidden)
         })
-        .filter(|(m, _)| {
+        .filter(|(m, hidden)| {
+            if *hidden && !props.show_hidden && needle.is_empty() {
+                return false;
+            }
             if needle.is_empty() {
                 return true;
             }
@@ -51,11 +63,13 @@ pub fn render_model_picker(
         })
         .collect();
 
+    let selected_meta = provider_meta(props.selected_provider);
+
     div()
         .id("model-picker-backdrop")
         .absolute()
         .inset_0()
-        .bg(with_alpha(theme.base, 0.55))
+        .bg(with_alpha(theme.base, 0.45))
         .flex()
         .items_center()
         .justify_center()
@@ -63,8 +77,8 @@ pub fn render_model_picker(
         .child(
             island_float(theme)
                 .id("model-picker-dialog")
-                .w(px(640.0))
-                .h(px(460.0))
+                .w(px(460.0))
+                .rounded(theme.radius)
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -76,49 +90,35 @@ pub fn render_model_picker(
                         .items_center()
                         .gap(px(8.0))
                         .px(px(12.0))
-                        .py(px(10.0))
+                        .py(px(8.0))
                         .border_b_1()
                         .border_color(theme.border)
-                        .child(div().flex_1().child(props.search_input.clone()))
-                        .child(
-                            btn_ghost(theme)
-                                .id("picker-older-toggle")
-                                .px(px(8.0))
-                                .py(px(5.0))
-                                .bg(if props.show_older {
-                                    theme.accent_soft
-                                } else {
-                                    theme.surface
-                                })
-                                .text_color(if props.show_older {
-                                    theme.accent
-                                } else {
-                                    theme.muted
-                                })
-                                .on_click(move |_ev, win, cx| on_toggle_older(win, cx))
-                                .child("Ältere Modelle"),
-                        ),
+                        .child(icon("search", 14.0, theme.subtle))
+                        .child(div().flex_1().min_w_0().child(props.search_input.clone())),
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_h_0()
+                        .h(px(336.0))
+                        .w_full()
                         .flex()
+                        .min_h_0()
                         .child(
                             div()
                                 .id("picker-provider-col")
-                                .w(px(205.0))
+                                .w(px(164.0))
                                 .h_full()
+                                .bg(with_alpha(theme.surface, 0.40))
                                 .border_r_1()
                                 .border_color(theme.border)
-                                .p(px(8.0))
+                                .p(px(6.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(3.0))
+                                .gap(px(2.0))
                                 .overflow_y_scroll()
                                 .children(providers.into_iter().map(|pid| {
                                     let meta = provider_meta(pid);
                                     let selected = pid == props.selected_provider;
+                                    let is_active_prov = pid == props.active_provider;
                                     let installed = props
                                         .statuses
                                         .get(pid)
@@ -139,9 +139,9 @@ pub fn render_model_picker(
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .gap(px(8.0))
-                                        .px(px(9.0))
-                                        .py(px(7.0))
+                                        .gap(px(6.0))
+                                        .px(px(8.0))
+                                        .py(px(6.0))
                                         .rounded(theme.radius_sm)
                                         .cursor_pointer()
                                         .bg(if selected {
@@ -150,7 +150,7 @@ pub fn render_model_picker(
                                             gpui::transparent_black()
                                         })
                                         .hover(|s| s.bg(theme.hover))
-                                        .when(!installed, |d| d.opacity(0.55))
+                                        .when(!installed, |d| d.opacity(0.5))
                                         .on_click(move |_ev, win, cx| {
                                             cb(pid_owned.clone(), win, cx);
                                         })
@@ -158,27 +158,43 @@ pub fn render_model_picker(
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(8.0))
+                                                .gap(px(7.0))
                                                 .min_w_0()
                                                 .child(provider_dot(pid, 7.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.5))
+                                                        .text_size(px(12.0))
                                                         .font_weight(if selected {
-                                                            FontWeight::SEMIBOLD
+                                                            FontWeight::MEDIUM
                                                         } else {
                                                             FontWeight::NORMAL
                                                         })
-                                                        .text_color(theme.text)
+                                                        .text_color(if selected {
+                                                            theme.text
+                                                        } else {
+                                                            theme.muted
+                                                        })
                                                         .truncate()
                                                         .child(meta.name),
                                                 ),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.0))
-                                                .text_color(theme.subtle)
-                                                .child(SharedString::from(count.to_string())),
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .flex_shrink_0()
+                                                .when(is_active_prov, |r| {
+                                                    r.child(status_dot(theme.accent, px(5.0)))
+                                                })
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.5))
+                                                        .text_color(theme.subtle)
+                                                        .child(SharedString::from(
+                                                            count.to_string(),
+                                                        )),
+                                                ),
                                         )
                                 })),
                         )
@@ -186,17 +202,40 @@ pub fn render_model_picker(
                             div()
                                 .id("picker-model-col")
                                 .flex_1()
+                                .min_w_0()
                                 .h_full()
-                                .p(px(8.0))
+                                .p(px(6.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(3.0))
+                                .gap(px(2.0))
                                 .overflow_y_scroll()
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .pt(px(3.0))
+                                        .pb(px(6.0))
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.text)
+                                                .child(selected_meta.name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(theme.subtle)
+                                                .truncate()
+                                                .child(selected_meta.vendor),
+                                        ),
+                                )
                                 .when(filtered_models.is_empty(), |d| {
                                     d.child(
                                         div()
-                                            .p(px(16.0))
-                                            .text_size(px(12.5))
+                                            .p(px(14.0))
+                                            .text_size(px(12.0))
                                             .text_color(theme.subtle)
                                             .child("Keine Modelle gefunden."),
                                     )
@@ -205,6 +244,7 @@ pub fn render_model_picker(
                                     let is_active = props.selected_provider
                                         == props.active_provider
                                         && props.active_model == Some(model.id.as_str());
+                                    let is_legacy = model.legacy.unwrap_or(false);
                                     let select_cb = on_pick_model.clone();
                                     let hide_cb = on_toggle_hide_model.clone();
                                     let prov = props.selected_provider.to_owned();
@@ -215,7 +255,7 @@ pub fn render_model_picker(
                                         .w_full()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(4.0))
                                         .rounded(theme.radius_sm)
                                         .bg(if is_active {
                                             theme.active
@@ -231,12 +271,12 @@ pub fn render_model_picker(
                                                 )))
                                                 .flex_1()
                                                 .min_w_0()
-                                                .px(px(10.0))
-                                                .py(px(7.0))
+                                                .px(px(8.0))
+                                                .py(px(6.0))
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap(px(8.0))
+                                                .gap(px(6.0))
                                                 .cursor_pointer()
                                                 .on_click(move |_ev, win, cx| {
                                                     select_cb(prov.clone(), mid.clone(), win, cx);
@@ -244,62 +284,162 @@ pub fn render_model_picker(
                                                 .child(
                                                     div()
                                                         .flex()
-                                                        .flex_col()
+                                                        .items_center()
+                                                        .gap(px(6.0))
                                                         .min_w_0()
                                                         .child(
                                                             div()
                                                                 .text_size(px(12.5))
                                                                 .font_weight(if is_active {
-                                                                    FontWeight::SEMIBOLD
+                                                                    FontWeight::MEDIUM
                                                                 } else {
                                                                     FontWeight::NORMAL
                                                                 })
-                                                                .text_color(theme.text)
+                                                                .text_color(if is_active {
+                                                                    theme.text
+                                                                } else {
+                                                                    theme.muted
+                                                                })
                                                                 .truncate()
                                                                 .child(SharedString::from(
                                                                     model.label.clone(),
                                                                 )),
                                                         )
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(10.5))
-                                                                .text_color(theme.subtle)
-                                                                .truncate()
-                                                                .child(SharedString::from(
-                                                                    model.id.clone(),
-                                                                )),
-                                                        ),
+                                                        .when(is_legacy, |row| {
+                                                            row.child(
+                                                                div()
+                                                                    .px(px(5.0))
+                                                                    .py(px(1.0))
+                                                                    .rounded(px(4.0))
+                                                                    .bg(theme.surface)
+                                                                    .text_size(px(10.0))
+                                                                    .text_color(theme.subtle)
+                                                                    .child("Älter"),
+                                                            )
+                                                        }),
                                                 )
                                                 .when(is_active, |d| {
-                                                    d.child(
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .text_color(theme.accent)
-                                                            .child("✓"),
-                                                    )
+                                                    d.child(icon("check", 13.0, theme.accent))
                                                 }),
                                         )
                                         .child(
-                                            div()
+                                            icon_btn(theme, 24.0)
                                                 .id(SharedString::from(format!(
                                                     "hide-model-{prov_h}-{mid_h}"
                                                 )))
-                                                .px(px(7.0))
-                                                .py(px(5.0))
-                                                .mr(px(4.0))
-                                                .rounded(px(5.0))
-                                                .text_size(px(10.5))
-                                                .text_color(theme.subtle)
-                                                .cursor_pointer()
-                                                .hover(|s| {
-                                                    s.bg(theme.surface).text_color(theme.text)
-                                                })
+                                                .mr(px(2.0))
                                                 .on_click(move |_ev, win, cx| {
                                                     hide_cb(prov_h.clone(), mid_h.clone(), win, cx);
                                                 })
-                                                .child(if is_hidden { "Zeigen" } else { "Ausbl." }),
+                                                .child(icon(
+                                                    if is_hidden { "eye" } else { "eye-off" },
+                                                    12.0,
+                                                    theme.subtle,
+                                                )),
                                         )
                                 })),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .bg(with_alpha(theme.surface, 0.35))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("picker-older-toggle")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .cursor_pointer()
+                                .text_size(px(11.0))
+                                .bg(if props.show_older {
+                                    theme.accent_soft
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_color(if props.show_older {
+                                    theme.accent
+                                } else {
+                                    theme.subtle
+                                })
+                                .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                                .on_click(move |_ev, win, cx| on_toggle_older(win, cx))
+                                .child(icon(
+                                    "history",
+                                    11.5,
+                                    if props.show_older {
+                                        theme.accent
+                                    } else {
+                                        theme.subtle
+                                    },
+                                ))
+                                .child("Ältere"),
+                        )
+                        .when(hidden_count > 0 || props.show_hidden, |row| {
+                            row.child(
+                                div()
+                                    .id("picker-hidden-toggle")
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .cursor_pointer()
+                                    .text_size(px(11.0))
+                                    .bg(if props.show_hidden {
+                                        theme.accent_soft
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .text_color(if props.show_hidden {
+                                        theme.accent
+                                    } else {
+                                        theme.subtle
+                                    })
+                                    .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                                    .on_click(move |_ev, win, cx| on_toggle_show_hidden(win, cx))
+                                    .child(icon(
+                                        "eye-off",
+                                        11.5,
+                                        if props.show_hidden {
+                                            theme.accent
+                                        } else {
+                                            theme.subtle
+                                        },
+                                    ))
+                                    .child(SharedString::from(format!(
+                                        "Ausgeblendete ({hidden_count})"
+                                    ))),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("picker-manage-btn")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .cursor_pointer()
+                                .text_size(px(11.0))
+                                .text_color(theme.subtle)
+                                .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                                .on_click(move |_ev, win, cx| on_open_manage(win, cx))
+                                .child(icon("sliders-horizontal", 11.5, theme.subtle))
+                                .child("Verwalten"),
                         ),
                 ),
         )
