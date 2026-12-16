@@ -22,14 +22,15 @@ function walk(dir: string, match: (n: string) => boolean, since: number, out: Fi
 // Ergebnis je Datei zwischenspeichern: unveränderte Verläufe (gleiche Größe + mtime) werden nicht erneut gelesen.
 type ClaudeMsg = { t: string; i: number; o: number; c: number };
 type CodexFile = { days: [string, ClaudeMsg][]; limits: UsageReport['codexLimits']; limitsAt: number };
-const fileCache = new Map<string, { mtime: number; size: number; claude?: Map<string, ClaudeMsg>; codex?: CodexFile }>();
+type KimiDay = { i: number; o: number; c: number };
+const fileCache = new Map<string, { mtime: number; size: number; claude?: Map<string, ClaudeMsg>; codex?: CodexFile; kimi?: Map<string, KimiDay> }>();
 const fresh = (f: FileInfo) => { const c = fileCache.get(f.path); return c && c.mtime === f.mtime && c.size === f.size ? c : null; };
 
 /** Liest Token-Nutzung und Codex-Limits direkt aus den lokalen CLI-Verlaufsdateien (auch für Sessions außerhalb des Hubs). Läuft im Worker-Thread. */
 export async function scanUsage(): Promise<UsageReport> {
   const since = Date.now() - DAYS * 86400_000;
-  const byDay: Record<string, { claude: UsageTokens; codex: UsageTokens }> = {};
-  for (let i = 0; i < DAYS; i++) byDay[day(Date.now() - i * 86400_000)] = { claude: zero(), codex: zero() };
+  const byDay: Record<string, { claude: UsageTokens; codex: UsageTokens; kimi: UsageTokens }> = {};
+  for (let i = 0; i < DAYS; i++) byDay[day(Date.now() - i * 86400_000)] = { claude: zero(), codex: zero(), kimi: zero() };
   let limits: UsageReport['codexLimits'] = null;
   let limitsAt = 0;
 
@@ -103,6 +104,40 @@ export async function scanUsage(): Promise<UsageReport> {
         b.codex.sessions++;
       }
       prev = { i: cur.i, o: cur.o, c: cur.c };
+    }
+  }
+
+  // Kimi Code: usage.record-Einträge aus ~/.kimi-code/sessions/**/wire.jsonl
+  for (const f of walk(join(homedir(), '.kimi-code', 'sessions'), (n) => n === 'wire.jsonl', since)) {
+    let perDay = fresh(f)?.kimi;
+    if (!perDay) {
+      perDay = new Map<string, KimiDay>();
+      let content = '';
+      try { content = await readFile(f.path, 'utf8'); } catch { continue; }
+      for (const l of content.split('\n')) {
+        if (!l.includes('"usage.record"')) continue;
+        try {
+          const d = JSON.parse(l);
+          if (d.type !== 'usage.record' || !d.usage) continue;
+          const u = d.usage;
+          const ts = typeof d.time === 'number' ? d.time : f.mtime;
+          const key = day(ts);
+          const cur = perDay.get(key) ?? { i: 0, o: 0, c: 0 };
+          cur.i += (Number(u.inputOther) || 0) + (Number(u.inputCacheCreation) || 0);
+          cur.o += Number(u.output) || 0;
+          cur.c += Number(u.inputCacheRead) || 0;
+          perDay.set(key, cur);
+        } catch { /* defekte Zeile */ }
+      }
+      fileCache.set(f.path, { mtime: f.mtime, size: f.size, kimi: perDay });
+    }
+    for (const [dd, cur] of perDay.entries()) {
+      const b = byDay[dd];
+      if (!b) continue;
+      b.kimi.input += cur.i;
+      b.kimi.output += cur.o;
+      b.kimi.cached += cur.c;
+      b.kimi.sessions++;
     }
   }
 

@@ -253,6 +253,24 @@ export function UsageView() {
   }, [allStats, providers]);
 
   const lim = rep?.codexLimits;
+  const kimiTotals = useMemo(() => {
+    if (!rep) {
+      return null;
+    }
+    return rep.days.reduce(
+      (acc, d) => {
+        if (!d.kimi) {
+          return acc;
+        }
+        acc.input += d.kimi.input;
+        acc.output += d.kimi.output;
+        acc.cached += d.kimi.cached;
+        acc.sessions += d.kimi.sessions;
+        return acc;
+      },
+      { input: 0, output: 0, cached: 0, sessions: 0 },
+    );
+  }, [rep]);
   const rangeTabs: { id: TableRange; label: string }[] = [
     { id: 'month', label: t('Pro Monat') },
     { id: '3m', label: `3 ${t('Monate')}` },
@@ -291,6 +309,39 @@ export function UsageView() {
 
       <CliLimits provider="claude" />
       <CliLimits provider="antigravity" />
+
+      <section className="rounded-lumen-lg border border-edge bg-surface p-4">
+        <div className="mb-3 flex items-center gap-2">
+          <Dot id="kimi" />
+          <span className="font-medium">{PROVIDERS.kimi.name} – {t('Nutzung (14 Tage)')}</span>
+          <div className="flex-1" />
+          {kimiTotals && kimiTotals.sessions > 0 && (
+            <span className="text-[11px] text-subtle">
+              {kimiTotals.sessions} {kimiTotals.sessions === 1 ? t('Sitzung') : t('Sitzungen')}
+            </span>
+          )}
+        </div>
+        {!rep && <div className="text-muted">…</div>}
+        {rep && (!kimiTotals || (kimiTotals.input === 0 && kimiTotals.output === 0 && kimiTotals.cached === 0)) && (
+          <div className="text-muted">{t('Noch keine lokalen Kimi-Code-Verlaufsdaten in den letzten 14 Tagen.')}</div>
+        )}
+        {kimiTotals && (kimiTotals.input > 0 || kimiTotals.output > 0 || kimiTotals.cached > 0) && (
+          <div className="grid grid-cols-3 gap-4">
+            <div>
+              <div className="text-[10.5px] uppercase tracking-wide text-subtle">↑ {t('Eingabe')}</div>
+              <div className="mt-0.5 text-[18px] font-semibold tracking-tight tabular-nums">{fmt(kimiTotals.input)}</div>
+            </div>
+            <div>
+              <div className="text-[10.5px] uppercase tracking-wide text-subtle">↓ {t('Ausgabe')}</div>
+              <div className="mt-0.5 text-[18px] font-semibold tracking-tight tabular-nums">{fmt(kimiTotals.output)}</div>
+            </div>
+            <div>
+              <div className="text-[10.5px] uppercase tracking-wide text-subtle">{t('Cache')}</div>
+              <div className="mt-0.5 text-[18px] font-semibold tracking-tight tabular-nums">{fmt(kimiTotals.cached)}</div>
+            </div>
+          </div>
+        )}
+      </section>
 
       <section>
         <div className="mb-2 flex items-baseline justify-between">

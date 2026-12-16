@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
-import { describe, summarize } from '../../shared/bbmodel';
+import { describe, summarize, type BbModel } from '../../shared/bbmodel';
+import { compileThreeDModel } from './engine';
 import type { ToolId } from '../../shared/threed';
 import type { ProviderId } from '../../shared/types';
 import { dataDir } from '../store';
@@ -48,6 +49,7 @@ export function openThreeDRoutes(send: Send, binaries: () => Partial<Record<Prov
 
   return {
     '3d:list': () => listProjects(),
+    '3d:compile': (model: BbModel) => compileThreeDModel(model),
     '3d:create': (name: string) => createProject(name),
     '3d:delete': async (id: string) => {
       cancelProjectRun(id);

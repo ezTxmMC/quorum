@@ -36,6 +36,7 @@ import { OptionsPanel } from './OptionsPanel';
 import { RemoteSettingsTab } from './RemoteSettings';
 import { termBackground } from './panels/TerminalPanel';
 import { Label, Modal, Select, Toggle, cx } from './ui';
+import { useNavigate } from 'react-router-dom';
 import { UsageView } from './UsageView';
 
 const ACCENTS = ['#7c8cff', '#d97757', '#10a37f', '#4c8bf5', '#e879f9', '#f59e0b', '#22d3ee'];
@@ -1287,6 +1288,7 @@ export function SettingsModal() {
   const tab = useHub((s) => s.settingsTab);
   const version = useHub((s) => s.updaterState.currentVersion);
   const { closeSettings, openSettings } = useHub.getState();
+  const navigate = useNavigate();
   const [query, setQuery] = useState('');
 
   if (!tab) {
@@ -1354,7 +1356,15 @@ export function SettingsModal() {
           {tab === 'chat' && <ChatTab />}
           {tab === 'providers' && <ProvidersTab />}
           {tab === 'terminal' && <TerminalTab />}
-          {tab === 'remote' && <RemoteSettingsTab />}
+          {tab === 'remote' && (
+            <RemoteSettingsTab
+              variant="settings"
+              onOpenWorkspace={() => {
+                closeSettings();
+                navigate('/remote', { viewTransition: true });
+              }}
+            />
+          )}
           {tab === 'usage' && <UsageView />}
           {tab === 'updates' && <UpdatesTab />}
         </div>

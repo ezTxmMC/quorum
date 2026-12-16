@@ -233,8 +233,10 @@ export function buildDailySeries(
       }
       const cliClaude = day.claude.input + day.claude.output;
       const cliCodex = Math.max(0, day.codex.input - day.codex.cached) + day.codex.output;
+      const cliKimi = day.kimi ? day.kimi.input + day.kimi.output : 0;
       row.claude = Math.max(row.claude, cliClaude);
       row.codex = Math.max(row.codex, cliCodex);
+      row.kimi = Math.max(row.kimi, cliKimi);
     }
   }
 

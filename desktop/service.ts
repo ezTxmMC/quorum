@@ -31,8 +31,7 @@ import { gitDiff, gitStatus } from '../electron/git';
 import { listImportable, loadImportable } from '../electron/importer';
 import { scanUsage } from '../electron/usage';
 import { chatMode } from '../shared/chat-modes';
-import type { Attachment, MultiStart, Persisted, ProviderId, RunRequest } from '../shared/types';
-import { startMulti, stopMulti, stopMultiTurn } from '../electron/orchestrator';
+import type { Attachment, Persisted, ProviderId, RunRequest } from '../shared/types';
 import { createTerminal, killAllTerminals, killTerminal, listShells, resizeTerminal, writeTerminal } from '../electron/terminal';
 import { slashCommands } from '../core/ide/composer-files';
 import { openThreeDRoutes } from '../electron/3d/routes';
@@ -151,8 +150,6 @@ const routes = {
   'chat:resume-starts': () => host.resumeStarts(),
   'hub:run': launch, 'hub:cancel': (id: string) => host.cancel(id),
   'hub:inject': (id: string, text: string, attachments?: Attachment[]) => host.inject(id, text, attachments),
-  'multi:start': (m: MultiStart) => { void startMulti(m.multiId, m.config, (value) => event('multi:event', { multiId: m.multiId, event: value }), effectiveBinaries(data.settings), root); },
-  'multi:stop': stopMulti, 'multi:stop-turn': stopMultiTurn,
   'import:list': listImportable, 'import:load': loadImportable,
   'git:status': gitStatus, 'git:diff': gitDiff, 'usage:scan': scanUsage,
   'term:shells': listShells, 'term:write': writeTerminal, 'term:kill': killTerminal, 'term:resize': resizeTerminal,

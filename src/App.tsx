@@ -18,8 +18,6 @@ import { ChatPage } from '@/routes/Chat';
 import { RemotePairBanner } from '@/components/RemoteSettings';
 import { SettingsModal } from '@/components/SettingsModal';
 
-const MultiBuilder = lazy(() => import('@/routes/MultiBuilder').then((module) => ({ default: module.MultiBuilder })));
-const MultiRunPage = lazy(() => import('@/routes/MultiRun').then((module) => ({ default: module.MultiRunPage })));
 const ToolsPage = lazy(() => import('@/routes/Tools').then((module) => ({ default: module.ToolsPage })));
 const ModelsPage = lazy(() => import('@/routes/Models').then((module) => ({ default: module.ModelsPage })));
 const WorkflowsPage = lazy(() => import('@/routes/Workflows').then((module) => ({ default: module.WorkflowsPage })));
@@ -414,8 +412,6 @@ const router = createHashRouter([
     children: [
       { path: '/', element: <Home /> },
       { path: '/chat/:id', element: <ChatPage /> },
-      { path: '/multi', element: <Suspense fallback={<RouteFallback />}><MultiBuilder /></Suspense> },
-      { path: '/multi/:id', element: <Suspense fallback={<RouteFallback />}><MultiRunPage /></Suspense> },
       { path: '/tools', element: <Suspense fallback={<RouteFallback />}><ToolsPage /></Suspense> },
       { path: '/models', element: <Suspense fallback={<RouteFallback />}><ModelsPage /></Suspense> },
       { path: '/workflows', element: <Suspense fallback={<RouteFallback />}><WorkflowsPage /></Suspense> },

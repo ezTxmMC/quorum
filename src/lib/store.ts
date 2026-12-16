@@ -7,7 +7,7 @@ import { useRef } from 'react';
 import { create } from 'zustand';
 import { DEFAULT_OPTIONS, DIRECT_MESSAGES, PROVIDERS, canonicalModel, defaultDock, defaultTerminal, isTextOnly, modelChoices, selectModelOptions } from '@shared/catalog';
 import type {
-  Attachment, ChatListSettings, CliUsage, DockPos, ImportedSession, ChatSession, HubEvent, PanelId, Message, MultiConfig, MultiEvent, MultiRunRecord, Persisted, ProviderId, ProviderOptions, ProviderStatus, RunRequest, UpdateChannel, UpdateState, UsageReport,
+  Attachment, ChatListSettings, CliUsage, DockPos, ImportedSession, ChatSession, HubEvent, PanelId, Message, Persisted, ProviderId, ProviderOptions, ProviderStatus, RunRequest, UpdateChannel, UpdateState, UsageReport,
 } from '@shared/types';
 import { hub, uid } from './api';
 import { queryCliUsage } from './cliUsage';
@@ -82,14 +82,6 @@ interface State {
   threeDRevision: number;
   setThreeDProjectId: (id: string) => void;
   bumpThreeDRevision: () => void;
-
-  createMulti: (config: MultiConfig, title?: string) => string;
-  startMulti: (id: string) => void;
-  stopMulti: (id: string) => void;
-  patchMulti: (id: string, patch: Partial<MultiRunRecord>) => void;
-  deleteMulti: (id: string) => void;
-  savePreset: (name: string, config: MultiConfig) => void;
-  deletePreset: (id: string) => void;
 
   updaterState: UpdateState;
   checkUpdate: (channel?: UpdateChannel) => Promise<UpdateState>;
@@ -179,7 +171,6 @@ const fallbackList = (s: ChatSession, settings: Persisted['settings']) => (
 let autoImporting = false;
 let lastRemote: Persisted | null = null;
 let lastSavedData: Persisted | null = null;
-const localMultiIds = new Set<string>();
 /** Zeitpunkt des letzten Leseversuchs der Limit-Werte je Anbieter (auch fehlgeschlagene) – verhindert Endlos-Nachlesen. */
 const limitsTriedAt = new Map<string, number>();
 
@@ -206,8 +197,6 @@ export const useHub = create<State>((set, get) => {
     }
     mutData((d) => ({ ...d, settings: { ...d.settings, lastChat: { provider: s.provider, options: s.options } } }));
   };
-  const mutMulti = (id: string, fn: (r: MultiRunRecord) => MultiRunRecord) =>
-    mutData((d) => ({ ...d, multiRuns: d.multiRuns.map((r) => (r.id === id ? { ...fn(r), updatedAt: Date.now() } : r)) }));
 
   return {
     ready: false,
@@ -304,9 +293,7 @@ export const useHub = create<State>((set, get) => {
         const local = new Map(st.data.sessions.filter((s) => running.has(s.id)).map((s) => [s.id, s]));
         const sessions = remote.sessions.map((s) => local.get(s.id) ?? s);
         for (const [id, s] of local) if (!sessions.some((x) => x.id === id)) sessions.unshift(s);
-        const localMulti = new Map(st.data.multiRuns.filter((r) => localMultiIds.has(r.id) && r.status === 'running').map((r) => [r.id, r]));
-        const multiRuns = remote.multiRuns.map((r) => localMulti.get(r.id) ?? r);
-        const next = { ...remote, sessions, multiRuns };
+        const next = { ...remote, sessions };
         lastRemote = next; // vor den Subscribern setzen, damit das Ergebnis nicht zurückgespeichert/-gesendet wird
         lastSavedData = next;
         return { data: next };
@@ -556,33 +543,6 @@ export const useHub = create<State>((set, get) => {
       return true;
     },
 
-    createMulti(config, title) {
-      const r: MultiRunRecord = {
-        id: uid(), title: title ?? titleOf(config.goal), config, status: 'idle', stages: [], turns: [], plan: [], log: [], createdAt: Date.now(), updatedAt: Date.now(),
-      };
-      mutData((d) => ({ ...d, multiRuns: [r, ...d.multiRuns] }));
-      return r.id;
-    },
-    startMulti(id) {
-      const r = get().data.multiRuns.find((x) => x.id === id);
-      if (!r) return;
-      localMultiIds.add(id);
-      mutMulti(id, (x) => ({ ...x, status: 'running', stages: [], turns: [], plan: [], log: [], summary: undefined }));
-      get().touchProject(r.config.cwd);
-      void hub.multiStart({ multiId: id, config: r.config });
-    },
-    stopMulti(id) { void hub.multiStop(id); },
-    patchMulti(id, patch) { mutMulti(id, (r) => ({ ...r, ...patch })); },
-    deleteMulti(id) {
-      if (get().data.multiRuns.find((r) => r.id === id)?.status === 'running') void hub.multiStop(id);
-      mutData((d) => ({ ...d, multiRuns: d.multiRuns.filter((r) => r.id !== id) }));
-    },
-    savePreset(name, config) {
-      const { goal: _g, cwd: _c, ...rest } = config;
-      mutData((d) => ({ ...d, presets: [...d.presets, { id: uid(), name, config: rest }] }));
-    },
-    deletePreset(id) { mutData((d) => ({ ...d, presets: d.presets.filter((p) => p.id !== id) })); },
-
     updaterState: { status: 'idle', currentVersion: '1.0.0', channel: 'release' },
     async checkUpdate(channel) {
       const ch = channel ?? get().data.settings.updateChannel ?? 'release';
@@ -767,7 +727,7 @@ export const useHub = create<State>((set, get) => {
 
 // ---- Event-Verarbeitung (gebündelt pro Frame) --------------------------------------------------
 
-type QItem = { kind: 'run'; runId: string; event: HubEvent; sequence?: number } | { kind: 'multi'; multiId: string; event: MultiEvent };
+type QItem = { kind: 'run'; runId: string; event: HubEvent; sequence?: number };
 let queue: QItem[] = [];
 /** Läufe, die „Jetzt senden“ beendet hat: ihr Ende gilt als regulär, damit die vorgezogene Nachricht direkt startet. */
 const interruptedRuns = new Set<string>();
@@ -799,8 +759,9 @@ function flush() {
     // Events je Lauf bündeln: jede Nachricht und die Sitzungsliste werden pro Flush nur einmal neu aufgebaut.
     const perRun = new Map<string, { event: HubEvent; sequence?: number }[]>();
     for (const it of items) {
-      if (it.kind === 'run') { const list = perRun.get(it.runId); if (list) list.push({ event: it.event, sequence: it.sequence }); else perRun.set(it.runId, [{ event: it.event, sequence: it.sequence }]); }
-      else data = applyMulti(data, it.multiId, it.event);
+      const list = perRun.get(it.runId);
+      if (list) list.push({ event: it.event, sequence: it.sequence });
+      else perRun.set(it.runId, [{ event: it.event, sequence: it.sequence }]);
     }
     for (const [runId, events] of perRun) {
       const route = runs[runId];
@@ -854,37 +815,6 @@ function flush() {
     if (sess?.limit) void st.refreshLimits(sess.provider).then(() => { if (!useHub.getState().isRunning(sid)) void useHub.getState().checkLimit(sid); });
   }
   for (const sid of failed) setTimeout(() => { useHub.getState().switchToFallback(sid); }, 0);
-}
-
-function applyMulti(data: Persisted, multiId: string, e: MultiEvent): Persisted {
-  const upd = (fn: (r: MultiRunRecord) => MultiRunRecord): Persisted => ({
-    ...data, multiRuns: data.multiRuns.map((r) => (r.id === multiId ? { ...fn(r), updatedAt: Date.now() } : r)),
-  });
-  switch (e.type) {
-    case 'stage_start': return upd((r) => ({ ...r, stages: [...r.stages, { stageId: e.stageId, label: e.label, agentIds: e.agentIds, done: false }] }));
-    case 'stage_end': return upd((r) => ({ ...r, stages: r.stages.map((s) => (s.stageId === e.stageId ? { ...s, done: true } : s)) }));
-    case 'plan': return upd((r) => ({ ...r, plan: e.tasks }));
-    case 'agent_start':
-      return upd((r) => {
-        const agent = r.config.agents.find((a) => a.id === e.agentId);
-        return {
-          ...r,
-          turns: [...r.turns, {
-            turnId: e.turnId, stageId: e.stageId, agentId: e.agentId, prompt: e.prompt, cwd: e.cwd, running: true,
-            message: { id: e.turnId, role: 'assistant', provider: agent?.provider, model: agent?.options.model, agentId: e.agentId, blocks: [], createdAt: Date.now() },
-          }],
-        };
-      });
-    case 'agent_event':
-      if (e.event.type === 'session') {
-        const prov = data.multiRuns.find((r) => r.id === multiId)?.config.agents.find((a) => a.id === e.agentId)?.provider;
-        if (prov) data = { ...data, dismissed: [...data.dismissed, `${prov}:${e.event.sessionId}`] }; // vom Hub erzeugt – nicht als Chat importieren
-      }
-      return upd((r) => ({ ...r, turns: r.turns.map((t) => (t.turnId === e.turnId ? { ...t, message: applyEvent(t.message, e.event) } : t)) }));
-    case 'agent_end': return upd((r) => ({ ...r, turns: r.turns.map((t) => (t.turnId === e.turnId ? { ...t, running: false, ok: e.ok } : t)) }));
-    case 'log': return upd((r) => ({ ...r, log: [...r.log, { level: e.level, text: e.text, at: Date.now() }] }));
-    case 'finished': return upd((r) => ({ ...r, status: r.status === 'stopped' ? 'stopped' : e.ok ? 'done' : 'failed', summary: e.summary, turns: r.turns.map((t) => ({ ...t, running: false })) }));
-  }
 }
 
 function schedule() {
@@ -965,13 +895,12 @@ export function wireEvents(): () => void {
     if (state.ready && !previous.ready) { void reconnectChats().catch(() => undefined); }
   });
   if (useHub.getState().ready) { void reconnectChats().catch(() => undefined); }
-  const b = hub.onMulti((p) => { queue.push({ kind: 'multi', multiId: p.multiId, event: p.event }); schedule(); });
   const c = hub.onUpdaterStatus((s) => useHub.setState({ updaterState: s }));
   const d = hub.onUpdaterProgress((p) => {
     useHub.setState((s) => ({ updaterState: { ...s.updaterState, status: 'downloading', progress: p } }));
   });
   void hub.updaterState().then((s) => { if (s) useHub.setState({ updaterState: s }); }).catch(() => {});
-  return () => { a(); b(); c(); d(); batch(); changed(); unsubscribeReady(); prepareClose(); };
+  return () => { a(); c(); d(); batch(); changed(); unsubscribeReady(); prepareClose(); };
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1003,8 +932,7 @@ export function wirePersistence(): () => void {
   document.addEventListener('visibilitychange', onVis);
   const unsub = useHub.subscribe((s, prev) => {
     if (!s.ready) return;
-    // Nur lokal gestartete Läufe drosseln; ein Fenster, das einen fremden Multi-Lauf nur spiegelt, speichert normal.
-    const busy = Object.keys(s.runs).length > 0 || s.data.multiRuns.some((r) => r.status === 'running' && localMultiIds.has(r.id));
+    const busy = Object.keys(s.runs).length > 0;
     // Lauf beendet, aber ein langsamer Speichertimer aus der Streaming-Phase steht noch: jetzt zeitnah speichern.
     if (saveTimer && saveSlow && !busy) { clearTimeout(saveTimer); arm(800); return; }
     if (s.data === prev.data || s.data === lastRemote) return;

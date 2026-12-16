@@ -1,7 +1,7 @@
 import { useChatTabs } from '@/lib/chatTabs';
 import { t } from '@/lib/i18n';
 import { useDeferredValue, useMemo, useState } from 'react';
-import type { ChatGroupBy, ChatMode, ChatSession, ChatSortBy, ChatSortOrder, MultiRunRecord, ProviderId } from '@shared/types';
+import type { ChatGroupBy, ChatMode, ChatSession, ChatSortBy, ChatSortOrder, ProviderId } from '@shared/types';
 import { NavLink, useNavigate, useParams } from 'react-router-dom';
 import { hub } from '@/lib/api';
 import { useHub, useHubEq } from '@/lib/store';
@@ -13,11 +13,8 @@ import { PROVIDERS } from '@shared/catalog';
 import { chatMode } from '@shared/chat-modes';
 
 const EXTRA_NAV = [
-  { to: '/multi', icon: 'lucide:network', label: 'Multi-Agent' },
   { to: '/models', icon: 'lucide:box', label: 'Modelle' },
-  { to: '/workflows', icon: 'lucide:workflow', label: 'Workflows' },
   { to: '/tools', icon: 'lucide:wrench', label: 'CLI-Werkzeuge' },
-  { to: '/remote', icon: 'lucide:smartphone', label: 'Remote' },
 ];
 
 const GROUP_OPTIONS: { id: ChatGroupBy; label: string; icon: string }[] = [
@@ -45,8 +42,6 @@ const sessionsEqual = (a: ChatSession[], b: ChatSession[]) =>
       x.messages.length === y.messages.length &&
       x.options.chatMode === y.options.chatMode;
   }));
-const multisEqual = (a: MultiRunRecord[], b: MultiRunRecord[]) =>
-  a === b || (a.length === b.length && a.every((x, i) => { const y = b[i]; return x.id === y.id && x.title === y.title && x.status === y.status && x.config.agents.length === y.config.agents.length; }));
 
 function ago(ts: number) {
   const m = Math.floor((Date.now() - ts) / 60000);
@@ -106,7 +101,6 @@ interface ChatGroup {
 }
 
 const COLLAPSED_KEY = 'quorum.sidebar.collapsed';
-const TEAMS_SECTION = 'section:teams';
 const CHATS_SECTION = 'section:chats';
 const PINNED_SECTION = 'section:pinned';
 const SECTION_TOGGLE = 'flex w-full items-center gap-1.5 rounded-lumen-sm px-1 pb-1 pt-2 text-left text-[10.5px] font-semibold uppercase tracking-wider text-subtle transition-colors hover:text-fg';
@@ -293,11 +287,9 @@ export function Sidebar({ pinned, onClose }: { pinned?: boolean; onClose?: () =>
 
   const [leaving, setLeaving] = useState<Set<string>>(new Set());
   const leave = (key: string, fn: () => void) => { setLeaving((l) => new Set(l).add(key)); setTimeout(fn, 170); };
-  const multis = useHubEq((s) => s.data.multiRuns, multisEqual);
   const runs = useHub((s) => s.runs);
   const newSession = useHub((s) => s.newSession);
   const del = useHub((s) => s.deleteSession);
-  const delMulti = useHub((s) => s.deleteMulti);
   const navigate = useNavigate();
   const { id } = useParams();
   const running = new Set(Object.values(runs).map((r) => r.sessionId));
@@ -411,27 +403,30 @@ export function Sidebar({ pinned, onClose }: { pinned?: boolean; onClose?: () =>
     );
   };
 
-  const renderMultiItem = (m: (typeof multis)[number]) => (
-    <NavLink key={m.id} to={`/multi/${m.id}`} viewTransition className={({ isActive }) => cx('group flex items-center gap-2 rounded-lumen-sm px-2 py-1.5 transition-colors hover:bg-hover', isActive && 'bg-active', leaving.has(m.id) && 'row-leave')}>
-      <span className={cx('size-2 shrink-0 rounded-full', m.status === 'running' ? 'pulse-dot bg-accent' : m.status === 'done' ? 'bg-ok' : m.status === 'failed' ? 'bg-bad' : 'bg-subtle')} />
-      <span className="flex-1 truncate text-[12.5px]">{m.title}</span>
-      <button className="icon-btn hidden !size-5 group-hover:grid" onClick={(e) => { e.preventDefault(); leave(m.id, () => { delMulti(m.id); if (location.hash.includes(m.id)) navigate('/multi', { viewTransition: true }); }); }}><Icon name="lucide:trash-2" size={12} /></button>
-    </NavLink>
-  );
   // Eingeklappte Kategorien behalten den geöffneten Eintrag, damit der aktuelle Ort sichtbar bleibt.
-  const teamsOpen = !collapsed.has(TEAMS_SECTION);
   const chatsOpen = searching || !collapsed.has(CHATS_SECTION);
   const pinnedOpen = !collapsed.has(PINNED_SECTION);
-  const activeMulti = multis.find((m) => m.id === id);
   const activeSession = sessions.find((s) => s.id === id);
 
   return (
     <aside className="flex h-full min-h-0 w-full min-w-0 flex-col select-none">
-      <div className="flex items-center gap-1.5 px-2.5 pb-2 pt-2.5">
+      <div className="flex items-center gap-1.5 px-2.5 pb-1.5 pt-2.5">
         <button className="btn btn-primary min-w-0 flex-1 justify-center gap-2" onClick={() => navigate(`/chat/${newSession()}`, { viewTransition: true })}>
           <Icon name="lucide:plus" size={15} />
           <span className="truncate">{t('Neuer Chat')}</span>
         </button>
+        <NavLink
+          to="/workflows"
+          viewTransition
+          title={t('Workflows öffnen')}
+          className={({ isActive }) => cx(
+            'btn shrink-0 gap-1.5 !px-2.5 text-[12px]',
+            isActive && 'border-accent/50 bg-accent/15 text-fg',
+          )}
+        >
+          <Icon name="lucide:workflow" size={14} className="text-accent" />
+          <span className="hidden sm:inline">{t('Workflows')}</span>
+        </NavLink>
         {!pinned && onClose && (
           <button
             className="icon-btn !size-8 shrink-0 text-muted hover:text-fg md:hidden"
@@ -464,19 +459,6 @@ export function Sidebar({ pinned, onClose }: { pinned?: boolean; onClose?: () =>
               <div className="space-y-0.5">{pinnedSessions.map((s) => renderSessionItem(s))}</div>
             </Collapse>
             {!pinnedOpen && activeSession?.pinned && renderSessionItem(activeSession)}
-          </>
-        )}
-        {!searching && multis.length > 0 && (
-          <>
-            <button className={SECTION_TOGGLE} aria-expanded={teamsOpen} onClick={() => toggleCollapsed(TEAMS_SECTION)}>
-              <Icon name="lucide:chevron-right" size={11} className={cx('shrink-0 transition-transform duration-200', teamsOpen && 'rotate-90')} />
-              {t('Teams')}
-              {!teamsOpen && <span className="font-normal">({multis.length})</span>}
-            </button>
-            <Collapse open={teamsOpen}>
-              {multis.slice(0, 6).map((m) => renderMultiItem(m))}
-            </Collapse>
-            {!teamsOpen && activeMulti && renderMultiItem(activeMulti)}
           </>
         )}
         <div className="flex items-center justify-between px-2 pb-1.5 pt-2 text-[10.5px] font-semibold uppercase tracking-wider text-subtle">

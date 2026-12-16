@@ -12,6 +12,8 @@ export interface BbCube {
   to: [number, number, number];
   origin: [number, number, number];
   rotation?: [number, number, number];
+  inflate?: number;
+  visibility?: boolean;
   uv_offset?: [number, number];
   color?: number;
   /** Farbe des Würfels (#rrggbb). Beim Speichern wird daraus eine Paletten-Textur mit UVs gebacken. */
@@ -21,7 +23,7 @@ export interface BbCube {
   /** Abweichende Farben einzelner Seiten. */
   facePaint?: Partial<Record<BbFace, string>>;
   /** Von der Textur-Bäckerei erzeugt: Seiten mit UV-Ausschnitt in der Palette. */
-  faces?: Record<string, { uv: [number, number, number, number]; texture: number }>;
+  faces?: Record<string, { uv: [number, number, number, number]; texture: number; rotation?: number }>;
 }
 
 export const FACES = ['north', 'east', 'south', 'west', 'up', 'down'] as const;
@@ -48,6 +50,7 @@ export interface BbGroup {
   name: string;
   origin: [number, number, number];
   rotation?: [number, number, number];
+  visibility?: boolean;
   children: (BbGroup | string)[];
 }
 

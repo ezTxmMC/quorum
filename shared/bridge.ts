@@ -3,7 +3,7 @@ import type { HostInstallPlan } from './cli-packages';
 import type { SandboxProgress, SandboxProvider, SandboxResult, SandboxStatus } from './sandbox';
 import type { AnimationPreview, ToolId, ToolStatus } from './threed';
 import type { ApiConnection, OllamaManagement, OllamaPull } from './connections';
-import type { Attachment, UsageReport, FsEntry, CliCommandResult, GitStatus, ImportEntry, ImportedSession, MultiEnvelope, MultiStart, Persisted, ProviderId, ProviderOptions, ProviderStatus, RunEnvelope, RunRequest, UpdateChannel, UpdateProgress, UpdateState } from './types';
+import type { Attachment, UsageReport, FsEntry, CliCommandResult, GitStatus, ImportEntry, ImportedSession, Persisted, ProviderId, ProviderOptions, ProviderStatus, RunEnvelope, RunRequest, UpdateChannel, UpdateProgress, UpdateState } from './types';
 import type { ChatMessage, ModelRecord, RuntimeDetection } from './models';
 import type { HfModelInfo, HfSearchHit } from './contracts/models';
 import type { DownloadState } from './contracts/models';
@@ -16,6 +16,7 @@ import type { RunEvent } from './contracts/workflows';
 import type { RunRecord } from './contracts/workflows';
 import type { WorkflowDef, WorkflowNode } from './workflow';
 import type { BbModel, BbSummary } from './bbmodel';
+import type { CompiledMesh } from './threed-mesh';
 import type { ProjectInfo, WorkfileItem } from './contracts/threed';
 import type { LoopEvent } from './contracts/threed';
 import type { ChatEngine } from './contracts/threed';
@@ -58,10 +59,6 @@ export function createHub(transport: DesktopTransport) {
     cancel: (id: string): Promise<void> => invoke('hub:cancel', id),
     inject: (runId: string, text: string, atts?: Attachment[]): Promise<boolean> => invoke('hub:inject', runId, text, atts),
     onRun: (cb: (e: RunEnvelope) => void) => sub('hub:event', cb),
-    multiStart: (m: MultiStart): Promise<void> => invoke('multi:start', m),
-    multiStop: (id: string): Promise<void> => invoke('multi:stop', id),
-    multiStopTurn: (id: string, turnId: string): Promise<boolean> => invoke('multi:stop-turn', id, turnId),
-    onMulti: (cb: (e: MultiEnvelope) => void) => sub('multi:event', cb),
     providerStatus: (id: ProviderId, refresh?: boolean): Promise<ProviderStatus> => invoke('provider:status', id, refresh),
     cli: (id: ProviderId, args: string[], cwd?: string): Promise<CliCommandResult> => invoke('cli:exec', id, args, cwd),
     importList: (): Promise<ImportEntry[]> => invoke('import:list'),
@@ -153,6 +150,7 @@ export function createHub(transport: DesktopTransport) {
     onWfEvent: (cb: (e: RunEvent) => void) => sub('wf:event', cb),
     // 3D-Projekte
     threedList: (): Promise<ProjectInfo[]> => invoke('3d:list'),
+    threedCompile: (model: BbModel): Promise<CompiledMesh> => invoke('3d:compile', model),
     threedCreate: (name: string): Promise<ProjectInfo> => invoke('3d:create', name),
     threedDelete: (id: string): Promise<boolean> => invoke('3d:delete', id),
     threedGet: (id: string): Promise<{ model: BbModel; summary: BbSummary; description: string; renders: string[]; history: { file: string; at: number }[]; animationPreviews: AnimationPreview[]; exportFile?: string }> => invoke('3d:get', id),

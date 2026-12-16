@@ -13,7 +13,15 @@ function formatCode(code: string): string {
   return code;
 }
 
-export function RemoteSettingsTab() {
+export function RemoteSettingsTab({
+  variant = 'workspace',
+  onOpenWorkspace,
+  onOpenSettings,
+}: {
+  variant?: 'settings' | 'workspace';
+  onOpenWorkspace?: () => void;
+  onOpenSettings?: () => void;
+} = {}) {
   const remote = useHub((state) => state.data.settings.remote) ?? {};
   const setSettings = useHub.getState().setSettings;
   const [status, setStatus] = useState<RemoteHostStatus | null>(null);
@@ -120,6 +128,226 @@ export function RemoteSettingsTab() {
   const trustedDevices = remote.trustedDevices ?? [];
   const connectedIds = new Set((status?.clients ?? []).map((client) => client.deviceId));
 
+  if (variant === 'settings') {
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-[17px] font-semibold tracking-tight">{t('Remote-Einstellungen')}</h2>
+            <p className="mt-0.5 text-[12.5px] text-muted">
+              {t('Konfiguriere Host-Port, Argon2-Passwort, Relay-Server und vertrauenswürdige Geräte.')}
+            </p>
+          </div>
+          {onOpenWorkspace && (
+            <button type="button" className="btn !gap-1.5 !py-1.5 text-[12px]" onClick={onOpenWorkspace}>
+              <Icon name="lucide:external-link" size={13} />
+              <span>{t('Remote-Tab öffnen')}</span>
+            </button>
+          )}
+        </div>
+
+        <section className="space-y-4 rounded-lumen-lg border border-edge bg-surface/55 p-4">
+          <Toggle
+            checked={Boolean(remote.enabled)}
+            onChange={(enabled) => patchRemote({ enabled })}
+            label={t('Remote-Host auf diesem PC aktivieren')}
+            hint={t('Erlaubt anderen Quorum-Desktops und der Android-App den Zugriff auf deine Chats.')}
+          />
+          {status?.error && (
+            <p className="rounded-lumen-sm border border-bad/30 bg-bad/10 px-3 py-2 text-[12px] text-bad">
+              {status.error}
+            </p>
+          )}
+          <div className="flex flex-wrap items-end justify-between gap-3 border-t border-edge/70 pt-3">
+            <div>
+              <Label hint={t('Standard: 3847 (TCP/WebSocket im LAN)')}>{t('Host-Port')}</Label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  className="field !w-28 font-mono text-[12px]"
+                  value={portDraft}
+                  onChange={(event) => setPortDraft(event.target.value)}
+                  onBlur={applyPort}
+                />
+                <button type="button" className="btn !py-1 text-[11.5px]" onClick={applyPort}>
+                  {t('Speichern')}
+                </button>
+              </div>
+            </div>
+            <span className={cx(
+              'rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+              status?.listening ? 'bg-ok/15 text-ok' : 'bg-surface text-subtle',
+            )}>
+              {status?.listening ? `${t('Lauscht auf')} :${status.port}` : t('Host gestoppt')}
+            </span>
+          </div>
+        </section>
+
+        <section className="space-y-3.5 rounded-lumen-lg border border-edge bg-surface/55 p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-[13px] font-semibold text-fg">{t('Sicherheit · Passwort-Zugang (Argon2id)')}</h3>
+              <p className="text-[11.5px] text-subtle">
+                {t('Optionales Host-Passwort für direkte Verbindungen ohne 6-stelligen Code. Gespeichert ausschließlich als Argon2id-Hash.')}
+              </p>
+            </div>
+            <span className={cx(
+              'shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+              hasPassword ? 'bg-ok/15 text-ok' : 'bg-surface text-subtle',
+            )}>
+              {hasPassword ? t('Aktiv') : t('Nicht gesetzt')}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px] flex-1">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                className="field !pr-9 text-[12.5px]"
+                placeholder={hasPassword ? t('Neues Passwort zum Ändern …') : t('Remote-Passwort festlegen (min. 4 Zeichen) …')}
+                value={passwordDraft}
+                disabled={passwordBusy}
+                onChange={(event) => {
+                  setPasswordDraft(event.target.value);
+                  if (passwordNotice) {
+                    setPasswordNotice(null);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && passwordDraft.length > 0) {
+                    void savePassword();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="icon-btn absolute right-1 top-1/2 !size-7 -translate-y-1/2"
+                title={showPassword ? t('Passwort verbergen') : t('Passwort anzeigen')}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                <Icon name={showPassword ? 'lucide:eye-off' : 'lucide:eye'} size={13} />
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary !py-1.5 text-[12px]"
+              disabled={passwordBusy || passwordDraft.length === 0}
+              onClick={() => void savePassword()}
+            >
+              {passwordBusy ? t('Speichert …') : hasPassword ? t('Ändern') : t('Speichern')}
+            </button>
+            {hasPassword && (
+              <button
+                type="button"
+                className="btn btn-ghost !py-1.5 text-[12px] text-bad"
+                disabled={passwordBusy}
+                onClick={() => void removePassword()}
+              >
+                {t('Entfernen')}
+              </button>
+            )}
+          </div>
+          {passwordNotice && (
+            <p className={cx('text-[12px]', passwordNotice.kind === 'error' ? 'text-bad' : 'text-ok')}>
+              {passwordNotice.text}
+            </p>
+          )}
+        </section>
+
+        <section className="space-y-3.5 rounded-lumen-lg border border-edge bg-surface/55 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-[13px] font-semibold text-fg">{t('Relay-Server')}</h3>
+              <p className="text-[11.5px] text-subtle">
+                {t('Verbindungsdaten für Zugriff außerhalb des lokalen Netzwerks.')}
+              </p>
+            </div>
+            {Boolean(remote.relayEnabled) && (
+              <span className={cx(
+                'rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+                status?.relayConnected ? 'bg-ok/15 text-ok' : 'bg-warn/15 text-warn',
+              )}>
+                {status?.relayConnected ? t('Verbunden') : t('Getrennt')}
+              </span>
+            )}
+          </div>
+          <Toggle
+            checked={Boolean(remote.relayEnabled)}
+            onChange={(relayEnabled) => patchRemote({ relayEnabled })}
+            label={t('Relay-Verbindung aktivieren')}
+          />
+          {Boolean(remote.relayEnabled) && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <Label>{t('Relay-URL')}</Label>
+                  <input
+                    className="field font-mono text-[12px]"
+                    placeholder="wss://relay.example.com/ws"
+                    value={relayUrlDraft}
+                    onChange={(event) => setRelayUrlDraft(event.target.value)}
+                  />
+                </div>
+                <div>
+                  <Label>{t('Relay-Code')}</Label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      className="field font-mono text-[12px] uppercase"
+                      placeholder="ABCD-1234"
+                      value={relayCodeDraft}
+                      onChange={(event) => setRelayCodeDraft(event.target.value)}
+                    />
+                    {relayCodeDraft && <CopyButton text={relayCodeDraft} title={t('Code kopieren')} />}
+                  </div>
+                </div>
+              </div>
+              <button type="button" className="btn btn-primary !py-1 text-[12px]" onClick={applyRelay}>
+                {t('Relay speichern & verbinden')}
+              </button>
+              {status?.relayError && <p className="text-[12px] text-bad">{status.relayError}</p>}
+            </div>
+          )}
+        </section>
+
+        <section className="space-y-2.5 rounded-lumen-lg border border-edge bg-surface/55 p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-[13px] font-semibold text-fg">{t('Vertrauenswürdige Geräte')}</h3>
+            <span className="text-[11px] text-subtle">{trustedDevices.length}</span>
+          </div>
+          {trustedDevices.length === 0 ? (
+            <p className="text-[12px] text-subtle">{t('Noch keine gekoppelten Geräte.')}</p>
+          ) : (
+            <div className="divide-y divide-edge/70 rounded-lumen border border-edge bg-bg/50">
+              {trustedDevices.map((device) => {
+                const online = connectedIds.has(device.id);
+                return (
+                  <div key={device.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className={cx('size-2 shrink-0 rounded-full', online ? 'bg-ok' : 'bg-subtle')} />
+                      <div className="min-w-0">
+                        <div className="truncate text-[12.5px] font-medium text-fg">{device.name}</div>
+                        <div className="text-[11px] text-subtle">{online ? t('Verbunden') : t('Offline')}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost !py-1 text-[11.5px] text-bad"
+                      onClick={() => void hub.remoteRevoke(device.id)}
+                    >
+                      {t('Widerrufen')}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex items-start justify-between gap-3">
@@ -129,12 +357,20 @@ export function RemoteSettingsTab() {
             {t('Spiegele deine Chats auf dein Android-Gerät – direkt per interner IP mit Code-Bestätigung oder über einen Relay-Server.')}
           </p>
         </div>
-        <span className={cx(
-          'rounded-full px-2.5 py-0.5 text-[11px] font-medium',
-          status?.listening ? 'bg-ok/15 text-ok' : 'bg-surface text-subtle',
-        )}>
-          {status?.listening ? `${t('Aktiv')} · :${status.port}` : t('Aus')}
-        </span>
+        <div className="flex items-center gap-2">
+          {onOpenSettings && (
+            <button type="button" className="btn !gap-1.5 !py-1 text-[11.5px]" onClick={onOpenSettings}>
+              <Icon name="lucide:settings" size={13} />
+              <span>{t('Host-Einstellungen')}</span>
+            </button>
+          )}
+          <span className={cx(
+            'rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+            status?.listening ? 'bg-ok/15 text-ok' : 'bg-surface text-subtle',
+          )}>
+            {status?.listening ? `${t('Aktiv')} · :${status.port}` : t('Aus')}
+          </span>
+        </div>
       </div>
 
       <section className="space-y-4 rounded-lumen-lg border border-edge bg-surface/55 p-4">

@@ -18,12 +18,11 @@ import { basename, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROVIDERS } from '../shared/catalog';
 import { rasterize } from '../shared/brand';
-import type { UsageReport, Attachment, FsEntry, MultiStart, Persisted, ProviderId, RunRequest } from '../shared/types';
+import type { UsageReport, Attachment, FsEntry, Persisted, ProviderId, RunRequest } from '../shared/types';
 import { gitDiff, gitStatus } from './git';
 import { imagesDir } from './images';
 import { handleImageScheme, registerImageScheme } from './images-scheme';
 import { listImportable, loadImportable } from './importer';
-import { startMulti, stopMulti, stopMultiTurn } from './orchestrator';
 import { Worker } from 'node:worker_threads';
 import { execCli, providerStatus, resolveAntigravityOptions, resolveBinary } from './providers/detect';
 import { adoptUserPath } from './user-path';
@@ -471,13 +470,6 @@ function registerIpc() {
   registerWorkflowIpc((channel, payload) => { for (const w of allWindows()) sendTo(w.webContents, channel, payload); }, binaries);
   register3dIpc((channel, payload) => { for (const w of allWindows()) sendTo(w.webContents, channel, payload); }, binaries);
   ipcMain.handle('hub:inject', (_e, runId: string, text: string, atts?: Attachment[]) => chatHosts.inject(runId, text, atts));
-
-  ipcMain.handle('multi:start', (e, m: MultiStart) => {
-    const wc = e.sender;
-    void startMulti(m.multiId, m.config, (event) => sendTo(wc, 'multi:event', { multiId: m.multiId, event }), binaries(), dataDir());
-  });
-  ipcMain.handle('multi:stop', (_e, id: string) => stopMulti(id));
-  ipcMain.handle('multi:stop-turn', (_e, id: string, turnId: string) => stopMultiTurn(id, turnId));
 
   ipcMain.handle('provider:status', (_e, id: ProviderId, refresh?: boolean) => providerStatus(id, binaries(), refresh));
   ipcMain.handle('cli:exec', async (_e, id: ProviderId, args: string[], cwd?: string) => {

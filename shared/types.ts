@@ -439,7 +439,7 @@ export interface CliUsage {
 }
 
 export interface UsageReport {
-  days: { date: string; claude: UsageTokens; codex: UsageTokens }[];
+  days: { date: string; claude: UsageTokens; codex: UsageTokens; kimi: UsageTokens }[];
   codexLimits: { plan: string | null; primary: RateWindow; secondary: RateWindow | null; credits: { has_credits: boolean; unlimited: boolean; balance: string } | null; at: number } | null;
 }
 

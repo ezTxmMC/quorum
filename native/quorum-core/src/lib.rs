@@ -10,3 +10,4 @@ pub mod workspace;
 pub mod desktop_profile;
 pub mod plan;
 pub mod service;
+pub mod threed;

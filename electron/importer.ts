@@ -258,15 +258,90 @@ async function listKimi(): Promise<ImportEntry[]> {
 async function loadKimi(file: string): Promise<Message[]> {
   const msgs: Message[] = [];
   let cur: Message | null = null;
+  let activeModel: string | undefined;
   const toolIdx = new Map<string, Block & { kind: 'tool' }>();
   let content = '';
   try { content = await fsp.readFile(file, 'utf8'); } catch { return []; }
+
+  const ensureAssistant = (ts: number): Message => {
+    if (!cur) {
+      cur = { id: randomUUID(), role: 'assistant', provider: 'kimi', model: activeModel, blocks: [], createdAt: ts };
+      msgs.push(cur);
+    }
+    return cur;
+  };
+
   for (const l of content.split('\n')) {
     const ev = safe(l);
-    if (ev?.type !== 'context.append_message') continue;
+    if (!ev) continue;
+    const ts = typeof ev.time === 'number' ? ev.time : Date.now();
+
+    if (ev.type === 'profile.bind' && typeof ev.modelAlias === 'string') {
+      activeModel = ev.modelAlias;
+      continue;
+    }
+
+    if (ev.type === 'context.append_loop_event' && ev.event && typeof ev.event === 'object') {
+      const loopEv = ev.event as Record<string, any>;
+      if (loopEv.type === 'content.part' && loopEv.part && typeof loopEv.part === 'object') {
+        const part = loopEv.part as Record<string, any>;
+        if (part.type === 'think' || part.type === 'thinking' || part.type === 'reasoning') {
+          const text = String(part.think ?? part.thinking ?? part.text ?? '');
+          if (text.trim()) {
+            ensureAssistant(ts).blocks.push({ kind: 'thinking', text });
+          }
+        } else if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+          ensureAssistant(ts).blocks.push({ kind: 'text', text: part.text });
+        }
+        continue;
+      }
+      if (loopEv.type === 'tool.call') {
+        const id = String(loopEv.toolCallId ?? loopEv.id ?? randomUUID());
+        const name = String(loopEv.name ?? 'tool');
+        let input: unknown = loopEv.args ?? loopEv.input;
+        if (typeof input === 'string') {
+          try { input = JSON.parse(input); } catch { /* keep string */ }
+        }
+        const tb: Block & { kind: 'tool' } = { kind: 'tool', id, name, input, running: false };
+        ensureAssistant(ts).blocks.push(tb);
+        toolIdx.set(id, tb);
+        continue;
+      }
+      if (loopEv.type === 'tool.result') {
+        const toolId = String(loopEv.toolCallId ?? loopEv.id ?? '');
+        const existing = toolId ? toolIdx.get(toolId) : undefined;
+        if (existing) {
+          const res = loopEv.result && typeof loopEv.result === 'object' ? loopEv.result as Record<string, any> : {};
+          existing.running = false;
+          existing.isError = Boolean(res.isError ?? res.is_error ?? res.error);
+          const rawOut = res.output ?? res.content ?? res.error ?? '';
+          existing.output = typeof rawOut === 'string' ? rawOut : JSON.stringify(rawOut);
+        }
+        continue;
+      }
+      if (loopEv.type === 'step.end' && loopEv.usage && typeof loopEv.usage === 'object') {
+        const target = cur as Message | null;
+        if (target) {
+          const u = loopEv.usage as Record<string, any>;
+          const prev = target.usage ?? {};
+          const inputOther = typeof u.inputOther === 'number' ? u.inputOther : 0;
+          const inputCacheCreation = typeof u.inputCacheCreation === 'number' ? u.inputCacheCreation : 0;
+          const inputCacheRead = typeof u.inputCacheRead === 'number' ? u.inputCacheRead : 0;
+          const output = typeof u.output === 'number' ? u.output : 0;
+          target.usage = {
+            ...prev,
+            inputTokens: (prev.inputTokens ?? 0) + inputOther + inputCacheCreation,
+            outputTokens: (prev.outputTokens ?? 0) + output,
+            cachedTokens: (prev.cachedTokens ?? 0) + inputCacheRead,
+          };
+        }
+      }
+      continue;
+    }
+
+    if (ev.type !== 'context.append_message') continue;
     const msg = ev.message;
     if (!msg || typeof msg !== 'object') continue;
-    const ts = typeof ev.time === 'number' ? ev.time : Date.now();
     if (msg.role === 'user') {
       if (msg.origin?.kind !== 'user') continue;
       const text = kimiTextParts(msg.content);
@@ -286,23 +361,20 @@ async function loadKimi(file: string): Promise<Message[]> {
       continue;
     }
     if (msg.role === 'assistant') {
-      if (!cur) {
-        cur = { id: randomUUID(), role: 'assistant', provider: 'kimi', blocks: [], createdAt: ts };
-        msgs.push(cur);
-      }
+      const target = ensureAssistant(ts);
       if (typeof msg.reasoning_content === 'string' && msg.reasoning_content.trim()) {
-        cur.blocks.push({ kind: 'thinking', text: msg.reasoning_content });
+        target.blocks.push({ kind: 'thinking', text: msg.reasoning_content });
       }
       if (Array.isArray(msg.content)) {
         for (const b of msg.content) {
           if ((b?.type === 'think' || b?.type === 'thinking') && typeof (b.think ?? b.thinking ?? b.text) === 'string') {
-            cur.blocks.push({ kind: 'thinking', text: String(b.think ?? b.thinking ?? b.text) });
+            target.blocks.push({ kind: 'thinking', text: String(b.think ?? b.thinking ?? b.text) });
           } else if (b?.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
-            cur.blocks.push({ kind: 'text', text: b.text });
+            target.blocks.push({ kind: 'text', text: b.text });
           }
         }
       } else if (typeof msg.content === 'string' && msg.content.trim()) {
-        cur.blocks.push({ kind: 'text', text: msg.content });
+        target.blocks.push({ kind: 'text', text: msg.content });
       }
       const calls = Array.isArray(msg.toolCalls) ? msg.toolCalls : Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
       for (const call of calls) {
@@ -314,7 +386,7 @@ async function loadKimi(file: string): Promise<Message[]> {
           try { input = JSON.parse(rawArgs); } catch { input = rawArgs; }
         }
         const tb: Block & { kind: 'tool' } = { kind: 'tool', id, name, input, running: false };
-        cur.blocks.push(tb);
+        target.blocks.push(tb);
         toolIdx.set(id, tb);
       }
     }

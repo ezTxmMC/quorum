@@ -5,11 +5,9 @@ import type { Block, Message } from '@shared/types';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
 import { useHub } from '@/lib/store';
-import { hub } from '@/lib/api';
 import { ToolActivity } from '../ToolActivity';
 import { Dot } from '../ModelPicker';
 import { toolSummary } from '@/lib/toolActivity';
-import { messageText } from '@/lib/reduce';
 import { detectAgents, isActive, type AgentInfo, type AgentStatus } from '@shared/subagents';
 import { cx } from '../ui';
 
@@ -129,67 +127,41 @@ function TaskRow({ task, agent = false }: { task: TaskRowData; agent?: boolean }
   </div>;
 }
 
-/** Rechts/links andockbares Panel: Sub-Agenten und Hintergrundaufgaben (Edits, Bash, Befehle) des aktuellen Chats bzw. Teams. */
+/** Rechts/links andockbares Panel: Sub-Agenten und Hintergrundaufgaben (Edits, Bash, Befehle) des aktuellen Chats. */
 export function AgentsPanel() {
   const chat = useMatch('/chat/:id');
-  const multi = useMatch('/multi/:id');
   const session = useHub((s) => s.data.sessions.find((x) => x.id === chat?.params.id));
   const activeRuns = useHub((s) => s.runs);
-  const run = useHub((s) => s.data.multiRuns.find((x) => x.id === multi?.params.id));
   const [showFinished, setShowFinished] = useState(false);
 
-  if (!session && !run) {
-    return <div className="p-4 text-muted">{t('Öffne einen Chat oder ein Team, um dessen Agenten und Hintergrundaufgaben zu sehen.')}</div>;
+  if (!session) {
+    return <div className="p-4 text-muted">{t('Öffne einen Chat, um dessen Agenten und Hintergrundaufgaben zu sehen.')}</div>;
   }
 
-  const messages = session ? session.messages : run!.turns.map((turn) => turn.message);
-  const liveIds = session
-    ? new Set(Object.values(activeRuns).filter((r) => r.sessionId === session.id).map((r) => r.messageId))
-    : new Set(run!.turns.filter((turn) => turn.running).map((turn) => turn.message.id));
+  const messages = session.messages;
+  const liveIds = new Set(Object.values(activeRuns).filter((r) => r.sessionId === session.id).map((r) => r.messageId));
   const agents = detectAgents(messages, liveIds);
   const agentTools = new Set(agents.flatMap((agent) => [agent.id, ...agent.steps.map((step) => step.id)]));
   const tools = toolsOf(messages).filter((tool) => !agentTools.has(tool.id));
   const liveTools = new Set(toolsOf(messages.filter((m) => liveIds.has(m.id))));
   const background = tools.filter((tool) => tool.running && liveTools.has(tool));
   const finished = tools.filter((tool) => !background.includes(tool));
-  const members: TaskRowData[] = run ? run.turns.map((turn) => {
-    const member = run.config.agents.find((entry) => entry.id === turn.agentId);
-    return {
-      key: turn.turnId, label: member?.name ?? turn.agentId, sub: `${member?.role ?? ''} · ${toolsOf([turn.message]).length} ${t('Schritte')}`, running: turn.running, failed: turn.ok === false,
-      stopped: !turn.running && turn.ok === undefined, output: messageText(turn.message) || turn.message.error, provider: member?.provider, onStop: () => void hub.multiStopTurn(run.id, turn.turnId),
-    };
-  }) : [];
 
-  function stopOwner(messageId: string) {
-    if (session) {
-      useHub.getState().cancel(session.id);
-      return;
-    }
-    const turn = run!.turns.find((entry) => entry.message.id === messageId);
-    if (turn) {
-      void hub.multiStopTurn(run!.id, turn.turnId);
-    }
+  function stopOwner() {
+    useHub.getState().cancel(session!.id);
   }
 
   function stopBackground() {
-    const owner = messages.find((m) => m.blocks.includes(background.at(-1)!));
-    if (owner) {
-      stopOwner(owner.id);
+    if (background.length > 0) {
+      stopOwner();
     }
   }
 
   return (
-    <div key={session?.id ?? run?.id} className="h-full overflow-y-auto p-2 text-[12.5px]">
-      {run && (
-        <Section title={t('Team')} count={members.length} running={members.filter((member) => member.running).length}>
-          {members.length === 0 && <div className="px-2 py-1.5 text-subtle">{t('Noch keine Agenten gestartet.')}</div>}
-          {members.slice().reverse().map((member) => <TaskRow key={member.key} task={member} agent />)}
-        </Section>
-      )}
-
+    <div key={session.id} className="h-full overflow-y-auto p-2 text-[12.5px]">
       <Section title={t('Sub-Agenten')} count={agents.length} running={agents.filter(isActive).length}>
         {agents.length === 0 && <div className="px-2 py-1.5 text-subtle">{t('Keine Sub-Agenten in diesem Verlauf.')}</div>}
-        {orderAgents(agents).map((agent) => <AgentCard key={agent.id} agent={agent} onStop={() => stopOwner(agent.messageId)} />)}
+        {orderAgents(agents).map((agent) => <AgentCard key={agent.id} agent={agent} onStop={stopOwner} />)}
       </Section>
 
       <Section title={t('Hintergrundaufgaben')} count={background.length} running={background.length}>

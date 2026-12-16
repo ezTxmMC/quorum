@@ -7,6 +7,7 @@ import { hub } from '@/lib/api';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
 import { useRemoteClient } from '@/lib/remoteClient';
+import { useHub } from '@/lib/store';
 
 const RELEASES_URL = 'https://github.com/ezTxmMC/quorum/releases';
 
@@ -16,6 +17,7 @@ export function RemotePage() {
   const [view, setView] = useState<RemoteTabView>('client');
   const [hostStatus, setHostStatus] = useState<RemoteHostStatus | null>(null);
   const clientStatus = useRemoteClient((state) => state.status);
+  const openSettings = useHub.getState().openSettings;
 
   useEffect(() => {
     let alive = true;
@@ -100,7 +102,7 @@ export function RemotePage() {
         ) : (
           <div className="h-full overflow-y-auto">
             <div className="mx-auto max-w-4xl px-6 py-6">
-              <RemoteSettingsTab />
+              <RemoteSettingsTab variant="workspace" onOpenSettings={() => openSettings('remote')} />
             </div>
           </div>
         )}
