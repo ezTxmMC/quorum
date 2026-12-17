@@ -1,3 +1,4 @@
+use crate::state::queue::EventSender;
 use quorum_core::archive::data_directory;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -97,12 +98,12 @@ impl RemoteClientController {
     pub fn connect(
         &mut self,
         request: RemoteConnectRequest,
-        events_tx: mpsc::Sender<RemoteClientEvent>,
+        events_tx: EventSender<RemoteClientEvent>,
     ) {
         let url = match build_ws_url(&request.mode) {
             Ok(u) => u,
             Err(message) => {
-                let _ = events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
+                events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
                     message,
                 }));
                 return;
@@ -144,7 +145,7 @@ impl RemoteClientController {
         self.outbound = Some(out_tx);
         self.active_mode = Some(request.mode.clone());
 
-        let _ = events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Connecting {
+        events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Connecting {
             label: mode_label(&request.mode),
         }));
 
@@ -219,11 +220,11 @@ fn run_ws_worker(
     pairing_code: Option<String>,
     pairing_password: Option<String>,
     out_rx: mpsc::Receiver<Value>,
-    events_tx: mpsc::Sender<RemoteClientEvent>,
+    events_tx: EventSender<RemoteClientEvent>,
 ) {
     let Ok((mut socket, _)) = connect(&url) else {
         if shared_gen.load(Ordering::SeqCst) == generation {
-            let _ = events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
+            events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
                 message: format!("Verbindung zu {url} fehlgeschlagen."),
             }));
         }
@@ -298,17 +299,15 @@ fn run_ws_worker(
                                 .as_str()
                                 .unwrap_or("Relay-Fehler.")
                                 .to_owned();
-                            let _ = events_tx.send(RemoteClientEvent::Status(
-                                RemoteClientStatus::Error { message },
-                            ));
+                            events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
+                                message,
+                            }));
                             return;
                         }
                         "relay_host_left" => {
-                            let _ = events_tx.send(RemoteClientEvent::Status(
-                                RemoteClientStatus::Error {
-                                    message: "Desktop-Host hat den Relay verlassen.".to_owned(),
-                                },
-                            ));
+                            events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
+                                message: "Desktop-Host hat den Relay verlassen.".to_owned(),
+                            }));
                             return;
                         }
                         "relay_message" => {
@@ -327,7 +326,7 @@ fn run_ws_worker(
                 }
             }
             Ok(Message::Close(_)) => {
-                let _ = events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
+                events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
                     message: "Verbindung wurde geschlossen.".to_owned(),
                 }));
                 return;
@@ -340,7 +339,7 @@ fn run_ws_worker(
                 continue;
             }
             Err(error) => {
-                let _ = events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
+                events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
                     message: format!("Verbindung getrennt: {error}"),
                 }));
                 return;
@@ -354,7 +353,7 @@ fn handle_host_payload(
     message: &Value,
     host: &mut SavedRemoteHost,
     via_relay: bool,
-    events_tx: &mpsc::Sender<RemoteClientEvent>,
+    events_tx: &EventSender<RemoteClientEvent>,
 ) -> bool {
     let msg_type = message["type"].as_str().unwrap_or_default();
     match msg_type {
@@ -367,7 +366,7 @@ fn handle_host_payload(
                 .as_str()
                 .unwrap_or("Quorum Desktop")
                 .to_owned();
-            let _ = events_tx.send(RemoteClientEvent::Status(
+            events_tx.send(RemoteClientEvent::Status(
                 RemoteClientStatus::PendingConfirm {
                     confirm_code,
                     host_name,
@@ -386,8 +385,8 @@ fn handle_host_payload(
             host.host_name = Some(host_name.clone());
             host.label = host_name.clone();
             host.last_connected_at = Some(now_ms());
-            let _ = events_tx.send(RemoteClientEvent::ProfileUpdated(host.clone()));
-            let _ = events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Connected {
+            events_tx.send(RemoteClientEvent::ProfileUpdated(host.clone()));
+            events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Connected {
                 host_name,
                 via: if via_relay { "relay" } else { "direct" }.to_owned(),
             }));
@@ -399,15 +398,15 @@ fn handle_host_payload(
                 .unwrap_or("Zugriff wurde abgelehnt.")
                 .to_owned();
             host.token = None;
-            let _ = events_tx.send(RemoteClientEvent::ProfileUpdated(host.clone()));
-            let _ = events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
+            events_tx.send(RemoteClientEvent::ProfileUpdated(host.clone()));
+            events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
                 message: reason,
             }));
             true
         }
         "state" => {
             if let Some(state) = message.get("state") {
-                let _ = events_tx.send(RemoteClientEvent::State(state.clone()));
+                events_tx.send(RemoteClientEvent::State(state.clone()));
             }
             false
         }

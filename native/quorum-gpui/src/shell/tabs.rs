@@ -3,7 +3,8 @@ use crate::state::store::Route;
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::primitives::{btn_ghost, icon_btn, status_dot};
+use crate::ui::motion::pulsing_dot;
+use crate::ui::primitives::{btn_ghost, icon_btn};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -93,7 +94,12 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             this.select_chat(&select_id, true, cx);
                         }))
                         .child(if running {
-                            status_dot(theme.accent, em(7.0)).into_any_element()
+                            pulsing_dot(
+                                SharedString::from(format!("tab-run-dot-{tab_id}")),
+                                theme.accent,
+                                em(7.0),
+                            )
+                            .into_any_element()
                         } else {
                             provider_mark(&session.provider, 11.0)
                         })
@@ -164,7 +170,7 @@ pub fn render_process_bar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                 .flex()
                 .items_center()
                 .gap(em(8.0))
-                .child(status_dot(theme.accent, em(7.0)))
+                .child(pulsing_dot("proc-bar-dot", theme.accent, em(7.0)))
                 .child(div().text_size(em(11.5)).text_color(theme.muted).child(
                     SharedString::from(format!(
                         "{} aktive Antwort(en) laufen",

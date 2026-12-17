@@ -27,13 +27,16 @@ impl AssetSource for QuorumAssets {
     }
 }
 
-pub fn icon(name: &'static str, size: f32, color: Hsla) -> AnyElement {
+pub fn icon_svg(name: &'static str, size: f32, color: Hsla) -> gpui::Svg {
     svg()
         .path(SharedString::from(format!("icons/{name}.svg")))
         .size(em(size))
         .flex_shrink_0()
         .text_color(color)
-        .into_any_element()
+}
+
+pub fn icon(name: &'static str, size: f32, color: Hsla) -> AnyElement {
+    icon_svg(name, size, color).into_any_element()
 }
 
 const LUCIDE_ICONS: &[(&str, &str)] = &[

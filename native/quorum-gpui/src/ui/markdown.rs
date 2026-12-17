@@ -2,6 +2,7 @@ use crate::i18n::{Lang, tr};
 use crate::state::models::{Block, CompactionInfo, MessageUsage};
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::icons::icon;
+use crate::ui::motion::spinning_icon;
 use crate::ui::primitives::badge;
 use gpui::{AnyElement, ClipboardItem, FontWeight, SharedString, div, img, prelude::*, px};
 use std::cell::RefCell;
@@ -9,7 +10,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const MAX_MD_CACHE_ENTRIES: usize = 256;
+const MAX_MD_CACHE_ENTRIES: usize = 4096;
 
 type MdCacheMap = HashMap<(usize, u64), Arc<Vec<MdNode>>>;
 
@@ -517,17 +518,25 @@ pub fn render_block(
                 .bg(with_alpha(theme.surface, 0.6))
                 .border_1()
                 .border_color(theme.border)
-                .child(icon(
-                    if is_running {
-                        "loader-circle"
-                    } else if failed {
-                        "circle-alert"
-                    } else {
-                        "circle-check"
-                    },
-                    13.0,
-                    tone,
-                ))
+                .child(if is_running {
+                    spinning_icon(
+                        SharedString::from(format!("tool-spin-{block_key}")),
+                        "loader-circle",
+                        13.0,
+                        tone,
+                    )
+                    .into_any_element()
+                } else {
+                    icon(
+                        if failed {
+                            "circle-alert"
+                        } else {
+                            "circle-check"
+                        },
+                        13.0,
+                        tone,
+                    )
+                })
                 .child(
                     div()
                         .font_family("JetBrains Mono")

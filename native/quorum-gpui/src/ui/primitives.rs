@@ -1,5 +1,8 @@
 use crate::theme::{Theme, em, with_alpha};
-use gpui::{BoxShadow, Div, Hsla, Rems, div, point, prelude::*, px};
+use crate::ui::motion::{SPRING_BOUNCY, spring_phase};
+use gpui::{
+    AnimationExt, AnyElement, BoxShadow, Div, ElementId, Hsla, Rems, div, point, prelude::*, px,
+};
 
 pub fn island(theme: &Theme) -> Div {
     div()
@@ -193,36 +196,47 @@ pub fn section_card(theme: &Theme) -> Div {
         .bg(with_alpha(theme.surface, 0.55))
 }
 
-// Exact 32x18 toggle pill with 14px white knob from src/components/ui.tsx.
-pub fn toggle_pill(theme: &Theme, active: bool) -> Div {
-    toggle_switch(theme, active, false)
+// Exact 32x18 toggle pill with spring-animated 14px white knob matching src/components/ui.tsx.
+pub fn toggle_pill_animated(id: impl Into<ElementId>, theme: &Theme, active: bool) -> AnyElement {
+    toggle_switch_animated(id, theme, active, false)
 }
 
-pub fn toggle_switch(theme: &Theme, active: bool, danger: bool) -> Div {
-    let track_bg = if active {
-        if danger { theme.bad } else { theme.accent }
-    } else {
-        theme.active
-    };
+pub fn toggle_switch_animated(
+    id: impl Into<ElementId>,
+    theme: &Theme,
+    active: bool,
+    danger: bool,
+) -> AnyElement {
+    let off_bg = theme.active;
+    let on_bg = if danger { theme.bad } else { theme.accent };
+    let knob_color = crate::theme::rgb_u32(0xffffff);
     div()
+        .relative()
         .w(em(32.0))
         .h(em(18.0))
-        .p(em(2.0))
         .rounded_full()
-        .bg(track_bg)
-        .flex()
-        .items_center()
         .flex_shrink_0()
-        .when(active, |d| d.justify_end())
-        .when(!active, |d| d.justify_start())
         .cursor_pointer()
-        .child(
-            div()
-                .w(em(14.0))
-                .h(em(14.0))
-                .rounded_full()
-                .bg(crate::theme::rgb_u32(0xffffff)),
+        .with_spring(
+            id,
+            spring_phase(SPRING_BOUNCY, active),
+            move |track, phase| {
+                let track_bg = phase.interpolate_clamped(off_bg, on_bg);
+                // Clamp slightly past [0,1] for subtle spring overshoot while staying inside the pill.
+                let knob_x = 2.0 + 14.0 * phase.0.clamp(-0.08, 1.08);
+                track.bg(track_bg).child(
+                    div()
+                        .absolute()
+                        .top(em(2.0))
+                        .left(em(knob_x))
+                        .w(em(14.0))
+                        .h(em(14.0))
+                        .rounded_full()
+                        .bg(knob_color),
+                )
+            },
         )
+        .into_any_element()
 }
 
 pub fn status_dot(color: Hsla, size: Rems) -> Div {

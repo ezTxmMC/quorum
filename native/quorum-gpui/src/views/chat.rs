@@ -9,12 +9,20 @@ use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
 use crate::ui::icons::icon;
 use crate::ui::markdown::{render_block, render_compaction, render_usage_footer};
+use crate::ui::motion::{
+    SPRING_SNAPPY, backdrop_in, msg_send_in, panel_slide_in, pop_in, pulsing_text, run_beam,
+    spring_phase,
+};
 use crate::ui::primitives::{
-    btn, btn_ghost, btn_primary, composer_shell, h_divider, icon_btn, island_float, toggle_pill,
+    btn, btn_ghost, btn_primary, composer_shell, h_divider, icon_btn, island_float,
+    toggle_pill_animated,
 };
 use gpui::{
-    AnyElement, BoxShadow, Context, FontWeight, SharedString, div, point, prelude::*, px, relative,
+    AnimationExt, AnyElement, BoxShadow, Context, FontWeight, SharedString, div, point, prelude::*,
+    px, relative,
 };
+
+const DEFAULT_VISIBLE_MESSAGES: usize = 50;
 
 struct ComposerMeta {
     session_id: String,
@@ -127,7 +135,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .unwrap_or("coding")
         .to_owned();
     let text_only = matches!(provider.as_str(), "ollama" | "local" | "api");
-    let can_send = !app.composer.read(cx).text().trim().is_empty() || !app.attachments.is_empty();
+    let can_send = app.composer_has_text || !app.attachments.is_empty();
 
     let composer_meta = ComposerMeta {
         session_id: session_id.clone(),
@@ -220,7 +228,16 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             .into_any_element();
     }
 
-    let last_idx = session.messages.len().saturating_sub(1);
+    let total_msgs = session.messages.len();
+    let visible_limit = app
+        .chat_visible_limit
+        .get(&session_id)
+        .copied()
+        .unwrap_or(DEFAULT_VISIBLE_MESSAGES);
+    let start_idx = total_msgs.saturating_sub(visible_limit);
+    let hidden_msgs = start_idx;
+    let last_idx = total_msgs.saturating_sub(1);
+    let sid_load_more = session_id.clone();
 
     div()
         .relative()
@@ -255,10 +272,40 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                 .flex()
                                 .flex_col()
                                 .gap(em(24.0))
-                                .children(session.messages.iter().enumerate().map(|(i, msg)| {
-                                    let is_live = running && i == last_idx;
-                                    render_message(app, msg, is_live, cx)
-                                })),
+                                .when(hidden_msgs > 0, |col| {
+                                    col.child(
+                                        div().w_full().flex().justify_center().child(
+                                            btn(theme)
+                                                .id("chat-load-older")
+                                                .rounded_full()
+                                                .px(em(14.0))
+                                                .py(em(5.0))
+                                                .text_size(em(11.5))
+                                                .text_color(theme.muted)
+                                                .on_click(cx.listener(
+                                                    move |this, _ev, _win, cx| {
+                                                        let entry = this
+                                                            .chat_visible_limit
+                                                            .entry(sid_load_more.clone())
+                                                            .or_insert(DEFAULT_VISIBLE_MESSAGES);
+                                                        *entry = entry.saturating_add(50);
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                                .child(icon("history", 12.5, theme.subtle))
+                                                .child(SharedString::from(format!(
+                                                    "Ältere Nachrichten laden (+{hidden_msgs})"
+                                                ))),
+                                        ),
+                                    )
+                                })
+                                .children(session.messages[start_idx..].iter().enumerate().map(
+                                    |(offset, msg)| {
+                                        let i = start_idx + offset;
+                                        let is_live = running && i == last_idx;
+                                        render_message(app, msg, is_live, cx)
+                                    },
+                                )),
                         ),
                 )
                 .when(!queued.is_empty(), |d| {
@@ -399,9 +446,13 @@ fn render_composer_block(
         })
         .child(
             composer_shell(theme)
+                .relative()
                 .w_full()
                 .flex()
                 .flex_col()
+                .when(meta.running, |d| {
+                    d.child(run_beam("chat-composer-run-beam", theme.accent))
+                })
                 .when(!app.attachments.is_empty(), |d| {
                     d.child(
                         div()
@@ -643,7 +694,6 @@ fn render_composer_block(
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .when(!meta.can_send, |d| d.opacity(0.38))
                                 .when(meta.can_send, |d| d.hover(|s| s.opacity(0.92)))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.submit_composer(cx);
@@ -658,7 +708,15 @@ fn render_composer_block(
                                     },
                                     16.0,
                                     theme.accent_fg,
-                                )),
+                                ))
+                                .with_spring(
+                                    "composer-send-wake",
+                                    spring_phase(SPRING_SNAPPY, meta.can_send),
+                                    |el, phase| {
+                                        let alpha = phase.interpolate_clamped(0.38_f32, 1.0_f32);
+                                        el.opacity(alpha)
+                                    },
+                                ),
                         ),
                 ),
         )
@@ -692,71 +750,74 @@ fn render_chat_mode_popover(
         ),
     ];
 
-    island_float(theme)
-        .w(em(270.0))
-        .p(em(5.0))
-        .rounded(theme.radius)
-        .flex()
-        .flex_col()
-        .gap(em(2.0))
-        .children(items.into_iter().map(|(id, ico, label, hint)| {
-            let selected = id == current;
-            div()
-                .id(SharedString::from(format!("chatkind-{id}")))
-                .w_full()
-                .px(em(9.0))
-                .py(em(7.0))
-                .rounded(theme.radius_sm)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(em(8.0))
-                .cursor_pointer()
-                .bg(if selected {
-                    theme.active
-                } else {
-                    gpui::transparent_black()
-                })
-                .hover(|s| s.bg(theme.hover))
-                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                    this.store.update_active_options(|opts| {
-                        opts.chat_mode = Some(id.to_owned());
-                    });
-                    this.chat_mode_popover_open = false;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(8.0))
-                        .child(icon(
-                            ico,
-                            14.0,
-                            if selected { theme.accent } else { theme.muted },
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_size(em(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .child(label),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(em(10.5))
-                                        .text_color(theme.subtle)
-                                        .child(hint),
-                                ),
-                        ),
-                )
-                .when(selected, |row| row.child(icon("check", 13.0, theme.accent)))
-        }))
-        .into_any_element()
+    pop_in(
+        "chat-mode-pop",
+        island_float(theme)
+            .w(em(270.0))
+            .p(em(5.0))
+            .rounded(theme.radius)
+            .flex()
+            .flex_col()
+            .gap(em(2.0))
+            .children(items.into_iter().map(|(id, ico, label, hint)| {
+                let selected = id == current;
+                div()
+                    .id(SharedString::from(format!("chatkind-{id}")))
+                    .w_full()
+                    .px(em(9.0))
+                    .py(em(7.0))
+                    .rounded(theme.radius_sm)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(em(8.0))
+                    .cursor_pointer()
+                    .bg(if selected {
+                        theme.active
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|s| s.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                        this.store.update_active_options(|opts| {
+                            opts.chat_mode = Some(id.to_owned());
+                        });
+                        this.chat_mode_popover_open = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(8.0))
+                            .child(icon(
+                                ico,
+                                14.0,
+                                if selected { theme.accent } else { theme.muted },
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(em(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(em(10.5))
+                                            .text_color(theme.subtle)
+                                            .child(hint),
+                                    ),
+                            ),
+                    )
+                    .when(selected, |row| row.child(icon("check", 13.0, theme.accent)))
+            })),
+    )
+    .into_any_element()
 }
 
 fn render_mode_popover(
@@ -767,111 +828,114 @@ fn render_mode_popover(
     let theme = &app.theme;
     let prov = meta.provider.clone();
 
-    island_float(theme)
-        .w(em(270.0))
-        .p(em(5.0))
-        .rounded(theme.radius)
-        .flex()
-        .flex_col()
-        .gap(em(2.0))
-        .children(meta.modes.iter().map(|choice| {
-            let selected = choice.id == meta.mode_id;
-            let p = prov.clone();
-            let cid = choice.id;
-            let ico = match cid {
-                "plan" | "review" => "map",
-                "full" => "zap",
-                "ask" => "message-circle-question",
-                _ => "shield-check",
-            };
-            div()
-                .id(SharedString::from(format!("mode-choice-{cid}")))
-                .w_full()
-                .px(em(9.0))
-                .py(em(6.0))
-                .rounded(theme.radius_sm)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(em(8.0))
-                .cursor_pointer()
-                .bg(if selected {
-                    theme.active
-                } else {
-                    gpui::transparent_black()
-                })
-                .hover(|s| s.bg(theme.hover))
-                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                    this.store.update_active_options(|opts| {
-                        apply_mode_patch(&p, cid, opts);
-                    });
-                    this.mode_popover_open = false;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(8.0))
-                        .child(icon(
-                            ico,
-                            13.5,
-                            if cid == "full" {
-                                theme.warn
-                            } else if selected {
-                                theme.accent
-                            } else {
-                                theme.muted
-                            },
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_size(em(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .child(choice.label),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(em(10.5))
-                                        .text_color(theme.subtle)
-                                        .child(choice.hint),
-                                ),
-                        ),
-                )
-                .when(selected, |row| row.child(icon("check", 13.0, theme.accent)))
-        }))
-        .child(div().my(em(3.0)).child(h_divider(theme)))
-        .child(
-            div()
-                .id("mode-open-cli-options")
-                .w_full()
-                .px(em(9.0))
-                .py(em(6.0))
-                .rounded(theme.radius_sm)
-                .flex()
-                .items_center()
-                .gap(em(8.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.hover))
-                .on_click(cx.listener(|this, _ev, _win, cx| {
-                    this.mode_popover_open = false;
-                    this.store.options_open = true;
-                    cx.notify();
-                }))
-                .child(icon("sliders-horizontal", 13.0, theme.muted))
-                .child(
-                    div()
-                        .text_size(em(12.0))
-                        .text_color(theme.muted)
-                        .child("Weitere CLI-Optionen …"),
-                ),
-        )
-        .into_any_element()
+    pop_in(
+        "mode-choice-pop",
+        island_float(theme)
+            .w(em(270.0))
+            .p(em(5.0))
+            .rounded(theme.radius)
+            .flex()
+            .flex_col()
+            .gap(em(2.0))
+            .children(meta.modes.iter().map(|choice| {
+                let selected = choice.id == meta.mode_id;
+                let p = prov.clone();
+                let cid = choice.id;
+                let ico = match cid {
+                    "plan" | "review" => "map",
+                    "full" => "zap",
+                    "ask" => "message-circle-question",
+                    _ => "shield-check",
+                };
+                div()
+                    .id(SharedString::from(format!("mode-choice-{cid}")))
+                    .w_full()
+                    .px(em(9.0))
+                    .py(em(6.0))
+                    .rounded(theme.radius_sm)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(em(8.0))
+                    .cursor_pointer()
+                    .bg(if selected {
+                        theme.active
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|s| s.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                        this.store.update_active_options(|opts| {
+                            apply_mode_patch(&p, cid, opts);
+                        });
+                        this.mode_popover_open = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(8.0))
+                            .child(icon(
+                                ico,
+                                13.5,
+                                if cid == "full" {
+                                    theme.warn
+                                } else if selected {
+                                    theme.accent
+                                } else {
+                                    theme.muted
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(em(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .child(choice.label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(em(10.5))
+                                            .text_color(theme.subtle)
+                                            .child(choice.hint),
+                                    ),
+                            ),
+                    )
+                    .when(selected, |row| row.child(icon("check", 13.0, theme.accent)))
+            }))
+            .child(div().my(em(3.0)).child(h_divider(theme)))
+            .child(
+                div()
+                    .id("mode-open-cli-options")
+                    .w_full()
+                    .px(em(9.0))
+                    .py(em(6.0))
+                    .rounded(theme.radius_sm)
+                    .flex()
+                    .items_center()
+                    .gap(em(8.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.hover))
+                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                        this.mode_popover_open = false;
+                        this.store.options_open = true;
+                        cx.notify();
+                    }))
+                    .child(icon("sliders-horizontal", 13.0, theme.muted))
+                    .child(
+                        div()
+                            .text_size(em(12.0))
+                            .text_color(theme.muted)
+                            .child("Weitere CLI-Optionen …"),
+                    ),
+            ),
+    )
+    .into_any_element()
 }
 
 fn render_tune_popover(
@@ -881,7 +945,7 @@ fn render_tune_popover(
 ) -> AnyElement {
     let theme = &app.theme;
 
-    island_float(theme)
+    let tune_card = island_float(theme)
         .w(em(280.0))
         .p(em(10.0))
         .rounded(theme.radius)
@@ -952,7 +1016,11 @@ fn render_tune_popover(
                         });
                         cx.notify();
                     }))
-                    .child(toggle_pill(theme, meta.ultracode))
+                    .child(toggle_pill_animated(
+                        "tune-ultracode-switch",
+                        theme,
+                        meta.ultracode,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -979,8 +1047,8 @@ fn render_tune_popover(
                             ),
                     ),
             )
-        })
-        .into_any_element()
+        });
+    pop_in("tune-popover-pop", tune_card).into_any_element()
 }
 
 fn effort_display_name(raw: &str) -> &'static str {
@@ -1014,35 +1082,35 @@ fn render_message(
             })
             .collect::<Vec<_>>()
             .join("\n");
-        return div()
-            .w_full()
-            .flex()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(em(760.0))
-                    .px(em(16.0))
-                    .py(em(10.0))
-                    .rounded_tl(em(16.0))
-                    .rounded_tr(em(16.0))
-                    .rounded_bl(em(16.0))
-                    .rounded_br(em(6.0))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(with_alpha(theme.border_strong, 0.70))
-                    .shadow(vec![BoxShadow {
-                        color: theme.sheen,
-                        offset: point(px(0.0), px(1.0)),
-                        blur_radius: px(0.0),
-                        spread_radius: px(0.0),
-                        inset: true,
-                    }])
-                    .text_size(em(14.0))
-                    .line_height(em(22.0))
-                    .text_color(theme.text)
-                    .child(SharedString::from(user_text)),
-            )
-            .into_any_element();
+        let bubble = div().w_full().flex().justify_end().child(
+            div()
+                .max_w(em(760.0))
+                .px(em(16.0))
+                .py(em(10.0))
+                .rounded_tl(em(16.0))
+                .rounded_tr(em(16.0))
+                .rounded_bl(em(16.0))
+                .rounded_br(em(6.0))
+                .bg(theme.surface)
+                .border_1()
+                .border_color(with_alpha(theme.border_strong, 0.70))
+                .shadow(vec![BoxShadow {
+                    color: theme.sheen,
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(0.0),
+                    inset: true,
+                }])
+                .text_size(em(14.0))
+                .line_height(em(22.0))
+                .text_color(theme.text)
+                .child(SharedString::from(user_text)),
+        );
+        if app.last_sent_msg_id.as_deref() == Some(msg.id.as_str()) {
+            return msg_send_in(SharedString::from(format!("msg-send-{}", msg.id)), bubble)
+                .into_any_element();
+        }
+        return bubble.into_any_element();
     }
 
     let prov = msg.provider.as_deref().unwrap_or("claude");
@@ -1071,12 +1139,13 @@ fn render_message(
             d.child(render_compaction(theme, comp))
         })
         .when(msg.blocks.is_empty() && msg.error.is_none() && live, |d| {
-            d.child(
+            d.child(pulsing_text(
+                SharedString::from(format!("thinking-live-{}", msg.id)),
                 div()
                     .text_size(em(12.5))
                     .text_color(theme.subtle)
                     .child(tr(lang, "Denkt nach …")),
-            )
+            ))
         })
         .children(msg.blocks.iter().enumerate().map(|(bi, block)| {
             let key = format!("{}-{bi}", msg.id);
@@ -1121,7 +1190,7 @@ fn render_options_panel(
     let theme = &app.theme;
     let sid = session_id.to_owned();
 
-    div()
+    let panel = div()
         .w(em(360.0))
         .h_full()
         .flex_shrink_0()
@@ -1237,8 +1306,8 @@ fn render_options_panel(
                                 .child("Ordner"),
                         ),
                 ),
-        )
-        .into_any_element()
+        );
+    panel_slide_in("cli-options-slide", panel).into_any_element()
 }
 
 pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -1248,160 +1317,166 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
     let theme = &app.theme;
     let lang = app.lang;
 
-    div()
-        .id("import-modal-backdrop")
-        .absolute()
-        .inset_0()
-        .bg(with_alpha(theme.base, 0.55))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(cx.listener(|this, _ev, _win, cx| {
-            this.store.import_modal_open = false;
-            cx.notify();
-        }))
-        .child(
-            island_float(theme)
-                .id("import-modal-card")
-                .w(em(640.0))
-                .max_w(relative(0.92))
-                .h(em(480.0))
-                .max_h(relative(0.88))
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .on_click(|_ev, _win, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .w_full()
-                        .px(em(16.0))
-                        .py(em(12.0))
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(em(8.0))
-                                .child(icon("download", 15.0, theme.accent))
-                                .child(
-                                    div()
-                                        .text_size(em(14.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child(tr(lang, "Sessions importieren")),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(em(6.0))
-                                .child(
-                                    btn(theme)
-                                        .id("import-refresh-btn")
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.open_import_modal(cx);
-                                        }))
-                                        .child(icon("refresh-cw", 12.5, theme.muted))
-                                        .child("Aktualisieren"),
-                                )
-                                .child(
-                                    icon_btn(theme, 28.0)
-                                        .id("import-close-btn")
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.store.import_modal_open = false;
-                                            cx.notify();
-                                        }))
-                                        .child(icon("x", 14.0, theme.muted)),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("import-list-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .p(em(12.0))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap(em(6.0))
-                        .when(app.store.import_entries.is_empty(), |d| {
-                            d.child(
+    backdrop_in(
+        "import-modal-bg",
+        div()
+            .id("import-modal-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(with_alpha(theme.base, 0.55))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.store.import_modal_open = false;
+                cx.notify();
+            }))
+            .child(pop_in(
+                "import-modal-pop",
+                island_float(theme)
+                    .id("import-modal-card")
+                    .w(em(640.0))
+                    .max_w(relative(0.92))
+                    .h(em(480.0))
+                    .max_h(relative(0.88))
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .on_click(|_ev, _win, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .w_full()
+                            .px(em(16.0))
+                            .py(em(12.0))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
                                 div()
-                                    .p(em(20.0))
-                                    .text_size(em(12.5))
-                                    .text_color(theme.subtle)
-                                    .child("Keine importierbaren externen CLI-Sitzungen gefunden."),
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(8.0))
+                                    .child(icon("download", 15.0, theme.accent))
+                                    .child(
+                                        div()
+                                            .text_size(em(14.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(tr(lang, "Sessions importieren")),
+                                    ),
                             )
-                        })
-                        .children(app.store.import_entries.iter().map(|entry| {
-                            let entry_owned = entry.clone();
-                            div()
-                                .w_full()
-                                .px(em(12.0))
-                                .py(em(9.0))
-                                .rounded(theme.radius_sm)
-                                .bg(theme.surface)
-                                .border_1()
-                                .border_color(theme.border)
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(em(10.0))
-                                .child(
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(6.0))
+                                    .child(
+                                        btn(theme)
+                                            .id("import-refresh-btn")
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.open_import_modal(cx);
+                                            }))
+                                            .child(icon("refresh-cw", 12.5, theme.muted))
+                                            .child("Aktualisieren"),
+                                    )
+                                    .child(
+                                        icon_btn(theme, 28.0)
+                                            .id("import-close-btn")
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.store.import_modal_open = false;
+                                                cx.notify();
+                                            }))
+                                            .child(icon("x", 14.0, theme.muted)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("import-list-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .p(em(12.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(em(6.0))
+                            .when(app.store.import_entries.is_empty(), |d| {
+                                d.child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(em(10.0))
-                                        .min_w_0()
-                                        .flex_1()
-                                        .child(provider_mark(&entry.provider, 13.0))
+                                        .p(em(20.0))
+                                        .text_size(em(12.5))
+                                        .text_color(theme.subtle)
                                         .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .text_size(em(12.5))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme.text)
-                                                        .truncate()
-                                                        .child(SharedString::from(
-                                                            entry.title.clone(),
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(em(11.0))
-                                                        .text_color(theme.subtle)
-                                                        .truncate()
-                                                        .child(SharedString::from(format!(
-                                                            "{} · {}",
-                                                            short_path(&entry.cwd),
-                                                            format_ago(entry.updated_at)
-                                                        ))),
-                                                ),
+                                            "Keine importierbaren externen CLI-Sitzungen gefunden.",
                                         ),
                                 )
-                                .child(
-                                    btn_primary(theme)
-                                        .id(SharedString::from(format!(
-                                            "imp-btn-{}-{}",
-                                            entry.provider, entry.session_id
-                                        )))
-                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                            this.import_single_entry(&entry_owned, cx);
-                                        }))
-                                        .child("Importieren"),
-                                )
-                        })),
-                ),
-        )
-        .into_any_element()
+                            })
+                            .children(app.store.import_entries.iter().map(|entry| {
+                                let entry_owned = entry.clone();
+                                div()
+                                    .w_full()
+                                    .px(em(12.0))
+                                    .py(em(9.0))
+                                    .rounded(theme.radius_sm)
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(em(10.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(10.0))
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(provider_mark(&entry.provider, 13.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .text_size(em(12.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(theme.text)
+                                                            .truncate()
+                                                            .child(SharedString::from(
+                                                                entry.title.clone(),
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(em(11.0))
+                                                            .text_color(theme.subtle)
+                                                            .truncate()
+                                                            .child(SharedString::from(format!(
+                                                                "{} · {}",
+                                                                short_path(&entry.cwd),
+                                                                format_ago(entry.updated_at)
+                                                            ))),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        btn_primary(theme)
+                                            .id(SharedString::from(format!(
+                                                "imp-btn-{}-{}",
+                                                entry.provider, entry.session_id
+                                            )))
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.import_single_entry(&entry_owned, cx);
+                                            }))
+                                            .child("Importieren"),
+                                    )
+                            })),
+                    ),
+            )),
+    )
+    .into_any_element()
 }

@@ -4,12 +4,31 @@ use crate::state::models::Block;
 use crate::state::store::{DockPanel, Route};
 use crate::theme::em;
 use crate::ui::icons::icon;
+use crate::ui::motion::{SPRING_SMOOTH, spring_phase};
 use crate::ui::primitives::{badge, btn, btn_danger, btn_ghost, h_divider, icon_btn, island};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use gpui::{AnimationExt, AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use std::time::Instant;
 
 pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
-    let Some(panel) = app.store.active_dock else {
-        return div().into_any_element();
+    let open = app.store.route == Route::Chat && app.store.active_dock.is_some();
+    let animating_close = !open
+        && app.store.route == Route::Chat
+        && app
+            .dock_anim_until
+            .is_some_and(|until| Instant::now() < until);
+    let panel_opt = app.store.active_dock.or(if animating_close {
+        app.dock_last_panel
+    } else {
+        None
+    });
+    let Some(panel) = panel_opt else {
+        return div()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .with_spring("dock-slide", spring_phase(SPRING_SMOOTH, false), |el, p| {
+                el.w(em(318.0 * p.0.max(0.0)))
+            })
+            .into_any_element();
     };
     if app.store.route != Route::Chat {
         return div().into_any_element();
@@ -23,7 +42,7 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
         DockPanel::Changes => ("git-compare", tr(lang, "Änderungen")),
     };
 
-    island(theme)
+    let card = island(theme)
         .ml(em(8.0))
         .w(em(310.0))
         .h_full()
@@ -71,9 +90,8 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
                         .child(
                             icon_btn(theme, 26.0)
                                 .id("dock-close")
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.store.active_dock = None;
-                                    cx.notify();
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.toggle_dock(panel, cx);
                                 }))
                                 .child(icon("x", 13.5, theme.muted)),
                         ),
@@ -83,6 +101,16 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
             DockPanel::Files => render_files_dock(app, cx),
             DockPanel::Agents => render_agents_dock(app, cx),
             DockPanel::Changes => render_changes_dock(app, cx),
+        });
+
+    div()
+        .h_full()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .child(card)
+        .with_spring("dock-slide", spring_phase(SPRING_SMOOTH, open), |el, p| {
+            let phase = p.0.clamp(0.0, 1.0);
+            el.w(em(318.0 * phase)).opacity(phase)
         })
         .into_any_element()
 }
@@ -393,15 +421,32 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
 }
 
 pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
-    let Some(sid) = app.store.active_session_id.as_ref() else {
-        return div().into_any_element();
-    };
-    let Some(term) = app.store.terminal_by_chat.get(sid) else {
-        return div().into_any_element();
-    };
-    if !term.open || app.store.route != Route::Chat {
-        return div().into_any_element();
+    let sid_term = app
+        .store
+        .active_session_id
+        .as_ref()
+        .and_then(|sid| app.store.terminal_by_chat.get(sid));
+    let open = app.store.route == Route::Chat && sid_term.is_some_and(|t| t.open);
+    let animating_close = !open
+        && app.store.route == Route::Chat
+        && app
+            .terminal_anim_until
+            .is_some_and(|until| Instant::now() < until);
+    if !open && !animating_close {
+        return div()
+            .w_full()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .with_spring(
+                "terminal-drawer-slide",
+                spring_phase(SPRING_SMOOTH, false),
+                |el, p| el.h(em(230.0 * p.0.max(0.0))),
+            )
+            .into_any_element();
     }
+    let Some(term) = sid_term else {
+        return div().into_any_element();
+    };
 
     let theme = &app.theme;
     let tail: String = term
@@ -415,7 +460,7 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
         .collect::<Vec<_>>()
         .join("\n");
 
-    div()
+    let inner = div()
         .w_full()
         .h(em(230.0))
         .border_t_1()
@@ -523,6 +568,20 @@ pub fn render_terminal_drawer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                         }))
                         .child("Enter"),
                 ),
+        );
+
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .child(inner)
+        .with_spring(
+            "terminal-drawer-slide",
+            spring_phase(SPRING_SMOOTH, open),
+            |el, p| {
+                let phase = p.0.clamp(0.0, 1.0);
+                el.h(em(230.0 * phase)).opacity(phase)
+            },
         )
         .into_any_element()
 }

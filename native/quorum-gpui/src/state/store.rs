@@ -1,12 +1,13 @@
 use crate::state::catalog::{enabled_providers, models_for_provider};
 use crate::state::models::{
     Block, ChatSession, FsEntry, ImportEntry, Message, MessageUsage, PersistedData,
-    ProviderOptions, ProviderStatus, QueuedMessage, RemoteHostStatus, ThreeDProjectInfo,
-    UsageReport, WorkflowDef,
+    ProviderOptions, ProviderStatus, QueuedMessage, RemoteHostStatus, SharedSession,
+    ThreeDProjectInfo, UsageReport, WorkflowDef,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +97,8 @@ pub struct AppStore {
     pub expanded_thinking: HashSet<String>,
     pub toast: Option<String>,
     pub dirty_profile: bool,
+    pub dirty_since: Option<Instant>,
+    pub sessions_rev: u64,
     pub profile_read_only: bool,
 }
 
@@ -140,18 +143,34 @@ impl AppStore {
             expanded_thinking: HashSet::new(),
             toast: None,
             dirty_profile: false,
+            dirty_since: None,
+            sessions_rev: 1,
             profile_read_only: false,
         }
     }
 
+    pub fn mark_dirty(&mut self) {
+        self.dirty_profile = true;
+        self.dirty_since = Some(Instant::now());
+    }
+
+    pub fn mark_sessions_dirty(&mut self) {
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        self.mark_dirty();
+    }
+
     pub fn active_session(&self) -> Option<&ChatSession> {
         let id = self.active_session_id.as_deref()?;
-        self.data.sessions.iter().find(|s| s.id == id)
+        self.data.sessions.iter().find(|s| s.id == id).map(|s| &**s)
     }
 
     pub fn active_session_mut(&mut self) -> Option<&mut ChatSession> {
         let id = self.active_session_id.clone()?;
-        self.data.sessions.iter_mut().find(|s| s.id == id)
+        self.data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .map(|s| &mut **s)
     }
 
     pub fn is_session_running(&self, session_id: &str) -> bool {
@@ -225,9 +244,9 @@ impl AppStore {
             updated_at: now,
             extra: HashMap::new(),
         };
-        self.data.sessions.insert(0, session);
+        self.data.sessions.insert(0, SharedSession::new(session));
         self.select_session(&id, false);
-        self.dirty_profile = true;
+        self.mark_sessions_dirty();
         id
     }
 
@@ -268,7 +287,7 @@ impl AppStore {
         };
         let next = !session.pinned.unwrap_or(false);
         session.pinned = Some(next);
-        self.dirty_profile = true;
+        self.mark_sessions_dirty();
     }
 
     pub fn delete_session(&mut self, session_id: &str) {
@@ -283,23 +302,28 @@ impl AppStore {
                 .cloned()
                 .or_else(|| self.data.sessions.first().map(|s| s.id.clone()));
         }
-        self.dirty_profile = true;
+        self.mark_sessions_dirty();
     }
 
-    pub fn prepare_send(&mut self, session_id: &str, text: String) -> Option<(ActiveRun, Value)> {
+    pub fn prepare_send(
+        &mut self,
+        session_id: &str,
+        text: String,
+    ) -> Option<(ActiveRun, Value, SharedSession, String)> {
         let now = now_ms();
         let user_msg_id = Uuid::new_v4().to_string();
         let asst_msg_id = Uuid::new_v4().to_string();
         let run_id = Uuid::new_v4().to_string();
 
-        let session = self.data.sessions.iter_mut().find(|s| s.id == session_id)?;
+        let shared = self.data.sessions.iter_mut().find(|s| s.id == session_id)?;
+        let session: &mut ChatSession = &mut *shared;
         if session.messages.is_empty()
             && (session.title.is_empty() || session.title == "Neuer Chat")
         {
             session.title = clip_title(&text);
         }
         session.messages.push(Message {
-            id: user_msg_id,
+            id: user_msg_id.clone(),
             role: "user".to_owned(),
             provider: None,
             model: None,
@@ -322,7 +346,7 @@ impl AppStore {
             ..Default::default()
         });
         session.updated_at = now;
-        let snapshot = serde_json::to_value(session).ok();
+        let session_handle = shared.clone();
 
         let run = ActiveRun {
             run_id: run_id.clone(),
@@ -330,7 +354,7 @@ impl AppStore {
             message_id: asst_msg_id.clone(),
         };
         self.runs.insert(run_id.clone(), run.clone());
-        self.dirty_profile = true;
+        self.mark_sessions_dirty();
 
         let mut req = json!({
             "runId": run_id,
@@ -344,10 +368,7 @@ impl AppStore {
         if let Some(sid) = resume_id {
             req["resume"] = json!({ "sessionId": sid });
         }
-        if let Some(snap) = snapshot {
-            req["chatSnapshot"] = snap;
-        }
-        Some((run, req))
+        Some((run, req, session_handle, user_msg_id))
     }
 
     /// Applies one HubEvent from the chat worker to the corresponding session message.
@@ -369,10 +390,9 @@ impl AppStore {
 
         if event_type == "session" {
             if let Some(sid) = event["sessionId"].as_str() {
-                session
-                    .provider_sessions
-                    .insert(session.provider.clone(), sid.to_owned());
-                self.dirty_profile = true;
+                let prov = session.provider.clone();
+                session.provider_sessions.insert(prov, sid.to_owned());
+                self.mark_dirty();
             }
             return None;
         }
@@ -482,13 +502,13 @@ impl AppStore {
                 }
                 session.updated_at = now_ms();
                 self.runs.remove(run_id);
-                self.dirty_profile = true;
+                self.mark_sessions_dirty();
                 return Some(route.session_id);
             }
             _ => {}
         }
         session.updated_at = now_ms();
-        self.dirty_profile = true;
+        self.mark_dirty();
         None
     }
 
@@ -498,6 +518,7 @@ impl AppStore {
             .data
             .sessions
             .iter()
+            .map(|s| &**s)
             .filter(|s| {
                 if self.data.hidden.iter().any(|h| h == &s.cwd) {
                     return false;
@@ -505,9 +526,9 @@ impl AppStore {
                 if needle.is_empty() {
                     return true;
                 }
-                s.title.to_lowercase().contains(&needle)
-                    || s.cwd.to_lowercase().contains(&needle)
-                    || s.provider.to_lowercase().contains(&needle)
+                contains_ignore_case(&s.title, &needle)
+                    || contains_ignore_case(&s.cwd, &needle)
+                    || contains_ignore_case(&s.provider, &needle)
             })
             .collect();
 
@@ -523,7 +544,7 @@ impl AppStore {
         list.sort_by(|a, b| {
             let ord = match sort_by {
                 "created" => a.created_at.cmp(&b.created_at),
-                "title" => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                "title" => cmp_ignore_case(&a.title, &b.title),
                 "messages" => a.messages.len().cmp(&b.messages.len()),
                 _ => a.updated_at.cmp(&b.updated_at),
             };
@@ -538,19 +559,40 @@ impl AppStore {
         };
         patch(&mut session.options);
         session.updated_at = now_ms();
-        self.dirty_profile = true;
+        self.mark_sessions_dirty();
     }
 
-    pub fn build_remote_snapshot(&self) -> Value {
-        let host_name = std::env::var("HOSTNAME")
-            .or_else(|_| std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_owned()))
-            .unwrap_or_else(|_| "Quorum Desktop".to_owned());
+    pub fn remote_snapshot_inputs(&self) -> RemoteSnapshotInputs {
+        RemoteSnapshotInputs {
+            sessions: self.data.sessions.clone(),
+            running_ids: self.runs.values().map(|r| r.session_id.clone()).collect(),
+            queued: self.queued.clone(),
+            recent_projects: self.data.recent_projects.clone(),
+        }
+    }
+}
 
-        let mut sessions = Vec::with_capacity(self.data.sessions.len());
+pub struct RemoteSnapshotInputs {
+    pub sessions: Vec<SharedSession>,
+    pub running_ids: HashSet<String>,
+    pub queued: HashMap<String, Vec<QueuedMessage>>,
+    pub recent_projects: Vec<String>,
+}
+
+impl RemoteSnapshotInputs {
+    pub fn into_json(self) -> Value {
+        static HOST_NAME: OnceLock<String> = OnceLock::new();
+        let host_name = HOST_NAME.get_or_init(|| {
+            std::env::var("HOSTNAME")
+                .or_else(|_| std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_owned()))
+                .unwrap_or_else(|_| "Quorum Desktop".to_owned())
+        });
+
+        let mut sessions = Vec::with_capacity(self.sessions.len());
         let mut details = serde_json::Map::new();
 
-        for s in &self.data.sessions {
-            let running = self.is_session_running(&s.id);
+        for s in &self.sessions {
+            let running = self.running_ids.contains(&s.id);
             let queued_list = self.queued.get(&s.id).cloned().unwrap_or_default();
             sessions.push(json!({
                 "id": s.id,
@@ -588,9 +630,35 @@ impl AppStore {
             "sessions": sessions,
             "details": details,
             "providers": [],
-            "projects": self.data.recent_projects,
+            "projects": self.recent_projects,
             "limits": [],
         })
+    }
+}
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let hay = haystack.as_bytes();
+        let ndl = needle_lower.as_bytes();
+        return hay.windows(ndl.len()).any(|w| w.eq_ignore_ascii_case(ndl));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ca = a.chars().flat_map(char::to_lowercase);
+    let mut cb = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (ca.next(), cb.next()) {
+            (Some(x), Some(y)) if x == y => continue,
+            (Some(x), Some(y)) => return x.cmp(&y),
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+        }
     }
 }
 
@@ -649,10 +717,11 @@ mod tests {
     fn creates_sends_streams_and_finishes_chat_run() {
         let mut store = AppStore::new(PersistedData::default());
         let sid = store.create_session(Some("/tmp/demo".to_owned()), Some("kimi".to_owned()));
-        let (run, req) = match store.prepare_send(&sid, "Hallo Quorum".to_owned()) {
-            Some(pair) => pair,
-            None => panic!("expected prepared run"),
-        };
+        let (run, req, _session_handle, _user_msg_id) =
+            match store.prepare_send(&sid, "Hallo Quorum".to_owned()) {
+                Some(tuple) => tuple,
+                None => panic!("expected prepared run"),
+            };
         assert_eq!(req["provider"], "kimi");
         assert!(store.is_session_running(&sid));
 

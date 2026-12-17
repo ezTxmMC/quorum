@@ -5,10 +5,11 @@ use crate::state::store::{DockPanel, Route, SettingsTab, short_path};
 use crate::theme::{em, rgb_u32, with_alpha};
 use crate::ui::brand::quorum_logo;
 use crate::ui::icons::icon;
+use crate::ui::motion::{SPRING_SNAPPY, backdrop_in, pop_in, spring_scalar};
 use crate::ui::primitives::{btn_ghost, h_divider, icon_btn, island_float, status_dot};
 use gpui::{
-    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, Window, div,
-    prelude::*,
+    AnimationExt, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString,
+    Window, div, prelude::*,
 };
 
 pub fn render_topbar(
@@ -223,7 +224,8 @@ pub fn render_topbar(
                         .gap(em(4.0))
                         .pr(em(8.0))
                         .when_some(update_badge, |row, (label, tone, bg)| {
-                            row.child(
+                            row.child(pop_in(
+                                "topbar-update-pop",
                                 div()
                                     .id("topbar-update-pill")
                                     .px(em(10.0))
@@ -242,7 +244,7 @@ pub fn render_topbar(
                                     }))
                                     .child(icon("sparkles", 12.0, tone))
                                     .child(label),
-                            )
+                            ))
                         })
                         .when(is_chat, |row| {
                             row.child(
@@ -362,99 +364,111 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
         (DockPanel::Changes, "git-compare", tr(lang, "Änderungen")),
     ];
 
-    div()
-        .id("panels-popover-backdrop")
-        .absolute()
-        .inset_0()
-        .on_click(cx.listener(|this, _ev, _win, cx| {
-            this.panels_menu_open = false;
-            cx.notify();
-        }))
-        .child(
-            island_float(theme)
-                .id("panels-popover-card")
-                .absolute()
-                .top(em(44.0))
-                .right(em(166.0))
-                .w(em(200.0))
-                .p(em(4.0))
-                .rounded(theme.radius)
-                .flex()
-                .flex_col()
-                .gap(em(2.0))
-                .on_click(|_ev, _win, cx| cx.stop_propagation())
-                .children(items.into_iter().map(|(panel, ico, label)| {
-                    let open = app.store.active_dock == Some(panel);
-                    div()
-                        .id(SharedString::from(format!("panel-menu-{ico}")))
-                        .w_full()
-                        .px(em(10.0))
-                        .py(em(7.0))
-                        .rounded(theme.radius_sm)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(em(8.0))
-                        .cursor_pointer()
-                        .bg(if open {
-                            theme.active
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .hover(|s| s.bg(theme.hover))
-                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            this.toggle_dock(panel, cx);
-                            this.panels_menu_open = false;
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(em(8.0))
-                                .child(icon(
-                                    ico,
-                                    14.0,
-                                    if open { theme.accent } else { theme.muted },
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(em(12.5))
-                                        .text_color(if open { theme.text } else { theme.muted })
-                                        .child(label),
-                                ),
-                        )
-                        .when(open, |row| row.child(icon("check", 13.0, theme.accent)))
-                }))
-                .child(div().my(em(3.0)).child(h_divider(theme)))
-                .child(
-                    div()
-                        .id("panel-menu-open-folder")
-                        .w_full()
-                        .px(em(10.0))
-                        .py(em(7.0))
-                        .rounded(theme.radius_sm)
-                        .flex()
-                        .items_center()
-                        .gap(em(8.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.hover))
-                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            this.panels_menu_open = false;
-                            if !cwd.is_empty() {
-                                let _ = crate::state::backend::Backend::reveal_path(&cwd);
-                            }
-                            cx.notify();
-                        }))
-                        .child(icon("folder-open", 14.0, theme.muted))
-                        .child(
-                            div()
-                                .text_size(em(12.5))
-                                .text_color(theme.muted)
-                                .child(tr(lang, "Chat-Ordner öffnen")),
-                        ),
-                ),
-        )
-        .into_any_element()
+    backdrop_in(
+        "panels-popover-bg",
+        div()
+            .id("panels-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.panels_menu_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .top(em(44.0))
+                    .right(em(166.0))
+                    .child(pop_in(
+                        "panels-popover-pop",
+                        island_float(theme)
+                            .id("panels-popover-card")
+                            .w(em(200.0))
+                            .p(em(4.0))
+                            .rounded(theme.radius)
+                            .flex()
+                            .flex_col()
+                            .gap(em(2.0))
+                            .on_click(|_ev, _win, cx| cx.stop_propagation())
+                            .children(items.into_iter().map(|(panel, ico, label)| {
+                                let open = app.store.active_dock == Some(panel);
+                                div()
+                                    .id(SharedString::from(format!("panel-menu-{ico}")))
+                                    .w_full()
+                                    .px(em(10.0))
+                                    .py(em(7.0))
+                                    .rounded(theme.radius_sm)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(em(8.0))
+                                    .cursor_pointer()
+                                    .bg(if open {
+                                        theme.active
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .hover(|s| s.bg(theme.hover))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.toggle_dock(panel, cx);
+                                        this.panels_menu_open = false;
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(8.0))
+                                            .child(icon(
+                                                ico,
+                                                14.0,
+                                                if open { theme.accent } else { theme.muted },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(em(12.5))
+                                                    .text_color(if open {
+                                                        theme.text
+                                                    } else {
+                                                        theme.muted
+                                                    })
+                                                    .child(label),
+                                            ),
+                                    )
+                                    .when(open, |row| row.child(icon("check", 13.0, theme.accent)))
+                            }))
+                            .child(div().my(em(3.0)).child(h_divider(theme)))
+                            .child(
+                                div()
+                                    .id("panel-menu-open-folder")
+                                    .w_full()
+                                    .px(em(10.0))
+                                    .py(em(7.0))
+                                    .rounded(theme.radius_sm)
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(8.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.hover))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.panels_menu_open = false;
+                                        if !cwd.is_empty() {
+                                            let _ =
+                                                crate::state::backend::Backend::reveal_path(&cwd);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(icon("folder-open", 14.0, theme.muted))
+                                    .child(
+                                        div()
+                                            .text_size(em(12.5))
+                                            .text_color(theme.muted)
+                                            .child(tr(lang, "Chat-Ordner öffnen")),
+                                    ),
+                            ),
+                    )),
+            ),
+    )
+    .into_any_element()
 }
 
 fn render_mode_slider(
@@ -469,7 +483,16 @@ fn render_mode_slider(
         ("3d", "3D", "cuboid", Route::ThreeD),
         ("remote", "Remote", "smartphone", Route::Remote),
     ];
+    let target_slot: f32 = match active_mode {
+        "3d" => 1.0,
+        "remote" => 2.0,
+        _ => 0.0,
+    };
+    let pill_bg = theme.overlay;
+    let pill_border = with_alpha(theme.border_strong, 0.7);
+
     div()
+        .relative()
         .h(em(28.0))
         .p(em(2.0))
         .rounded_full()
@@ -478,10 +501,27 @@ fn render_mode_slider(
         .border_color(theme.border)
         .flex()
         .items_center()
+        .child(
+            div()
+                .absolute()
+                .top(em(2.0))
+                .h(em(22.0))
+                .w(em(74.0))
+                .rounded_full()
+                .bg(pill_bg)
+                .border_1()
+                .border_color(pill_border)
+                .with_spring(
+                    "mode-slider-thumb",
+                    spring_scalar(SPRING_SNAPPY, target_slot),
+                    |thumb, pos| thumb.left(em(2.0 + pos.clamp(-0.08, 2.08) * 74.0)),
+                ),
+        )
         .children(modes.into_iter().map(|(id, label, ico, route)| {
             let selected = id == active_mode;
             div()
                 .id(SharedString::from(format!("mode-slider-{id}")))
+                .relative()
                 .w(em(74.0))
                 .h_full()
                 .rounded_full()
@@ -492,15 +532,6 @@ fn render_mode_slider(
                 .cursor_pointer()
                 .text_size(em(11.5))
                 .font_weight(FontWeight::MEDIUM)
-                .bg(if selected {
-                    theme.overlay
-                } else {
-                    gpui::transparent_black()
-                })
-                .when(selected, |d| {
-                    d.border_1()
-                        .border_color(with_alpha(theme.border_strong, 0.7))
-                })
                 .text_color(if selected { theme.text } else { theme.subtle })
                 .hover(|s| s.text_color(theme.text))
                 .on_click(cx.listener(move |this, _ev, _win, cx| {

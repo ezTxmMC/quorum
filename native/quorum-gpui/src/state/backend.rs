@@ -1,4 +1,5 @@
 use crate::state::models::PersistedData;
+use crate::state::queue::{EventReceiver, event_channel};
 use quorum_core::{
     archive::data_directory,
     desktop_profile::DesktopProfile,
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone, Debug)]
@@ -25,8 +26,8 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub fn start() -> (Arc<Self>, mpsc::Receiver<BackendEvent>) {
-        let (tx, rx) = mpsc::channel();
+    pub fn start() -> (Arc<Self>, EventReceiver<BackendEvent>) {
+        let (tx, rx) = event_channel();
         let data_dir =
             data_directory().unwrap_or_else(|_| std::env::temp_dir().join("quorum-gpui"));
         let profile = DesktopProfile::open(&data_dir);
@@ -76,7 +77,7 @@ impl Backend {
             let Some(channel) = frame["channel"].as_str() else {
                 return;
             };
-            let _ = event_tx.send(BackendEvent {
+            event_tx.send(BackendEvent {
                 channel: channel.to_owned(),
                 payload: frame["payload"].clone(),
             });
@@ -142,7 +143,14 @@ impl Backend {
     }
 
     pub fn adopt_settings(&self, data: &PersistedData) -> Result<(), String> {
-        let settings_val = serde_json::to_value(&data.settings).map_err(|e| e.to_string())?;
+        self.adopt_settings_only(&data.settings)
+    }
+
+    pub fn adopt_settings_only(
+        &self,
+        settings: &crate::state::models::Settings,
+    ) -> Result<(), String> {
+        let settings_val = serde_json::to_value(settings).map_err(|e| e.to_string())?;
         let _ = self.call("store:adopt", &[json!({ "settings": settings_val })])?;
         Ok(())
     }

@@ -6,9 +6,10 @@ use crate::theme::{ACCENT_PRESETS, Theme, ThemeMode, em, rgb_u32, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::markdown::fmt_tokens;
+use crate::ui::motion::{backdrop_in, pop_in, spinning_icon};
 use crate::ui::primitives::{
     badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, island_float, section_card,
-    toggle_switch,
+    toggle_switch_animated,
 };
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, relative};
 
@@ -112,223 +113,235 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
             .collect()
     };
 
-    div()
-        .id("settings-backdrop")
-        .absolute()
-        .inset_0()
-        .bg(with_alpha(theme.base, 0.58))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(cx.listener(|this, _ev, _win, cx| {
-            this.store.settings_tab = None;
-            cx.notify();
-        }))
-        .child(
-            island_float(theme)
-                .id("settings-modal-shell")
-                .w(em(980.0))
-                .max_w(relative(0.94))
-                .h(em(690.0))
-                .max_h(relative(0.90))
-                .rounded(em(14.0))
-                .flex()
-                .overflow_hidden()
-                .on_click(|_ev, _win, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .w(em(208.0))
-                        .h_full()
-                        .bg(with_alpha(theme.surface, 0.80))
-                        .border_r_1()
-                        .border_color(theme.border)
-                        .p(em(12.0))
-                        .flex()
-                        .flex_col()
-                        .gap(em(10.0))
-                        .child(
-                            div()
-                                .px(em(6.0))
-                                .text_size(em(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(tr(lang, "Einstellungen")),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .px(em(8.0))
-                                .py(em(4.0))
-                                .rounded(theme.radius_sm)
-                                .bg(theme.input)
-                                .border_1()
-                                .border_color(theme.border)
-                                .flex()
-                                .items_center()
-                                .gap(em(6.0))
-                                .child(icon("search", 13.0, theme.subtle))
-                                .child(div().flex_1().min_w_0().child(app.settings_search.clone()))
-                                .when(!search_query.is_empty(), |row| {
-                                    row.child(
-                                        div()
-                                            .id("set-search-clear")
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                this.settings_search
-                                                    .update(cx, |i, cx| i.clear(cx));
-                                                cx.notify();
-                                            }))
-                                            .child(icon("x", 11.5, theme.subtle)),
+    backdrop_in(
+        "settings-modal-bg",
+        div()
+            .id("settings-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(with_alpha(theme.base, 0.58))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.store.settings_tab = None;
+                cx.notify();
+            }))
+            .child(pop_in(
+                "settings-modal-pop",
+                island_float(theme)
+                    .id("settings-modal-shell")
+                    .w(em(980.0))
+                    .max_w(relative(0.94))
+                    .h(em(690.0))
+                    .max_h(relative(0.90))
+                    .rounded(em(14.0))
+                    .flex()
+                    .overflow_hidden()
+                    .on_click(|_ev, _win, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .w(em(208.0))
+                            .h_full()
+                            .bg(with_alpha(theme.surface, 0.80))
+                            .border_r_1()
+                            .border_color(theme.border)
+                            .p(em(12.0))
+                            .flex()
+                            .flex_col()
+                            .gap(em(10.0))
+                            .child(
+                                div()
+                                    .px(em(6.0))
+                                    .text_size(em(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(tr(lang, "Einstellungen")),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .px(em(8.0))
+                                    .py(em(4.0))
+                                    .rounded(theme.radius_sm)
+                                    .bg(theme.input)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(6.0))
+                                    .child(icon("search", 13.0, theme.subtle))
+                                    .child(
+                                        div().flex_1().min_w_0().child(app.settings_search.clone()),
                                     )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .flex()
-                                .flex_col()
-                                .gap(em(2.0))
-                                .when(!search_query.is_empty(), |nav| {
-                                    nav.when(search_hits.is_empty(), |d| {
-                                        d.child(
+                                    .when(!search_query.is_empty(), |row| {
+                                        row.child(
                                             div()
-                                                .px(em(8.0))
-                                                .py(em(6.0))
-                                                .text_size(em(11.5))
-                                                .text_color(theme.subtle)
-                                                .child("Keine Treffer."),
+                                                .id("set-search-clear")
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.settings_search
+                                                        .update(cx, |i, cx| i.clear(cx));
+                                                    cx.notify();
+                                                }))
+                                                .child(icon("x", 11.5, theme.subtle)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(em(2.0))
+                                    .when(!search_query.is_empty(), |nav| {
+                                        nav.when(search_hits.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .px(em(8.0))
+                                                    .py(em(6.0))
+                                                    .text_size(em(11.5))
+                                                    .text_color(theme.subtle)
+                                                    .child("Keine Treffer."),
+                                            )
+                                        })
+                                        .children(
+                                            search_hits.into_iter().map(|hit| {
+                                                let target_tab = hit.tab;
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "set-hit-{}",
+                                                        hit.title
+                                                    )))
+                                                    .w_full()
+                                                    .px(em(9.0))
+                                                    .py(em(7.0))
+                                                    .rounded(theme.radius_sm)
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(theme.hover))
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            this.settings_search
+                                                                .update(cx, |i, cx| i.clear(cx));
+                                                            this.open_settings(target_tab, cx);
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .text_size(em(12.0))
+                                                            .text_color(theme.text)
+                                                            .child(hit.title),
+                                                    )
+                                            }),
                                         )
                                     })
-                                    .children(
-                                        search_hits.into_iter().map(|hit| {
-                                            let target_tab = hit.tab;
+                                    .when(search_query.is_empty(), |nav| {
+                                        nav.children(tabs.into_iter().map(|(tab, ico, label)| {
+                                            let selected = tab == active_tab;
                                             div()
-                                                .id(SharedString::from(format!(
-                                                    "set-hit-{}",
-                                                    hit.title
-                                                )))
+                                                .id(SharedString::from(format!("set-tab-{label}")))
                                                 .w_full()
                                                 .px(em(9.0))
                                                 .py(em(7.0))
                                                 .rounded(theme.radius_sm)
+                                                .flex()
+                                                .items_center()
+                                                .gap(em(8.0))
                                                 .cursor_pointer()
-                                                .hover(|s| s.bg(theme.hover))
+                                                .bg(if selected {
+                                                    theme.active
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .text_size(em(12.5))
+                                                .font_weight(if selected {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(if selected {
+                                                    theme.text
+                                                } else {
+                                                    theme.muted
+                                                })
+                                                .hover(|s| s.bg(theme.hover).text_color(theme.text))
                                                 .on_click(cx.listener(
                                                     move |this, _ev, _win, cx| {
-                                                        this.settings_search
-                                                            .update(cx, |i, cx| i.clear(cx));
-                                                        this.open_settings(target_tab, cx);
+                                                        this.open_settings(tab, cx);
                                                     },
                                                 ))
-                                                .child(
-                                                    div()
-                                                        .text_size(em(12.0))
-                                                        .text_color(theme.text)
-                                                        .child(hit.title),
-                                                )
-                                        }),
-                                    )
-                                })
-                                .when(search_query.is_empty(), |nav| {
-                                    nav.children(tabs.into_iter().map(|(tab, ico, label)| {
-                                        let selected = tab == active_tab;
-                                        div()
-                                            .id(SharedString::from(format!("set-tab-{label}")))
-                                            .w_full()
-                                            .px(em(9.0))
-                                            .py(em(7.0))
-                                            .rounded(theme.radius_sm)
-                                            .flex()
-                                            .items_center()
-                                            .gap(em(8.0))
-                                            .cursor_pointer()
-                                            .bg(if selected {
-                                                theme.active
-                                            } else {
-                                                gpui::transparent_black()
-                                            })
-                                            .text_size(em(12.5))
-                                            .font_weight(if selected {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(if selected {
-                                                theme.text
-                                            } else {
-                                                theme.muted
-                                            })
-                                            .hover(|s| s.bg(theme.hover).text_color(theme.text))
-                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                                this.open_settings(tab, cx);
-                                            }))
-                                            .child(icon(
-                                                ico,
-                                                14.0,
-                                                if selected { theme.accent } else { theme.subtle },
-                                            ))
-                                            .child(label)
+                                                .child(icon(
+                                                    ico,
+                                                    14.0,
+                                                    if selected {
+                                                        theme.accent
+                                                    } else {
+                                                        theme.subtle
+                                                    },
+                                                ))
+                                                .child(label)
+                                        }))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .px(em(6.0))
+                                    .font_family("JetBrains Mono")
+                                    .text_size(em(10.5))
+                                    .text_color(theme.subtle)
+                                    .child(SharedString::from(format!(
+                                        "Quorum v{}",
+                                        env!("CARGO_PKG_VERSION")
+                                    ))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .bg(with_alpha(theme.island, 0.92))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("settings-content-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .p(em(24.0))
+                                    .pr(em(48.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(em(18.0))
+                                    .child(match active_tab {
+                                        SettingsTab::General => render_general_tab(app, cx),
+                                        SettingsTab::Chat => render_chat_tab(app, cx),
+                                        SettingsTab::Providers => render_providers_tab(app, cx),
+                                        SettingsTab::Terminal => render_terminal_tab(app, cx),
+                                        SettingsTab::Remote => render_remote_settings_tab(app, cx),
+                                        SettingsTab::Usage => render_usage_tab(app, cx),
+                                        SettingsTab::Updates => render_updates_tab(app, cx),
+                                    }),
+                            )
+                            .child(
+                                icon_btn(theme, 28.0)
+                                    .id("settings-close-btn")
+                                    .absolute()
+                                    .top(em(14.0))
+                                    .right(em(14.0))
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.store.settings_tab = None;
+                                        cx.notify();
                                     }))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .px(em(6.0))
-                                .font_family("JetBrains Mono")
-                                .text_size(em(10.5))
-                                .text_color(theme.subtle)
-                                .child(SharedString::from(format!(
-                                    "Quorum v{}",
-                                    env!("CARGO_PKG_VERSION")
-                                ))),
-                        ),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .bg(with_alpha(theme.island, 0.92))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .id("settings-content-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .p(em(24.0))
-                                .pr(em(48.0))
-                                .flex()
-                                .flex_col()
-                                .gap(em(18.0))
-                                .child(match active_tab {
-                                    SettingsTab::General => render_general_tab(app, cx),
-                                    SettingsTab::Chat => render_chat_tab(app, cx),
-                                    SettingsTab::Providers => render_providers_tab(app, cx),
-                                    SettingsTab::Terminal => render_terminal_tab(app, cx),
-                                    SettingsTab::Remote => render_remote_settings_tab(app, cx),
-                                    SettingsTab::Usage => render_usage_tab(app, cx),
-                                    SettingsTab::Updates => render_updates_tab(app, cx),
-                                }),
-                        )
-                        .child(
-                            icon_btn(theme, 28.0)
-                                .id("settings-close-btn")
-                                .absolute()
-                                .top(em(14.0))
-                                .right(em(14.0))
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.store.settings_tab = None;
-                                    cx.notify();
-                                }))
-                                .child(icon("x", 15.0, theme.muted)),
-                        ),
-                ),
-        )
-        .into_any_element()
+                                    .child(icon("x", 15.0, theme.muted)),
+                            ),
+                    ),
+            )),
+    )
+    .into_any_element()
 }
 
 fn tab_header(theme: &Theme, title: &'static str, subtitle: &'static str) -> AnyElement {
@@ -808,7 +821,12 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.detect_providers(cx);
                         }))
-                        .child(icon("refresh-cw", 13.0, theme.muted))
+                        .child(if app.usage_loading {
+                            spinning_icon("usage-refresh-spin", "refresh-cw", 13.0, theme.muted)
+                                .into_any_element()
+                        } else {
+                            icon("refresh-cw", 13.0, theme.muted)
+                        })
                         .child("Anbieter prüfen"),
                 ),
         )
@@ -943,7 +961,12 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.toggle_provider_enabled(&pid_toggle, cx);
                                 }))
-                                .child(toggle_switch(theme, !is_disabled, false)),
+                                .child(toggle_switch_animated(
+                                    SharedString::from(format!("prov-switch-{pid}")),
+                                    theme,
+                                    !is_disabled,
+                                    false,
+                                )),
                         ),
                 )
         }))
@@ -1292,7 +1315,12 @@ fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.refresh_usage(cx);
                         }))
-                        .child(icon("refresh-cw", 13.0, theme.muted))
+                        .child(if app.usage_loading {
+                            spinning_icon("usage-refresh-spin", "refresh-cw", 13.0, theme.muted)
+                                .into_any_element()
+                        } else {
+                            icon("refresh-cw", 13.0, theme.muted)
+                        })
                         .child(if app.usage_loading {
                             "Lädt …"
                         } else {
@@ -1597,7 +1625,12 @@ fn inline_toggle(
         .cursor_pointer()
         .hover(|s| s.bg(theme.hover))
         .on_click(on_click)
-        .child(toggle_switch(theme, checked, danger))
+        .child(toggle_switch_animated(
+            SharedString::from(format!("sw-{id}")),
+            theme,
+            checked,
+            danger,
+        ))
         .child(
             div()
                 .flex_1()

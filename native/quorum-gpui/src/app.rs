@@ -5,8 +5,9 @@ use crate::state::{
     catalog::{apply_mode_patch, ordered_providers},
     models::{
         ChatSession, FsEntry, ImportEntry, ProviderStatus, QueuedMessage, RemoteHostStatus,
-        ThreeDProjectInfo, UsageReport, WorkflowDef, WorkflowNode,
+        SharedSession, ThreeDProjectInfo, UsageReport, WorkflowDef, WorkflowNode,
     },
+    queue::{EventReceiver, EventSender, event_channel},
     remote_client::{
         RemoteClientController, RemoteClientEvent, RemoteClientMode, RemoteClientStatus,
         RemoteConnectRequest, SavedRemoteHost,
@@ -15,6 +16,7 @@ use crate::state::{
 };
 use crate::theme::{Theme, ThemeMode, em, rem_size_for_scale};
 use crate::ui::{
+    motion::{pop_in, route_enter},
     picker::{ModelPickerProps, render_model_picker},
     primitives::{island, island_float},
     text_input::TextInput,
@@ -36,7 +38,11 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, mpsc},
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -44,10 +50,8 @@ use uuid::Uuid;
 pub struct QuorumApp {
     pub store: AppStore,
     pub backend: Arc<Backend>,
-    pub backend_rx: mpsc::Receiver<BackendEvent>,
     pub remote_client: RemoteClientController,
-    pub remote_rx: mpsc::Receiver<RemoteClientEvent>,
-    pub remote_tx: mpsc::Sender<RemoteClientEvent>,
+    pub remote_tx: EventSender<RemoteClientEvent>,
     pub theme: Theme,
     pub lang: Lang,
     pub focus_handle: FocusHandle,
@@ -55,6 +59,10 @@ pub struct QuorumApp {
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub sidebar_resizing: bool,
+    pub sidebar_anim_until: Option<Instant>,
+    pub dock_last_panel: Option<DockPanel>,
+    pub dock_anim_until: Option<Instant>,
+    pub terminal_anim_until: Option<Instant>,
     pub sidebar_search: Entity<TextInput>,
     pub sidebar_view_menu_open: bool,
     pub tools_menu_open: bool,
@@ -62,8 +70,13 @@ pub struct QuorumApp {
     pub hovered_chat_id: Option<String>,
     pub hovered_project_key: Option<String>,
     pub chat_scroll: ScrollHandle,
+    pub chat_visible_limit: HashMap<String, usize>,
+    pub last_sent_msg_id: Option<String>,
+    pub route_transition_seq: u64,
+    pub route_nav_dir: i8,
 
     pub composer: Entity<TextInput>,
+    pub composer_has_text: bool,
     pub attachments: Vec<String>,
     pub model_picker_open: bool,
     pub picker_provider: String,
@@ -78,6 +91,7 @@ pub struct QuorumApp {
 
     pub threed: ThreeDState,
     pub threed_prompt: Entity<TextInput>,
+    pub threed_prompt_has_text: bool,
     pub threed_open_menu_open: bool,
 
     pub remote_ui: RemoteUiState,
@@ -112,9 +126,11 @@ pub struct QuorumApp {
     pub settings_search: Entity<TextInput>,
     pub usage_loading: bool,
 
-    pub last_save_at: Instant,
+    pub save_in_flight: Arc<AtomicBool>,
+    pub remote_push_in_flight: Arc<AtomicBool>,
     pub last_remote_push_at: Instant,
     pub toast_until: Option<Instant>,
+    pub toast_seq: u64,
     pub cli_theme_override: Option<String>,
     pub cli_view_override: Option<String>,
     pub cli_scale_override: Option<f32>,
@@ -136,7 +152,7 @@ impl QuorumApp {
         let initial_provider = persisted.settings.default_provider.clone();
 
         let store = AppStore::new(persisted);
-        let (remote_tx, remote_rx) = mpsc::channel();
+        let (remote_tx, remote_rx) = event_channel();
         let weak = cx.entity().downgrade();
 
         let sidebar_search = cx.new(|cx| {
@@ -161,6 +177,7 @@ impl QuorumApp {
         });
         let composer = cx.new(|cx| {
             let weak_c = weak.clone();
+            let weak_change = weak.clone();
             TextInput::new(
                 cx,
                 theme,
@@ -170,6 +187,15 @@ impl QuorumApp {
             .borderless(true)
             .font_size(em(14.0))
             .min_height(em(42.0))
+            .on_change(move |text, _win, cx| {
+                let has_text = !text.trim().is_empty();
+                let _ = weak_change.update(cx, |app, cx| {
+                    if app.composer_has_text != has_text {
+                        app.composer_has_text = has_text;
+                        cx.notify();
+                    }
+                });
+            })
             .on_submit(move |_text, _win, cx| {
                 let _ = weak_c.update(cx, |app, cx| app.submit_composer(cx));
             })
@@ -185,11 +211,21 @@ impl QuorumApp {
         });
         let threed_prompt = cx.new(|cx| {
             let weak_3 = weak.clone();
+            let weak_3_change = weak.clone();
             TextInput::new(cx, theme, "3D-Modell beschreiben oder anpassen …")
                 .multiline(true)
                 .borderless(true)
                 .font_size(em(13.5))
                 .min_height(em(36.0))
+                .on_change(move |text, _win, cx| {
+                    let has_text = !text.trim().is_empty();
+                    let _ = weak_3_change.update(cx, |app, cx| {
+                        if app.threed_prompt_has_text != has_text {
+                            app.threed_prompt_has_text = has_text;
+                            cx.notify();
+                        }
+                    });
+                })
                 .on_submit(move |_t, _w, cx| {
                     let _ = weak_3.update(cx, |app, cx| app.run_threed_prompt(cx));
                 })
@@ -270,9 +306,7 @@ impl QuorumApp {
         let mut app = Self {
             store,
             backend,
-            backend_rx,
             remote_client: RemoteClientController::new(),
-            remote_rx,
             remote_tx,
             theme,
             lang,
@@ -280,6 +314,10 @@ impl QuorumApp {
             sidebar_open,
             sidebar_width,
             sidebar_resizing: false,
+            sidebar_anim_until: None,
+            dock_last_panel: None,
+            dock_anim_until: None,
+            terminal_anim_until: None,
             sidebar_search,
             sidebar_view_menu_open: false,
             tools_menu_open: false,
@@ -287,7 +325,12 @@ impl QuorumApp {
             hovered_chat_id: None,
             hovered_project_key: None,
             chat_scroll: ScrollHandle::new(),
+            chat_visible_limit: HashMap::new(),
+            last_sent_msg_id: None,
+            route_transition_seq: 0,
+            route_nav_dir: 0,
             composer,
+            composer_has_text: false,
             attachments: Vec::new(),
             model_picker_open: false,
             picker_provider: initial_provider,
@@ -301,6 +344,7 @@ impl QuorumApp {
             terminal_input,
             threed: ThreeDState::new(),
             threed_prompt,
+            threed_prompt_has_text: false,
             threed_open_menu_open: false,
             remote_ui: RemoteUiState::new(),
             remote_host_input,
@@ -329,9 +373,11 @@ impl QuorumApp {
             settings_shell_input,
             settings_search,
             usage_loading: false,
-            last_save_at: Instant::now(),
+            save_in_flight: Arc::new(AtomicBool::new(false)),
+            remote_push_in_flight: Arc::new(AtomicBool::new(false)),
             last_remote_push_at: Instant::now(),
             toast_until: None,
+            toast_seq: 0,
             cli_theme_override: None,
             cli_view_override: None,
             cli_scale_override: None,
@@ -339,7 +385,9 @@ impl QuorumApp {
 
         app.apply_cli_overrides(cx);
         app.load_profile_async(cx);
-        app.start_event_loop(cx);
+        app.start_backend_listener(backend_rx, cx);
+        app.start_remote_listener(remote_rx, cx);
+        app.start_housekeeping_loop(cx);
         app.bootstrap_backend_queries(cx);
         app
     }
@@ -415,6 +463,7 @@ impl QuorumApp {
         let first_id = persisted.sessions.first().map(|s| s.id.clone());
 
         self.store.data = persisted;
+        self.store.sessions_rev = self.store.sessions_rev.wrapping_add(1);
         self.store
             .open_tabs
             .retain(|id| self.store.data.sessions.iter().any(|s| &s.id == id));
@@ -505,17 +554,69 @@ impl QuorumApp {
             "settings:remote" => self.open_settings(SettingsTab::Remote, cx),
             "settings:usage" => self.open_settings(SettingsTab::Usage, cx),
             "settings:updates" => self.open_settings(SettingsTab::Updates, cx),
-            "dock:changes" => self.toggle_dock(DockPanel::Changes, cx),
-            "terminal" => self.toggle_terminal(cx),
+            "dock:changes" => {
+                if self.store.active_dock != Some(DockPanel::Changes) {
+                    self.toggle_dock(DockPanel::Changes, cx);
+                }
+            }
+            "terminal" => {
+                let is_open = self
+                    .store
+                    .active_session_id
+                    .as_ref()
+                    .and_then(|id| self.store.terminal_by_chat.get(id))
+                    .is_some_and(|t| t.open);
+                if !is_open {
+                    self.toggle_terminal(cx);
+                }
+            }
             _ => {}
         }
     }
 
-    fn start_event_loop(&self, cx: &mut Context<Self>) {
+    fn start_backend_listener(&self, rx: EventReceiver<BackendEvent>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            while let Some(batch) = rx.recv_batch().await {
+                let alive = this
+                    .update(cx, |app, cx| {
+                        for ev in batch {
+                            app.handle_backend_event(ev, cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn start_remote_listener(&self, rx: EventReceiver<RemoteClientEvent>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            while let Some(batch) = rx.recv_batch().await {
+                let alive = this
+                    .update(cx, |app, cx| {
+                        for ev in batch {
+                            app.handle_remote_client_event(ev);
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn start_housekeeping_loop(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 let next_delay = this
-                    .update(cx, |app, cx| app.poll_tick(cx))
+                    .update(cx, |app, cx| app.housekeeping_tick(cx))
                     .unwrap_or(Duration::ZERO);
                 if next_delay.is_zero() {
                     break;
@@ -526,17 +627,8 @@ impl QuorumApp {
         .detach();
     }
 
-    fn poll_tick(&mut self, cx: &mut Context<Self>) -> Duration {
+    fn housekeeping_tick(&mut self, cx: &mut Context<Self>) -> Duration {
         let mut dirty = false;
-
-        while let Ok(ev) = self.backend_rx.try_recv() {
-            self.handle_backend_event(ev, cx);
-            dirty = true;
-        }
-        while let Ok(ev) = self.remote_rx.try_recv() {
-            self.handle_remote_client_event(ev);
-            dirty = true;
-        }
 
         let rotating_3d = self.threed.auto_rotate && self.store.route == Route::ThreeD;
         if rotating_3d {
@@ -552,28 +644,53 @@ impl QuorumApp {
             dirty = true;
         }
 
+        // Wait until drags/runs settle and debounce 1.5s from the last mutation so background
+        // SQLite writes never fight each other or interrupt gestures.
+        if self.store.dirty_profile && self.store.dirty_since.is_none() {
+            self.store.dirty_since = Some(Instant::now());
+        }
+        let save_due = self
+            .store
+            .dirty_since
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(1500));
         if self.store.dirty_profile
+            && save_due
             && !self.store.profile_read_only
             && self.store.runs.is_empty()
-            && self.last_save_at.elapsed() >= Duration::from_millis(1200)
+            && !self.sidebar_resizing
+            && self
+                .save_in_flight
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
         {
             self.store.dirty_profile = false;
-            self.last_save_at = Instant::now();
+            self.store.dirty_since = None;
             let snapshot = self.store.data.clone();
             let backend = Arc::clone(&self.backend);
+            let in_flight = Arc::clone(&self.save_in_flight);
             std::thread::spawn(move || {
                 let _ = backend.save_profile(&snapshot);
+                in_flight.store(false, Ordering::SeqCst);
             });
         }
 
         let has_remote_clients =
             self.store.remote_host.listening && !self.store.remote_host.clients.is_empty();
-        if has_remote_clients && self.last_remote_push_at.elapsed() >= Duration::from_millis(900) {
+        if has_remote_clients
+            && self.last_remote_push_at.elapsed() >= Duration::from_millis(900)
+            && self
+                .remote_push_in_flight
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
             self.last_remote_push_at = Instant::now();
-            let snap = self.store.build_remote_snapshot();
+            let inputs = self.store.remote_snapshot_inputs();
             let backend = Arc::clone(&self.backend);
+            let in_flight = Arc::clone(&self.remote_push_in_flight);
             std::thread::spawn(move || {
+                let snap = inputs.into_json();
                 let _ = backend.call("remote:push-state", &[snap]);
+                in_flight.store(false, Ordering::SeqCst);
             });
         }
 
@@ -581,14 +698,13 @@ impl QuorumApp {
             cx.notify();
         }
 
-        // Adaptive tick keeps 60fps responsiveness during streaming/3D and near-0% CPU while idle.
-        if !self.store.runs.is_empty() || rotating_3d || self.wf_running_id.is_some() {
+        if rotating_3d {
             return Duration::from_millis(16);
         }
-        if dirty || has_remote_clients || self.store.dirty_profile || self.toast_until.is_some() {
-            return Duration::from_millis(40);
+        if has_remote_clients || self.store.dirty_profile || self.toast_until.is_some() {
+            return Duration::from_millis(250);
         }
-        Duration::from_millis(120)
+        Duration::from_millis(750)
     }
 
     fn bootstrap_backend_queries(&mut self, cx: &mut Context<Self>) {
@@ -772,10 +888,15 @@ impl QuorumApp {
     pub fn set_toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.store.toast = Some(message.into());
         self.toast_until = Some(Instant::now() + Duration::from_secs(4));
+        self.toast_seq = self.toast_seq.wrapping_add(1);
         cx.notify();
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.store.route != route {
+            self.route_nav_dir = route_direction(self.store.route, route);
+            self.route_transition_seq = self.route_transition_seq.wrapping_add(1);
+        }
         self.store.route = route;
         match route {
             Route::ThreeD => self.refresh_threed_projects(cx),
@@ -789,8 +910,9 @@ impl QuorumApp {
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        self.sidebar_anim_until = Some(Instant::now() + Duration::from_millis(380));
         self.store.data.settings.sidebar_pinned = self.sidebar_open;
-        self.store.dirty_profile = true;
+        self.store.mark_dirty();
         cx.notify();
     }
 
@@ -879,7 +1001,7 @@ impl QuorumApp {
                 if let Some(s) = app.store.active_session_mut() {
                     s.cwd = dir.clone();
                     s.updated_at = now_ms();
-                    app.store.dirty_profile = true;
+                    app.store.mark_sessions_dirty();
                 }
                 if !app.store.data.recent_projects.contains(&dir) {
                     app.store.data.recent_projects.insert(0, dir);
@@ -962,6 +1084,7 @@ impl QuorumApp {
             return;
         }
         self.composer.update(cx, |input, cx| input.clear(cx));
+        self.composer_has_text = false;
 
         if let Some(handled) = self.try_slash_command(&raw, cx)
             && handled
@@ -1042,14 +1165,22 @@ impl QuorumApp {
             return;
         }
 
-        let Some((_run, req)) = self.store.prepare_send(sid, text) else {
+        let Some((_run, mut req, session_handle, user_msg_id)) = self.store.prepare_send(sid, text)
+        else {
             return;
         };
+        self.last_sent_msg_id = Some(user_msg_id);
+        self.chat_scroll.scroll_to_bottom();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { backend.call("hub:run", &[req]) })
+                .spawn(async move {
+                    if let Ok(snap) = serde_json::to_value(&session_handle) {
+                        req["chatSnapshot"] = snap;
+                    }
+                    backend.call("hub:run", &[req])
+                })
                 .await;
             if let Err(err) = res {
                 let _ = this.update(cx, |app, cx| {
@@ -1095,14 +1226,14 @@ impl QuorumApp {
         else {
             return;
         };
-        let Ok(val) = serde_json::to_value(&session) else {
-            return;
-        };
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { backend.call("chat:compact", &[val]) })
+                .spawn(async move {
+                    let val = serde_json::to_value(&session).map_err(|e| e.to_string())?;
+                    backend.call("chat:compact", &[val])
+                })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => app.set_toast("Verlauf kompaktiert.", cx),
@@ -1113,11 +1244,14 @@ impl QuorumApp {
     }
 
     pub fn toggle_dock(&mut self, panel: DockPanel, cx: &mut Context<Self>) {
+        self.dock_anim_until = Some(Instant::now() + Duration::from_millis(380));
         if self.store.active_dock == Some(panel) {
+            self.dock_last_panel = Some(panel);
             self.store.active_dock = None;
             cx.notify();
             return;
         }
+        self.dock_last_panel = Some(panel);
         self.store.active_dock = Some(panel);
         self.refresh_dock(panel, cx);
         cx.notify();
@@ -1211,6 +1345,7 @@ impl QuorumApp {
 
         let state = self.store.terminal_by_chat.entry(sid.clone()).or_default();
         state.open = !state.open;
+        self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
         let needs_spawn = state.open && (state.term_id.is_none() || state.exited);
         if needs_spawn {
             state.exited = false;
@@ -1317,10 +1452,13 @@ impl QuorumApp {
                 let _ = this.update(cx, |app, cx| {
                     let id = session.id.clone();
                     app.store.data.sessions.retain(|s| s.id != id);
-                    app.store.data.sessions.insert(0, session);
+                    app.store
+                        .data
+                        .sessions
+                        .insert(0, SharedSession::new(session));
                     app.store.select_session(&id, true);
                     app.store.import_modal_open = false;
-                    app.store.dirty_profile = true;
+                    app.store.mark_sessions_dirty();
                     app.set_toast("Sitzung importiert.", cx);
                 });
             }
@@ -1473,6 +1611,7 @@ impl QuorumApp {
             return;
         };
         self.threed_prompt.update(cx, |i, cx| i.clear(cx));
+        self.threed_prompt_has_text = false;
         self.threed.running = true;
         self.threed.log.push(format!("> {prompt}"));
         let provider = self.store.data.settings.default_provider.clone();
@@ -1685,12 +1824,12 @@ impl QuorumApp {
     }
 
     pub fn apply_remote_host_config(&mut self, cx: &mut Context<Self>) {
-        let snapshot = self.store.data.clone();
+        let settings = self.store.data.settings.clone();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let _ = cx
                 .background_executor()
-                .spawn(async move { backend.adopt_settings(&snapshot) })
+                .spawn(async move { backend.adopt_settings_only(&settings) })
                 .await;
             let _ = this.update(cx, |app, cx| app.refresh_remote_host(cx));
         })
@@ -2392,7 +2531,7 @@ impl Render for QuorumApp {
                             this.sidebar_width = ((rel_x / scale) - 12.0).clamp(220.0, max_w);
                             this.sidebar_resizing = true;
                             this.store.data.settings.sidebar_width = Some(this.sidebar_width);
-                            this.store.dirty_profile = true;
+                            this.store.mark_dirty();
                             cx.notify();
                         },
                     ))
@@ -2407,7 +2546,13 @@ impl Render for QuorumApp {
                             .flex_col()
                             .overflow_hidden()
                             .child(tabs::render_chat_tabs(self, cx))
-                            .child(div().flex_1().min_h_0().w_full().child(main_view))
+                            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(
+                                route_enter(
+                                    ("route-view", self.route_transition_seq),
+                                    self.route_nav_dir,
+                                    div().size_full().child(main_view),
+                                ),
+                            ))
                             .child(dock::render_terminal_drawer(self, cx))
                             .child(tabs::render_process_bar(self, cx)),
                     )
@@ -2458,7 +2603,7 @@ impl Render for QuorumApp {
                                 session.provider = prov;
                                 session.options.model = Some(model_id);
                                 session.updated_at = now_ms();
-                                app.store.dirty_profile = true;
+                                app.store.mark_sessions_dirty();
                             }
                             app.sync_option_inputs_from_active(cx);
                             app.model_picker_open = false;
@@ -2479,7 +2624,7 @@ impl Render for QuorumApp {
                             } else {
                                 list.push(model_id);
                             }
-                            app.store.dirty_profile = true;
+                            app.store.mark_sessions_dirty();
                             cx.notify();
                         });
                     },
@@ -2487,7 +2632,7 @@ impl Render for QuorumApp {
                         let _ = entity_older.update(cx, |app, cx| {
                             let next = !app.store.data.settings.show_older_models.unwrap_or(false);
                             app.store.data.settings.show_older_models = Some(next);
-                            app.store.dirty_profile = true;
+                            app.store.mark_sessions_dirty();
                             cx.notify();
                         });
                     },
@@ -2509,19 +2654,39 @@ impl Render for QuorumApp {
             .child(render_settings_modal(self, cx))
             .when_some(self.store.toast.clone(), |d, msg| {
                 d.child(
-                    island_float(&theme)
+                    div()
                         .absolute()
                         .bottom(em(16.0))
                         .right(em(18.0))
-                        .px(em(14.0))
-                        .py(em(9.0))
-                        .text_size(em(12.5))
-                        .text_color(theme.text)
-                        .child(SharedString::from(msg)),
+                        .child(pop_in(
+                            ("toast-banner", self.toast_seq),
+                            island_float(&theme)
+                                .px(em(14.0))
+                                .py(em(9.0))
+                                .text_size(em(12.5))
+                                .text_color(theme.text)
+                                .child(SharedString::from(msg)),
+                        )),
                 )
             });
 
         frame::wrap_window_frame(&theme, window, content.into_any_element())
+    }
+}
+
+fn route_direction(from: Route, to: Route) -> i8 {
+    let slot = |r: Route| -> Option<i8> {
+        match r {
+            Route::Chat => Some(0),
+            Route::ThreeD => Some(1),
+            Route::Remote => Some(2),
+            _ => None,
+        }
+    };
+    match (slot(from), slot(to)) {
+        (Some(a), Some(b)) if b > a => 1,
+        (Some(a), Some(b)) if b < a => -1,
+        _ => 0,
     }
 }
 

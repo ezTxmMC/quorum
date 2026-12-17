@@ -5,6 +5,7 @@ use crate::state::store::SettingsTab;
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
+use crate::ui::motion::pop_in;
 use crate::ui::primitives::{
     badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, icon_btn_danger, island_float,
     section_card, status_dot,
@@ -1152,10 +1153,7 @@ pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
     let rid_ok = req.request_id.clone();
     let rid_no = req.request_id.clone();
 
-    island_float(theme)
-        .absolute()
-        .top(em(52.0))
-        .right(em(18.0))
+    let card = island_float(theme)
         .w(em(340.0))
         .p(em(12.0))
         .flex()
@@ -1217,7 +1215,16 @@ pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         }))
                         .child("Zulassen"),
                 ),
-        )
+        );
+
+    div()
+        .absolute()
+        .top(em(52.0))
+        .right(em(18.0))
+        .child(pop_in(
+            SharedString::from(format!("pair-banner-{}", req.request_id)),
+            card,
+        ))
         .into_any_element()
 }
 

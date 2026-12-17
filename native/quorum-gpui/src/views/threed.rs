@@ -4,11 +4,12 @@ use crate::state::catalog::{models_for_provider, provider_meta};
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
+use crate::ui::motion::{SPRING_SNAPPY, backdrop_in, pop_in, run_beam, spring_phase};
 use crate::ui::primitives::{
     badge, btn, btn_ghost, btn_primary, composer_shell, icon_btn, island_float,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, FontWeight, Hsla, MouseButton, MouseDownEvent,
+    AnimationExt, AnyElement, App, Bounds, Context, FontWeight, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollDelta, ScrollEvent,
     SharedString, Window, canvas, div, img, point, prelude::*, px, rgba,
 };
@@ -185,7 +186,7 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .and_then(|mid| models.iter().find(|m| m.id == mid).map(|m| m.label.clone()))
         .or_else(|| models.first().map(|m| m.label.clone()))
         .unwrap_or_else(|| provider_meta(&active_provider).name.to_owned());
-    let can_send = !app.threed_prompt.read(cx).text().trim().is_empty();
+    let can_send = app.threed_prompt_has_text;
 
     div()
         .relative()
@@ -338,10 +339,14 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                 .flex_shrink_0()
                 .child(
                     composer_shell(theme)
+                        .relative()
                         .w_full()
                         .max_w(em(880.0))
                         .flex()
                         .flex_col()
+                        .when(state.running, |d| {
+                            d.child(run_beam("threed-composer-run-beam", theme.accent))
+                        })
                         .child(
                             div()
                                 .px(em(14.0))
@@ -411,11 +416,21 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .when(!can_send, |d| d.opacity(0.38))
                                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                                     this.run_threed_prompt(cx);
                                                 }))
-                                                .child(icon("arrow-up", 16.0, theme.accent_fg)),
+                                                .child(icon("arrow-up", 16.0, theme.accent_fg))
+                                                .with_spring(
+                                                    "3d-run-wake",
+                                                    spring_phase(SPRING_SNAPPY, can_send),
+                                                    |el, phase| {
+                                                        el.opacity(
+                                                            phase.interpolate_clamped(
+                                                                0.38_f32, 1.0_f32,
+                                                            ),
+                                                        )
+                                                    },
+                                                ),
                                         ),
                                 ),
                         ),
@@ -504,58 +519,62 @@ fn render_threed_empty_hero(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
 
 fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
-    div()
-        .id("3d-open-backdrop")
-        .absolute()
-        .inset_0()
-        .on_click(cx.listener(|this, _ev, _win, cx| {
-            this.threed_open_menu_open = false;
-            cx.notify();
-        }))
-        .child(
-            island_float(theme)
-                .id("3d-open-card")
-                .absolute()
-                .top(em(46.0))
-                .right(em(16.0))
-                .w(em(200.0))
-                .p(em(5.0))
-                .rounded(theme.radius)
-                .flex()
-                .flex_col()
-                .gap(em(2.0))
-                .on_click(|_ev, _win, cx| cx.stop_propagation())
-                .child(
-                    btn_ghost(theme)
-                        .id("3d-open-dir-btn")
-                        .w_full()
-                        .justify_start()
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            this.threed_open_menu_open = false;
-                            if let Some(dir) = this.threed.active.as_ref().map(|p| p.dir.as_str())
-                                && !dir.is_empty()
-                            {
-                                let _ = crate::state::backend::Backend::reveal_path(dir);
-                            }
-                            cx.notify();
-                        }))
-                        .child(icon("folder-open", 13.5, theme.muted))
-                        .child("Im Ordner zeigen"),
-                )
-                .child(
-                    btn_ghost(theme)
-                        .id("3d-export-btn")
-                        .w_full()
-                        .justify_start()
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            this.threed_open_menu_open = false;
-                            this.export_threed_project(cx);
-                        }))
-                        .child(icon("download", 13.5, theme.muted))
-                        .child("Exportieren (GLB)"),
-                ),
-        )
-        .into_any_element()
+    backdrop_in(
+        "3d-open-bg",
+        div()
+            .id("3d-open-backdrop")
+            .absolute()
+            .inset_0()
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.threed_open_menu_open = false;
+                cx.notify();
+            }))
+            .child(
+                div().absolute().top(em(46.0)).right(em(16.0)).child(pop_in(
+                    "3d-open-pop",
+                    island_float(theme)
+                        .id("3d-open-card")
+                        .w(em(200.0))
+                        .p(em(5.0))
+                        .rounded(theme.radius)
+                        .flex()
+                        .flex_col()
+                        .gap(em(2.0))
+                        .on_click(|_ev, _win, cx| cx.stop_propagation())
+                        .child(
+                            btn_ghost(theme)
+                                .id("3d-open-dir-btn")
+                                .w_full()
+                                .justify_start()
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.threed_open_menu_open = false;
+                                    if let Some(dir) =
+                                        this.threed.active.as_ref().map(|p| p.dir.as_str())
+                                        && !dir.is_empty()
+                                    {
+                                        let _ = crate::state::backend::Backend::reveal_path(dir);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon("folder-open", 13.5, theme.muted))
+                                .child("Im Ordner zeigen"),
+                        )
+                        .child(
+                            btn_ghost(theme)
+                                .id("3d-export-btn")
+                                .w_full()
+                                .justify_start()
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.threed_open_menu_open = false;
+                                    this.export_threed_project(cx);
+                                }))
+                                .child(icon("download", 13.5, theme.muted))
+                                .child("Exportieren (GLB)"),
+                        ),
+                )),
+            ),
+    )
+    .into_any_element()
 }
 
 fn render_viewport_area(

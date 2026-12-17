@@ -1,4 +1,5 @@
 use crate::theme::{Theme, em, with_alpha};
+use crate::ui::motion::blinking_caret;
 use gpui::{
     ClipboardItem, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
     Rems, SharedString, Window, div, prelude::*,
@@ -440,11 +441,8 @@ impl Render for TextInput {
                     .when(focused, |d| {
                         d.child(
                             div()
-                                .w(em(1.5))
-                                .h(em(16.0))
                                 .mr(em(1.0))
-                                .bg(theme.accent)
-                                .flex_shrink_0(),
+                                .child(blinking_caret("input-caret-empty", theme.accent)),
                         )
                     })
                     .child(self.placeholder.clone()),
@@ -489,13 +487,7 @@ impl Render for TextInput {
                     )
                 })
                 .when(focused, |d| {
-                    d.child(
-                        div()
-                            .w(em(1.5))
-                            .h(em(16.0))
-                            .bg(theme.accent)
-                            .flex_shrink_0(),
-                    )
+                    d.child(blinking_caret("input-caret", theme.accent))
                 })
                 .when(!after.is_empty(), |d| d.child(SharedString::from(after))),
         )

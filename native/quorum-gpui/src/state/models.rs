@@ -1,7 +1,9 @@
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 struct JsU64Visitor;
 
@@ -95,7 +97,7 @@ pub struct PersistedData {
     #[serde(default)]
     pub dismissed: Vec<String>,
     #[serde(default)]
-    pub sessions: Vec<ChatSession>,
+    pub sessions: Vec<SharedSession>,
     #[serde(default)]
     pub multi_runs: Vec<Value>,
     #[serde(default)]
@@ -329,6 +331,49 @@ pub struct ChatSession {
     pub updated_at: u64,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+// Copy-on-write wrapper so background profile/remote snapshots clone 100+ sessions in O(1)
+// without copying megabytes of chat history on the main UI thread.
+#[derive(Clone, Debug, Default)]
+pub struct SharedSession(Arc<ChatSession>);
+
+impl SharedSession {
+    pub fn new(session: ChatSession) -> Self {
+        Self(Arc::new(session))
+    }
+}
+
+impl From<ChatSession> for SharedSession {
+    fn from(session: ChatSession) -> Self {
+        Self::new(session)
+    }
+}
+
+impl Deref for SharedSession {
+    type Target = ChatSession;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for SharedSession {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl Serialize for SharedSession {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SharedSession {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        ChatSession::deserialize(deserializer).map(Self::new)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

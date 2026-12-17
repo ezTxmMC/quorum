@@ -6,15 +6,111 @@ use crate::state::store::{Route, SettingsTab, format_ago, short_path};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
+use crate::ui::motion::{SPRING_SMOOTH, backdrop_in, pop_in, pulsing_dot, spring_scalar_snapped};
 use crate::ui::primitives::{
     btn, btn_ghost, btn_primary, h_divider, icon_btn, icon_btn_danger, island, island_float,
-    status_dot,
 };
 use gpui::{
-    AnyElement, Context, Empty, FontWeight, MouseButton, MouseDownEvent, SharedString, Window, div,
-    prelude::*,
+    AnimationExt, AnyElement, Context, Empty, FontWeight, MouseButton, MouseDownEvent,
+    SharedString, Window, div, prelude::*,
 };
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, PartialEq, Eq)]
+struct SidebarCacheKey {
+    sessions_rev: u64,
+    sessions_len: usize,
+    runs_len: usize,
+    query: String,
+    group_by: String,
+    sort_by: String,
+    sort_order: String,
+}
+
+struct SidebarProjection {
+    pinned: Vec<usize>,
+    groups: Vec<(String, String, Vec<usize>)>,
+    unpinned_count: usize,
+}
+
+thread_local! {
+    static SIDEBAR_CACHE: RefCell<Option<(SidebarCacheKey, Arc<SidebarProjection>)>> =
+        const { RefCell::new(None) };
+}
+
+fn cached_sidebar_projection(app: &QuorumApp, query: &str) -> Arc<SidebarProjection> {
+    let cl = &app.store.data.settings.chat_list;
+    let group_by = cl.group_by.as_deref().unwrap_or("project");
+    let sort_by = cl.sort_by.as_deref().unwrap_or("updated");
+    let sort_order = cl.sort_order.as_deref().unwrap_or("desc");
+    let key = SidebarCacheKey {
+        sessions_rev: app.store.sessions_rev,
+        sessions_len: app.store.data.sessions.len(),
+        runs_len: app.store.runs.len(),
+        query: query.to_owned(),
+        group_by: group_by.to_owned(),
+        sort_by: sort_by.to_owned(),
+        sort_order: sort_order.to_owned(),
+    };
+    if let Some(hit) = SIDEBAR_CACHE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| Arc::clone(v))
+    }) {
+        return hit;
+    }
+
+    let id_to_idx: std::collections::HashMap<&str, usize> = app
+        .store
+        .data
+        .sessions
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.id.as_str(), i))
+        .collect();
+    // Matches Sidebar.tsx:127: empty chats stay out of the sidebar list unless running.
+    let sessions: Vec<&ChatSession> = app
+        .store
+        .filtered_sessions(query)
+        .into_iter()
+        .filter(|s| !s.messages.is_empty() || app.store.is_session_running(&s.id))
+        .collect();
+
+    let pinned: Vec<usize> = sessions
+        .iter()
+        .filter(|s| s.pinned.unwrap_or(false))
+        .filter_map(|s| id_to_idx.get(s.id.as_str()).copied())
+        .collect();
+    let unpinned: Vec<&ChatSession> = sessions
+        .into_iter()
+        .filter(|s| !s.pinned.unwrap_or(false))
+        .collect();
+    let unpinned_count = unpinned.len();
+    let groups = group_sessions(&unpinned, group_by)
+        .into_iter()
+        .map(|(k, label, items)| {
+            let indices = items
+                .into_iter()
+                .filter_map(|s| id_to_idx.get(s.id.as_str()).copied())
+                .collect();
+            (k, label, indices)
+        })
+        .collect();
+
+    let proj = Arc::new(SidebarProjection {
+        pinned,
+        groups,
+        unpinned_count,
+    });
+    SIDEBAR_CACHE.with(|cell| {
+        *cell.borrow_mut() = Some((key, Arc::clone(&proj)));
+    });
+    proj
+}
 
 #[derive(Clone, Copy)]
 pub struct SidebarResizeDrag;
@@ -31,7 +127,12 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
     if app.store.route == Route::Remote {
         return div().into_any_element();
     }
-    if !app.sidebar_open {
+
+    let animating_close = !app.sidebar_open
+        && app
+            .sidebar_anim_until
+            .is_some_and(|until| Instant::now() < until);
+    if !app.sidebar_open && !animating_close {
         return div()
             .id("sidebar-hover-edge")
             .w(em(4.0))
@@ -40,9 +141,15 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
             .on_hover(cx.listener(|this, hovered: &bool, _win, cx| {
                 if *hovered && !this.sidebar_open {
                     this.sidebar_open = true;
+                    this.sidebar_anim_until = Some(Instant::now() + Duration::from_millis(380));
                     cx.notify();
                 }
             }))
+            .with_spring(
+                "sidebar-slide",
+                spring_scalar_snapped(SPRING_SMOOTH, 0.0, true),
+                |el, _| el,
+            )
             .into_any_element();
     }
 
@@ -53,53 +160,79 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
     };
 
     let theme = &app.theme;
+    let total_w = app.sidebar_width + 8.0;
+    let target_w = if app.sidebar_open { total_w } else { 0.0 };
+    let snap = app.sidebar_resizing;
+
     div()
         .h_full()
-        .flex()
         .flex_shrink_0()
-        .child(
-            island(theme)
-                .w(em(app.sidebar_width))
-                .h_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(content),
-        )
+        .overflow_hidden()
         .child(
             div()
-                .id("sidebar-resize-handle")
-                .group("sidebar-resize")
-                .w(em(8.0))
+                .w(em(total_w))
                 .h_full()
-                .flex_shrink_0()
-                .cursor_col_resize()
                 .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _ev: &MouseDownEvent, _win, cx| {
-                        cx.stop_propagation();
-                        this.sidebar_resizing = true;
-                        cx.notify();
-                    }),
+                .flex_shrink_0()
+                .child(
+                    island(theme)
+                        .w(em(app.sidebar_width))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(content),
                 )
-                .on_drag(SidebarResizeDrag, |_, _, _win, cx| {
-                    cx.new(|_| SidebarResizeGhost)
-                })
                 .child(
                     div()
-                        .w(em(2.0))
-                        .h(em(44.0))
-                        .rounded_full()
-                        .bg(if app.sidebar_resizing {
-                            theme.accent
-                        } else {
-                            gpui::transparent_black()
+                        .id("sidebar-resize-handle")
+                        .group("sidebar-resize")
+                        .w(em(8.0))
+                        .h_full()
+                        .flex_shrink_0()
+                        .cursor_col_resize()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev: &MouseDownEvent, _win, cx| {
+                                cx.stop_propagation();
+                                this.sidebar_resizing = true;
+                                cx.notify();
+                            }),
+                        )
+                        .on_drag(SidebarResizeDrag, |_, _, _win, cx| {
+                            cx.new(|_| SidebarResizeGhost)
                         })
-                        .group_hover("sidebar-resize", |s| s.bg(with_alpha(theme.accent, 0.55))),
+                        .child(
+                            div()
+                                .w(em(2.0))
+                                .h(em(44.0))
+                                .rounded_full()
+                                .bg(if app.sidebar_resizing {
+                                    theme.accent
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .group_hover("sidebar-resize", |s| {
+                                    s.bg(with_alpha(theme.accent, 0.55))
+                                }),
+                        ),
                 ),
+        )
+        .with_spring(
+            "sidebar-slide",
+            spring_scalar_snapped(SPRING_SMOOTH, target_w, snap),
+            move |wrapper, width| {
+                let clamped_w = width.max(0.0);
+                let alpha = if total_w > 0.0 {
+                    (clamped_w / total_w).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                wrapper.w(em(clamped_w)).opacity(alpha)
+            },
         )
         .into_any_element()
 }
@@ -123,24 +256,6 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
     let query = app.sidebar_search.read(cx).text().to_owned();
     let needle = query.trim();
 
-    // Matches Sidebar.tsx:127: empty chats stay out of the sidebar list unless running.
-    let sessions: Vec<&ChatSession> = app
-        .store
-        .filtered_sessions(&query)
-        .into_iter()
-        .filter(|s| !s.messages.is_empty() || app.store.is_session_running(&s.id))
-        .collect();
-
-    let pinned: Vec<&ChatSession> = sessions
-        .iter()
-        .copied()
-        .filter(|s| s.pinned.unwrap_or(false))
-        .collect();
-    let unpinned: Vec<&ChatSession> = sessions
-        .iter()
-        .copied()
-        .filter(|s| !s.pinned.unwrap_or(false))
-        .collect();
     let group_by = app
         .store
         .data
@@ -149,7 +264,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
         .group_by
         .as_deref()
         .unwrap_or("project");
-    let groups = group_sessions(&unpinned, group_by);
+    let proj = cached_sidebar_projection(app, &query);
     let pinned_collapsed = app.store.collapsed_groups.contains("__pinned__");
     let main_section_collapsed = app.store.collapsed_groups.contains("__main_section__");
 
@@ -243,7 +358,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                 .flex_col()
                 .gap(em(4.0))
                 .overflow_y_scroll()
-                .when(!pinned.is_empty(), |d| {
+                .when(!proj.pinned.is_empty(), |d| {
                     d.child(
                         div()
                             .w_full()
@@ -288,16 +403,19 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                             ),
                                     )
                                     .child(
-                                        div()
-                                            .text_size(em(10.5))
-                                            .text_color(theme.subtle)
-                                            .child(SharedString::from(pinned.len().to_string())),
+                                        div().text_size(em(10.5)).text_color(theme.subtle).child(
+                                            SharedString::from(proj.pinned.len().to_string()),
+                                        ),
                                     ),
                             )
                             .when(!pinned_collapsed, |list| {
-                                list.children(
-                                    pinned.into_iter().map(|s| render_chat_row(app, s, cx)),
-                                )
+                                list.children(proj.pinned.iter().filter_map(|&idx| {
+                                    app.store
+                                        .data
+                                        .sessions
+                                        .get(idx)
+                                        .map(|s| render_chat_row(app, s, cx))
+                                }))
                             }),
                     )
                 })
@@ -337,9 +455,9 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         .child(SharedString::from(format!(
                                             "{section_title} ({})",
                                             if group_by == "project" {
-                                                groups.len()
+                                                proj.groups.len()
                                             } else {
-                                                unpinned.len()
+                                                proj.unpinned_count
                                             }
                                         ))),
                                 ),
@@ -385,8 +503,8 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                         ),
                 )
                 .when(!main_section_collapsed, |body| {
-                    body.children(groups.into_iter().map(|(group_key, group_label, items)| {
-                        let collapsed = app.store.collapsed_groups.contains(&group_key);
+                    body.children(proj.groups.iter().map(|(group_key, group_label, items)| {
+                        let collapsed = app.store.collapsed_groups.contains(group_key);
                         let toggle_key = group_key.clone();
                         let hover_key = group_key.clone();
                         let is_hovered =
@@ -417,15 +535,25 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         .hover(|s| s.bg(theme.hover))
                                         .on_hover(cx.listener(
                                             move |this, hovered: &bool, _win, cx| {
-                                                if *hovered {
-                                                    this.hovered_project_key =
-                                                        Some(hover_key.clone());
+                                                let changed = if *hovered {
+                                                    let diff = this.hovered_project_key.as_deref()
+                                                        != Some(hover_key.as_str());
+                                                    if diff {
+                                                        this.hovered_project_key =
+                                                            Some(hover_key.clone());
+                                                    }
+                                                    diff
                                                 } else if this.hovered_project_key.as_deref()
                                                     == Some(hover_key.as_str())
                                                 {
                                                     this.hovered_project_key = None;
+                                                    true
+                                                } else {
+                                                    false
+                                                };
+                                                if changed {
+                                                    cx.notify();
                                                 }
-                                                cx.notify();
                                             },
                                         ))
                                         .child(
@@ -464,7 +592,9 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(theme.text)
                                                         .truncate()
-                                                        .child(SharedString::from(group_label)),
+                                                        .child(SharedString::from(
+                                                            group_label.clone(),
+                                                        )),
                                                 ),
                                         )
                                         .child(if is_hovered {
@@ -512,9 +642,13 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                 .border_l_1()
                                                 .border_color(theme.border)
                                         })
-                                        .children(
-                                            items.into_iter().map(|s| render_chat_row(app, s, cx)),
-                                        ),
+                                        .children(items.iter().filter_map(|&idx| {
+                                            app.store
+                                                .data
+                                                .sessions
+                                                .get(idx)
+                                                .map(|s| render_chat_row(app, s, cx))
+                                        })),
                                 )
                             })
                     }))
@@ -600,12 +734,21 @@ fn render_chat_row(
         })
         .hover(|s| s.bg(if active { theme.active } else { theme.hover }))
         .on_hover(cx.listener(move |this, is_hovered: &bool, _win, cx| {
-            if *is_hovered {
-                this.hovered_chat_id = Some(sid_hover.clone());
+            let changed = if *is_hovered {
+                let diff = this.hovered_chat_id.as_deref() != Some(sid_hover.as_str());
+                if diff {
+                    this.hovered_chat_id = Some(sid_hover.clone());
+                }
+                diff
             } else if this.hovered_chat_id.as_deref() == Some(sid_hover.as_str()) {
                 this.hovered_chat_id = None;
+                true
+            } else {
+                false
+            };
+            if changed {
+                cx.notify();
             }
-            cx.notify();
         }))
         .child(
             div()
@@ -674,7 +817,11 @@ fn render_chat_row(
             )
         })
         .when(!hovered && running, |row| {
-            row.child(status_dot(theme.accent, em(6.0)))
+            row.child(pulsing_dot(
+                SharedString::from(format!("sb-run-dot-{}", session.id)),
+                theme.accent,
+                em(6.0),
+            ))
         })
         .when(!hovered && !running, |row| {
             row.when(pinned, |r| r.child(icon("pin", 11.0, theme.accent)))
@@ -731,164 +878,211 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
     ];
     let left_offset = (app.sidebar_width - 210.0).max(16.0);
 
-    div()
-        .id("sb-view-popover-backdrop")
-        .absolute()
-        .inset_0()
-        .on_click(cx.listener(|this, _ev, _win, cx| {
-            this.sidebar_view_menu_open = false;
-            cx.notify();
-        }))
-        .child(
-            island_float(theme)
-                .id("sb-view-popover-card")
-                .absolute()
-                .top(em(152.0))
-                .left(em(left_offset))
-                .w(em(220.0))
-                .p(em(6.0))
-                .rounded(theme.radius)
-                .flex()
-                .flex_col()
-                .gap(em(2.0))
-                .on_click(|_ev, _win, cx| cx.stop_propagation())
-                .child(menu_heading(theme, "GRUPPIEREN"))
-                .children(group_choices.into_iter().map(|(id, ico, label)| {
-                    let selected = id == group_by;
-                    menu_option_row(theme, format!("grp-opt-{id}"), ico, label, selected).on_click(
-                        cx.listener(move |this, _ev, _win, cx| {
-                            this.store.data.settings.chat_list.group_by = Some(id.to_owned());
-                            this.store.dirty_profile = true;
-                            cx.notify();
-                        }),
-                    )
-                }))
-                .child(div().my(em(4.0)).child(h_divider(theme)))
-                .child(menu_heading(theme, "SORTIEREN"))
-                .children(sort_choices.into_iter().map(|(id, ico, label)| {
-                    let selected = id == sort_by;
-                    menu_option_row(theme, format!("sort-opt-{id}"), ico, label, selected).on_click(
-                        cx.listener(move |this, _ev, _win, cx| {
-                            this.store.data.settings.chat_list.sort_by = Some(id.to_owned());
-                            this.store.dirty_profile = true;
-                            cx.notify();
-                        }),
-                    )
-                }))
-                .child(
-                    menu_option_row(
-                        theme,
-                        "sort-dir-toggle".to_owned(),
-                        if sort_order == "asc" {
-                            "arrow-up-narrow-wide"
-                        } else {
-                            "arrow-down-wide-narrow"
-                        },
-                        if sort_order == "asc" {
-                            "Aufsteigend"
-                        } else {
-                            "Absteigend"
-                        },
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                        let next = if this.store.data.settings.chat_list.sort_order.as_deref()
-                            == Some("asc")
-                        {
-                            "desc"
-                        } else {
-                            "asc"
-                        };
-                        this.store.data.settings.chat_list.sort_order = Some(next.to_owned());
-                        this.store.dirty_profile = true;
-                        cx.notify();
-                    })),
-                )
-                .child(div().my(em(4.0)).child(h_divider(theme)))
-                .child(
-                    menu_option_row(
-                        theme,
-                        "sb-menu-import".to_owned(),
-                        "download",
-                        tr(lang, "Sessions importieren"),
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                        this.sidebar_view_menu_open = false;
-                        this.open_import_modal(cx);
-                    })),
-                ),
-        )
-        .into_any_element()
+    backdrop_in(
+        "sb-view-popover-bg",
+        div()
+            .id("sb-view-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.sidebar_view_menu_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .top(em(152.0))
+                    .left(em(left_offset))
+                    .child(pop_in(
+                        "sb-view-popover-pop",
+                        island_float(theme)
+                            .id("sb-view-popover-card")
+                            .w(em(220.0))
+                            .p(em(6.0))
+                            .rounded(theme.radius)
+                            .flex()
+                            .flex_col()
+                            .gap(em(2.0))
+                            .on_click(|_ev, _win, cx| cx.stop_propagation())
+                            .child(menu_heading(theme, "GRUPPIEREN"))
+                            .children(group_choices.into_iter().map(|(id, ico, label)| {
+                                let selected = id == group_by;
+                                menu_option_row(
+                                    theme,
+                                    format!("grp-opt-{id}"),
+                                    ico,
+                                    label,
+                                    selected,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _ev, _win, cx| {
+                                        this.store.data.settings.chat_list.group_by =
+                                            Some(id.to_owned());
+                                        this.store.mark_sessions_dirty();
+                                        cx.notify();
+                                    },
+                                ))
+                            }))
+                            .child(div().my(em(4.0)).child(h_divider(theme)))
+                            .child(menu_heading(theme, "SORTIEREN"))
+                            .children(sort_choices.into_iter().map(|(id, ico, label)| {
+                                let selected = id == sort_by;
+                                menu_option_row(
+                                    theme,
+                                    format!("sort-opt-{id}"),
+                                    ico,
+                                    label,
+                                    selected,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _ev, _win, cx| {
+                                        this.store.data.settings.chat_list.sort_by =
+                                            Some(id.to_owned());
+                                        this.store.mark_sessions_dirty();
+                                        cx.notify();
+                                    },
+                                ))
+                            }))
+                            .child(
+                                menu_option_row(
+                                    theme,
+                                    "sort-dir-toggle".to_owned(),
+                                    if sort_order == "asc" {
+                                        "arrow-up-narrow-wide"
+                                    } else {
+                                        "arrow-down-wide-narrow"
+                                    },
+                                    if sort_order == "asc" {
+                                        "Aufsteigend"
+                                    } else {
+                                        "Absteigend"
+                                    },
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _ev, _win, cx| {
+                                        let next = if this
+                                            .store
+                                            .data
+                                            .settings
+                                            .chat_list
+                                            .sort_order
+                                            .as_deref()
+                                            == Some("asc")
+                                        {
+                                            "desc"
+                                        } else {
+                                            "asc"
+                                        };
+                                        this.store.data.settings.chat_list.sort_order =
+                                            Some(next.to_owned());
+                                        this.store.mark_sessions_dirty();
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(div().my(em(4.0)).child(h_divider(theme)))
+                            .child(
+                                menu_option_row(
+                                    theme,
+                                    "sb-menu-import".to_owned(),
+                                    "download",
+                                    tr(lang, "Sessions importieren"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _ev, _win, cx| {
+                                        this.sidebar_view_menu_open = false;
+                                        this.open_import_modal(cx);
+                                    },
+                                )),
+                            ),
+                    )),
+            ),
+    )
+    .into_any_element()
 }
 
 fn render_tools_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
     let lang = app.lang;
 
-    div()
-        .id("sb-tools-popover-backdrop")
-        .absolute()
-        .inset_0()
-        .on_click(cx.listener(|this, _ev, _win, cx| {
-            this.tools_menu_open = false;
-            cx.notify();
-        }))
-        .child(
-            island_float(theme)
-                .id("sb-tools-popover-card")
-                .absolute()
-                .bottom(em(56.0))
-                .left(em(16.0))
-                .w(em(230.0))
-                .p(em(5.0))
-                .rounded(theme.radius)
-                .flex()
-                .flex_col()
-                .gap(em(2.0))
-                .on_click(|_ev, _win, cx| cx.stop_propagation())
-                .child(
-                    menu_option_row(
-                        theme,
-                        "sb-nav-models".to_owned(),
-                        "cpu",
-                        tr(lang, "Lokale Modelle"),
-                        app.store.route == Route::Models,
-                    )
-                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                        this.tools_menu_open = false;
-                        this.navigate(Route::Models, cx);
-                    })),
-                )
-                .child(
-                    menu_option_row(
-                        theme,
-                        "sb-nav-tools".to_owned(),
-                        "wrench",
-                        tr(lang, "CLI-Werkzeuge"),
-                        app.store.route == Route::Tools,
-                    )
-                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                        this.tools_menu_open = false;
-                        this.navigate(Route::Tools, cx);
-                    })),
-                )
-                .child(div().my(em(3.0)).child(h_divider(theme)))
-                .child(
-                    menu_option_row(
-                        theme,
-                        "sb-nav-import".to_owned(),
-                        "download",
-                        tr(lang, "Sessions importieren"),
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                        this.tools_menu_open = false;
-                        this.open_import_modal(cx);
-                    })),
-                ),
-        )
-        .into_any_element()
+    backdrop_in(
+        "sb-tools-popover-bg",
+        div()
+            .id("sb-tools-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.tools_menu_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .bottom(em(56.0))
+                    .left(em(16.0))
+                    .child(pop_in(
+                        "sb-tools-popover-pop",
+                        island_float(theme)
+                            .id("sb-tools-popover-card")
+                            .w(em(230.0))
+                            .p(em(5.0))
+                            .rounded(theme.radius)
+                            .flex()
+                            .flex_col()
+                            .gap(em(2.0))
+                            .on_click(|_ev, _win, cx| cx.stop_propagation())
+                            .child(
+                                menu_option_row(
+                                    theme,
+                                    "sb-nav-models".to_owned(),
+                                    "cpu",
+                                    tr(lang, "Lokale Modelle"),
+                                    app.store.route == Route::Models,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _ev, _win, cx| {
+                                        this.tools_menu_open = false;
+                                        this.navigate(Route::Models, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                menu_option_row(
+                                    theme,
+                                    "sb-nav-tools".to_owned(),
+                                    "wrench",
+                                    tr(lang, "CLI-Werkzeuge"),
+                                    app.store.route == Route::Tools,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _ev, _win, cx| {
+                                        this.tools_menu_open = false;
+                                        this.navigate(Route::Tools, cx);
+                                    },
+                                )),
+                            )
+                            .child(div().my(em(3.0)).child(h_divider(theme)))
+                            .child(
+                                menu_option_row(
+                                    theme,
+                                    "sb-nav-import".to_owned(),
+                                    "download",
+                                    tr(lang, "Sessions importieren"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _ev, _win, cx| {
+                                        this.tools_menu_open = false;
+                                        this.open_import_modal(cx);
+                                    },
+                                )),
+                            ),
+                    )),
+            ),
+    )
+    .into_any_element()
 }
 
 fn menu_heading(theme: &crate::theme::Theme, title: &'static str) -> gpui::Div {
