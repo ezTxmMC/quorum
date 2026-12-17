@@ -1,216 +1,71 @@
 {
   "name": "quorum",
   "version": "1.0.0",
-  "description": "Quorum desktop workspace for AI chats, plans and coding agents.",
+  "description": "Quorum native GPUI desktop workspace for AI chats, workflows, 3D studio and coding agents.",
   "private": true,
   "type": "module",
-  "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "npm run build:chat-host && vite",
-    "build": "npm run typecheck && vite build && vite build -c vite.cli.config.ts && npm run build:chat-host && npm run build:3d-engine && npm run build:updater",
-    "typecheck": "tsc -p tsconfig.web.json && tsc -p tsconfig.node.json",
-    "test:providers": "node --experimental-strip-types scripts/check-provider-management.mjs && node scripts/integration-ollama.mjs",
-    "test:chat-controls": "node --experimental-strip-types scripts/check-chat-controls.mjs",
-    "test:dev-releases": "node scripts/check-dev-release-cleanup.mjs",
-    "test:chat-modes": "node --experimental-strip-types scripts/check-chat-modes.mjs",
-    "test:3d": "node --experimental-strip-types scripts/check-3d.mjs",
-    "start": "electron . --no-sandbox",
-    "dist": "npm run build && electron-builder --publish never",
-    "update:linux": "bash scripts/update-linux.sh",
+    "dev": "npm run gpui:dev",
+    "build": "npm run typecheck && npm run build:cli && npm run build:backend-assets && npm run build:updater && cargo build --release --locked --manifest-path native/quorum-gpui/Cargo.toml",
+    "typecheck": "tsc -p tsconfig.node.json",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
     "icons": "node scripts/make-icons.ts",
-    "dist:linux": "node scripts/check-chat-platform.mjs linux x64 && npm run icons && npm run build && electron-builder --linux AppImage deb --x64 --publish never",
-    "dist:win": "node scripts/check-chat-platform.mjs win32 x64 && npm run icons && npm run build && electron-builder --win nsis zip --x64 --publish never",
-    "dist:mac": "node scripts/check-chat-platform.mjs darwin arm64 && npm run icons && npm run build && electron-builder --mac dmg zip --arm64 --publish never",
-    "dist:all": "npm run dist:linux && npm run dist:win && npm run dist:mac",
+    "update:linux": "bash scripts/update-linux.sh",
     "release": "node scripts/release.ts",
     "release:dev": "node scripts/release.ts dev",
     "release:beta": "node scripts/release.ts beta",
     "release:stable": "node scripts/release.ts release",
     "build:cli": "vite build -c vite.cli.config.ts",
+    "build:service": "vite build -c vite.service.config.ts",
+    "build:worker": "vite build -c vite.worker.config.ts",
+    "build:updater": "node scripts/build-updater.mjs",
+    "build:3d-engine": "cargo build --release --locked --manifest-path native/quorum-core/Cargo.toml --bin quorum-3d-engine && node scripts/build-3d-engine.mjs",
+    "build:chat-host": "cargo build --release --locked --manifest-path native/chat-host/Cargo.toml && node scripts/build-chat-host.mjs",
+    "build:backend-assets": "npm run build:chat-host && npm run build:3d-engine && npm run build:worker && npm run build:service",
+    "gpui:dev": "npm run build:service && npm run build:worker && cargo run --manifest-path native/quorum-gpui/Cargo.toml",
+    "gpui:build": "npm run build:service && npm run build:worker && cargo build --manifest-path native/quorum-gpui/Cargo.toml",
+    "gpui:release": "npm run build:backend-assets && cargo build --release --locked --manifest-path native/quorum-gpui/Cargo.toml",
+    "gpui:test": "cargo test --locked --manifest-path native/quorum-gpui/Cargo.toml",
+    "gpui:clippy": "cargo clippy --locked --manifest-path native/quorum-gpui/Cargo.toml --all-targets -- -D warnings",
+    "test": "npm run build:cli && node scripts/suites.test.mjs",
+    "test:providers": "node --experimental-strip-types scripts/check-provider-management.mjs && node scripts/integration-ollama.mjs",
+    "test:chat-controls": "node --experimental-strip-types scripts/check-chat-controls.mjs",
+    "test:dev-releases": "node scripts/check-dev-release-cleanup.mjs",
+    "test:chat-modes": "node --experimental-strip-types scripts/check-chat-modes.mjs",
+    "test:3d": "node --experimental-strip-types scripts/check-3d.mjs",
     "test:cli": "node --experimental-strip-types scripts/check-cli.mjs",
     "test:plan-core": "node --experimental-strip-types scripts/check-plan-core.mjs",
     "test:plan-cli": "python3 scripts/check-plan-cli.py",
     "test:workspace-search": "node --experimental-strip-types scripts/check-workspace-search.mjs",
-    "build:updater": "node scripts/build-updater.mjs",
-    "build:3d-engine": "cargo build --release --locked --manifest-path native/quorum-core/Cargo.toml --bin quorum-3d-engine && node scripts/build-3d-engine.mjs",
-    "build:chat-host": "cargo build --release --locked --manifest-path native/chat-host/Cargo.toml && node scripts/build-chat-host.mjs",
-    "build:worker": "vite build -c vite.worker.config.ts",
     "test:chat-host": "python3 scripts/check-chat-host.py",
     "test:chat-recovery": "node --experimental-strip-types scripts/check-chat-host-recovery.mjs",
     "test:chat-manager": "node --experimental-strip-types scripts/check-chat-host-manager.mjs",
     "test:chat-provider-worker": "python3 scripts/check-chat-provider-worker.py",
-    "test:chat-lifecycle": "node scripts/check-chat-lifecycle.mjs",
     "test:chat-persistence": "node --experimental-strip-types scripts/check-chat-persistence.mjs",
     "test:chat-runtime": "node --experimental-strip-types scripts/check-chat-runtime.mjs",
     "test:input-history": "node --experimental-strip-types scripts/check-input-history.mjs",
     "test:git-launch": "node --experimental-strip-types scripts/check-git-launch.mjs",
-    "test:agent-overview": "node --experimental-strip-types scripts/check-agent-overview.mjs",
-    "native:fetch": "cargo fetch --manifest-path src-tauri/Cargo.toml",
-    "native:dev": "npm run tauri:dev",
-    "native:build": "npm run tauri:build",
     "test:native-core": "cargo test --locked --manifest-path native/quorum-core/Cargo.toml",
     "test:render-revision": "node --experimental-strip-types scripts/check-render-revision.mjs",
     "native:build-worker": "cargo build --locked --release --manifest-path native/quorum-core/Cargo.toml --bin quorum-provider-worker",
-    "test:native-provider-worker": "cargo build --locked --manifest-path native/quorum-core/Cargo.toml --bin quorum-provider-worker && npm run build:chat-host && python3 scripts/check-native-provider-worker.py",
+    "test:native-provider-worker": "cargo build --locked --release --manifest-path native/quorum-core/Cargo.toml --bin quorum-provider-worker && npm run build:chat-host && python3 scripts/check-native-provider-worker.py",
     "test:native-runtime": "npm run build:chat-host && cargo test --locked --manifest-path native/quorum-core/Cargo.toml --test runtime_host -- --ignored",
-    "test": "npm run build:cli && node scripts/suites.test.mjs",
-    "test:integration": "npm run build:worker && npm run build:cli && npm run build:chat-host && npm run test:chat-host && npm run test:chat-provider-worker && npm run test:native-runtime && npm run test:native-provider-worker && npm run test:plan-cli && node scripts/integration-ollama.mjs",
-    "build:tauri-assets": "npm run build:chat-host && npm run build:3d-engine && npm run build:worker && vite build -c vite.service.config.ts",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
-    "gpui:dev": "vite build -c vite.service.config.ts && cargo run --manifest-path native/quorum-gpui/Cargo.toml",
-    "gpui:build": "vite build -c vite.service.config.ts && cargo build --manifest-path native/quorum-gpui/Cargo.toml",
-    "gpui:release": "npm run build:tauri-assets && cargo build --release --locked --manifest-path native/quorum-gpui/Cargo.toml",
-    "gpui:test": "cargo test --locked --manifest-path native/quorum-gpui/Cargo.toml",
-    "gpui:clippy": "cargo clippy --locked --manifest-path native/quorum-gpui/Cargo.toml --all-targets -- -D warnings",
-    "dev:web": "vite --mode tauri --host 127.0.0.1 --port 1420 --strictPort",
-    "build:web": "vite build --mode tauri",
-    "lint": "biome lint .",
-    "format": "biome format --write ."
+    "test:integration": "npm run build:worker && npm run build:cli && npm run build:chat-host && npm run test:chat-host && npm run test:chat-provider-worker && npm run test:native-runtime && npm run test:native-provider-worker && npm run test:plan-cli && node scripts/integration-ollama.mjs"
   },
   "dependencies": {
-    "@iconify-json/lucide": "^1.2.0",
-    "@iconify/react": "^6.0.0",
-    "@noble/hashes": "^2.5.0",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/addon-webgl": "^0.19.0",
-    "@xterm/xterm": "^6.0.0",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
-    "react-markdown": "^10.1.0",
-    "react-router-dom": "^7.18.7",
-    "remark-gfm": "^4.0.1",
-    "three": "^0.186.1",
-    "zustand": "^5.0.3"
+    "@noble/hashes": "^2.5.0"
   },
   "devDependencies": {
-    "@iconify/types": "^2.0.0",
-    "@tailwindcss/vite": "^4.0.0",
-    "@tauri-apps/cli": "^2.12.6",
     "@types/node": "^26.6.2",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
-    "@types/three": "^0.186.0",
-    "@vitejs/plugin-react": "^6.1.1",
-    "electron": "^44.9.1",
-    "electron-builder": "^26.18.0",
-    "pyright": "^1.1.414",
-    "tailwindcss": "^4.0.0",
     "typescript": "^5.9.0",
-    "typescript-language-server": "^6.0.3",
-    "vite": "^8.3.0",
-    "vite-plugin-electron": "^0.29.0"
-  },
-  "overrides": {
-    "dompurify": "^3.5.0",
-    "tar": "^8.1.6",
-    "minimatch": "^11.0.8",
-    "glob": {
-      "minimatch": "^3.1.5"
-    }
-  },
-  "build": {
-    "appId": "de.eztxm.quorum",
-    "productName": "Quorum",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "dist/**/*",
-      "dist-electron/**/*",
-      "dist-cli/**/*",
-      "package.json"
-    ],
-    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
-    "linux": {
-      "target": [
-        "AppImage",
-        "deb"
-      ],
-      "category": "Development",
-      "maintainer": "ezTxmMC <contact@eztxm.de>",
-      "executableName": "quorum",
-      "icon": "build/icon.png",
-      "syncDesktopName": true
-    },
-    "win": {
-      "target": [
-        "nsis",
-        "zip"
-      ],
-      "icon": "build/icon.ico",
-      "signAndEditExecutable": false
-    },
-    "mac": {
-      "target": [
-        "dmg",
-        "zip"
-      ],
-      "icon": "build/icon.icns",
-      "category": "public.app-category.developer-tools",
-      "minimumSystemVersion": "26.0",
-      "identity": "-"
-    },
-    "extraResources": [
-      {
-        "from": "python",
-        "to": "python",
-        "filter": [
-          "**/*.py",
-          "requirements.txt"
-        ]
-      },
-      {
-        "from": "node_modules/typescript-language-server",
-        "to": "language-servers/node_modules/typescript-language-server",
-        "filter": [
-          "**/*",
-          "!**/*.map"
-        ]
-      },
-      {
-        "from": "node_modules/typescript",
-        "to": "language-servers/node_modules/typescript",
-        "filter": [
-          "**/*",
-          "!**/*.map"
-        ]
-      },
-      {
-        "from": "node_modules/pyright",
-        "to": "language-servers/node_modules/pyright",
-        "filter": [
-          "**/*",
-          "!**/*.map"
-        ]
-      },
-      {
-        "from": "native/bin",
-        "to": "chat-host",
-        "filter": [
-          "quorum-chat-host*"
-        ]
-      },
-      {
-        "from": "native/bin",
-        "to": "updater",
-        "filter": [
-          "quorum-updater*"
-        ]
-      }
-    ],
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true
-    }
+    "vite": "^8.3.0"
   },
   "author": {
     "name": "ezTxmMC",
     "email": "contact@eztxm.de"
   },
   "homepage": "https://github.com/ezTxmMC/quorum",
-  "desktopName": "quorum.desktop",
   "bin": {
     "quorum": "bin/quorum.mjs"
   },

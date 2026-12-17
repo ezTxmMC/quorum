@@ -9,8 +9,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const exe = process.platform === 'win32' ? '.exe' : '';
 
 function resolveEngineBinary(): string | null {
+  const resources = process.env.QUORUM_RESOURCES || process.argv[2];
   const candidates = [
-    process.resourcesPath ? join(process.resourcesPath, 'native', 'bin', `quorum-3d-engine${exe}`) : '',
+    resources ? join(resources, 'native', 'bin', `quorum-3d-engine${exe}`) : '',
     join(here, '..', '..', 'native', 'bin', `quorum-3d-engine${exe}`),
     join(here, '..', 'native', 'bin', `quorum-3d-engine${exe}`),
     join(process.cwd(), 'native', 'bin', `quorum-3d-engine${exe}`),

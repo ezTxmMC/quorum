@@ -70,7 +70,11 @@ impl eframe::App for UpdateWindow {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let phase = self.phase.lock().unwrap().clone();
+        let phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         if matches!(phase, Phase::Done | Phase::Cancelled) {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             return;

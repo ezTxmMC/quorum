@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { recoverChats } from '../shared/chat-host/recovery.ts';
-import { applyEvent } from '../src/lib/reduce.ts';
 const snapshot = { id: 'chat', title: 'Example', cwd: '/tmp', provider: 'claude', options: {}, providerSessions: {}, createdAt: 1, updatedAt: 2,
   messages: [{ id: 'user', role: 'user', blocks: [{ kind: 'text', text: 'hello' }], createdAt: 2 }, { id: 'assistant', role: 'assistant', blocks: [], createdAt: 3 }] };
 const job = { runId: 'run', chatId: 'chat', messageId: 'assistant', provider: 'claude', title: 'Example', createdAt: 3, snapshot,
@@ -11,8 +10,7 @@ assert.equal(empty.runs.run.messageId, 'assistant');
 assert.equal(empty.cursors.run, 0);
 const early = recoverChats([{ ...snapshot, messages: [snapshot.messages[0]] }], {}, [job]);
 assert.equal(early.sessions[0].messages.length, 2, 'restore missing assistant into existing chat');
-let partial = applyEvent(snapshot.messages[1], { type: 'text', delta: 'hello' });
-partial = { ...partial, workerRunId: 'run', workerSequence: 1 };
+const partial = { ...snapshot.messages[1], blocks: [{ kind: 'text', text: 'hello' }], workerRunId: 'run', workerSequence: 1 };
 const resumed = recoverChats([{ ...snapshot, messages: [snapshot.messages[0], partial] }], {}, [job]);
 assert.equal(resumed.cursors.run, 1);
 assert.equal(resumed.sessions[0].messages[1].blocks[0].text, 'hello', 'already persisted text is retained');

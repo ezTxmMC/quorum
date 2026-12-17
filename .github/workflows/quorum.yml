@@ -39,7 +39,6 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       title: ${{ steps.meta.outputs.title }}
-      tauri_changed: ${{ steps.meta.outputs.tauri_changed }}
 
     steps:
       - name: Checkout Repository
@@ -63,7 +62,6 @@ jobs:
             echo "channel=dev" >> "$GITHUB_OUTPUT"
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
             echo "title=PR Build" >> "$GITHUB_OUTPUT"
-            echo "tauri_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -102,20 +100,12 @@ jobs:
             TITLE="Quorum ${TAG}"
           fi
 
-          TAURI_CHANGED="false"
-          if [ "$EVENT" = "workflow_dispatch" ] || [ "$CHANNEL" != "dev" ]; then
-            TAURI_CHANGED="true"
-          elif git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qE '^(src-tauri/|desktop/)'; then
-            TAURI_CHANGED="true"
-          fi
-
           echo "should_publish=true" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
-          echo "tauri_changed=$TAURI_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "==> Target Tag: $TAG | Channel: $CHANNEL | Prerelease: $IS_PRERELEASE | Tauri: $TAURI_CHANGED | Title: $TITLE"
+          echo "==> Target Tag: $TAG | Channel: $CHANNEL | Prerelease: $IS_PRERELEASE | Title: $TITLE"
 
       - name: Create GitHub Release
         if: steps.meta.outputs.should_publish == 'true'
@@ -140,7 +130,7 @@ jobs:
 
   ci:
     name: Lint, Typecheck & Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
       RUSTFLAGS: '-C link-arg=-fuse-ld=lld'
@@ -156,14 +146,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: 'rustfmt, clippy'
-      - name: Install Fast Linker (lld)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+      - name: Install Linux Build Libraries & Fast Linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            lld pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev
       - uses: Swatinem/rust-cache@v2
         with:
           key: ci-linux
           workspaces: |
             native/chat-host -> .cargo-target
             native/quorum-core -> .cargo-target
+            native/quorum-gpui -> .cargo-target
             native/updater -> .cargo-target
             native/quorum-relay -> .cargo-target
             mobile/quorum-remote/rust -> .cargo-target
@@ -173,9 +168,9 @@ jobs:
       - run: npm ci
       - run: npm run lint && npm run typecheck
       - run: npm test && npm run test:integration
-      - run: npx vite build && npx vite build -c vite.cli.config.ts
+      - run: npm run build:service && npm run build:worker && npm run build:cli
       - run: |
-          for crate in native/chat-host native/quorum-core native/updater native/quorum-relay mobile/quorum-remote/rust; do
+          for crate in native/chat-host native/quorum-core native/quorum-gpui native/updater native/quorum-relay mobile/quorum-remote/rust; do
             cargo fmt --manifest-path "$crate/Cargo.toml" --check
             cargo clippy --locked --manifest-path "$crate/Cargo.toml" --all-targets -- -D warnings
             cargo test --locked --manifest-path "$crate/Cargo.toml"
@@ -183,10 +178,10 @@ jobs:
 
   # Linux is the primary release target; it publishes directly and unblocks finalization immediately.
   build-linux:
-    name: Desktop (linux-x64)
+    name: Desktop GPUI (linux-x64)
     needs: meta
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
       RUSTFLAGS: '-C link-arg=-fuse-ld=lld'
@@ -207,56 +202,66 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Fast Linker (lld)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+      - name: Install Linux Build Libraries & Fast Linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            lld pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev
 
       - name: Cache Rust Build
         uses: Swatinem/rust-cache@v2
         with:
-          key: desktop-linux
+          key: desktop-gpui-linux
           workspaces: |
             native/chat-host -> .cargo-target
             native/quorum-core -> .cargo-target
+            native/quorum-gpui -> .cargo-target
             native/updater -> .cargo-target
-
-      - name: Update package.json version
-        run: npm version "${{ needs.meta.outputs.tag }}" --no-git-tag-version --allow-same-version
 
       - name: Install Dependencies
         run: npm ci
 
-      - name: Build Icons & Assets
-        run: npm run icons
-
-      - name: Build Web, Electron & Native Binaries
-        run: npm run build
-
-      - name: Build Linux Packages
-        env:
-          CHANNEL: ${{ needs.meta.outputs.channel }}
+      - name: Build Icons, Backend & Native GPUI Binaries
         run: |
-          EXTRA_ARGS=()
-          if [ "$CHANNEL" = "dev" ]; then
-            EXTRA_ARGS+=(-c.compression=store)
-          fi
-          npx electron-builder --linux AppImage deb --x64 --publish never "${EXTRA_ARGS[@]}"
+          npm run icons
+          npm run build
 
-      - name: Publish Linux Packages to Release
+      - name: Package Quorum Linux Bundle
+        env:
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          STAGE="release/quorum-${RELEASE_TAG}-linux-x64"
+          mkdir -p "$STAGE/dist-service" "$STAGE/dist-electron" "$STAGE/native/bin" "$STAGE/python" "$STAGE/share/applications" "$STAGE/share/icons/hicolor/512x512/apps"
+          cp .cargo-target/release/quorum-gpui "$STAGE/quorum"
+          cp dist-service/quorum-service.mjs "$STAGE/dist-service/"
+          cp dist-electron/chat-worker.js "$STAGE/dist-electron/"
+          cp native/bin/quorum-chat-host native/bin/quorum-3d-engine native/bin/quorum-updater "$STAGE/native/bin/"
+          cp python/*.py python/requirements.txt "$STAGE/python/"
+          cp build/icon.png "$STAGE/share/icons/hicolor/512x512/apps/de.eztxm.quorum.png"
+          cat > "$STAGE/share/applications/de.eztxm.quorum.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Quorum
+          Comment=Native GPUI workspace for AI chats, workflows and 3D Studio
+          Exec=quorum
+          Icon=de.eztxm.quorum
+          Categories=Development;
+          StartupWMClass=de.eztxm.quorum
+          DESKTOP
+          tar -czf "release/Quorum-${RELEASE_TAG}-linux-x64.tar.gz" -C release "quorum-${RELEASE_TAG}-linux-x64"
+
+      - name: Publish Linux Package to Release
         if: needs.meta.outputs.should_publish == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          FILES=(release/*.AppImage release/*.deb)
-          if (( ${#FILES[@]} == 0 )); then
-            echo "No Linux release packages found" >&2
-            exit 1
-          fi
-
+          ARCHIVE="release/Quorum-${RELEASE_TAG}-linux-x64.tar.gz"
           for attempt in 1 2 3; do
-            if gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber; then
+            if gh release upload "$RELEASE_TAG" "$ARCHIVE" --clobber; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -265,7 +270,7 @@ jobs:
             sleep $((attempt * 5))
           done
 
-          (cd release && sha256sum *.AppImage *.deb) > checksums-linux-x64.txt
+          (cd release && sha256sum "Quorum-${RELEASE_TAG}-linux-x64.tar.gz") > checksums-linux-x64.txt
           : > existing-sums.txt
           gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -O existing-sums.txt --clobber 2>/dev/null || true
           cat existing-sums.txt checksums-linux-x64.txt 2>/dev/null | awk 'NF>=2 { sums[$2]=$1 } END { for (f in sums) print sums[f] "  " f }' | sort -k2 > SHA256SUMS.txt
@@ -280,9 +285,8 @@ jobs:
           retention-days: 3
           path: checksums-linux-x64.txt
 
-  # Windows and macOS build in parallel and upload directly into the same release without blocking Linux or dev-cleanup.
   build-desktop-other:
-    name: Desktop (${{ matrix.name }})
+    name: Desktop GPUI (${{ matrix.name }})
     needs: meta
     strategy:
       fail-fast: false
@@ -290,10 +294,8 @@ jobs:
         include:
           - name: windows-x64
             os: windows-latest
-            package: --win nsis zip --x64
           - name: macos-arm64
             os: macos-latest
-            package: --mac dmg zip --arm64
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 25
@@ -317,36 +319,44 @@ jobs:
       - name: Cache Rust Build
         uses: Swatinem/rust-cache@v2
         with:
-          key: desktop-${{ matrix.name }}
+          key: desktop-gpui-${{ matrix.name }}
           workspaces: |
             native/chat-host -> .cargo-target
             native/quorum-core -> .cargo-target
-
-      - name: Update package.json version
-        run: npm version "${{ needs.meta.outputs.tag }}" --no-git-tag-version --allow-same-version
+            native/quorum-gpui -> .cargo-target
 
       - name: Install Dependencies
         run: npm ci
 
-      - name: Build Icons & Assets
-        run: npm run icons
-
-      - name: Build Web, Electron & Native Binaries
+      - name: Build Icons, Backend & Native GPUI Binaries
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
-        run: npm run build
-
-      - name: Build Packages
-        env:
-          CHANNEL: ${{ needs.meta.outputs.channel }}
         run: |
-          EXTRA_ARGS=()
-          if [ "$CHANNEL" = "dev" ]; then
-            EXTRA_ARGS+=(-c.compression=store)
-          fi
-          npx electron-builder ${{ matrix.package }} --publish never "${EXTRA_ARGS[@]}"
+          npm run icons
+          npm run build:backend-assets
+          cargo build --release --locked --manifest-path native/quorum-gpui/Cargo.toml
 
-      - name: Publish Platform Packages to Release
+      - name: Package Platform Bundle
+        env:
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+          MATRIX_NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          STAGE="release/quorum-${RELEASE_TAG}-${MATRIX_NAME}"
+          mkdir -p "$STAGE/dist-service" "$STAGE/dist-electron" "$STAGE/native/bin" "$STAGE/python"
+          cp dist-service/quorum-service.mjs "$STAGE/dist-service/"
+          cp dist-electron/chat-worker.js "$STAGE/dist-electron/"
+          cp native/bin/quorum-chat-host* native/bin/quorum-3d-engine* "$STAGE/native/bin/"
+          cp python/*.py python/requirements.txt "$STAGE/python/"
+          if [ "$MATRIX_NAME" = "windows-x64" ]; then
+            cp .cargo-target/release/quorum-gpui.exe "$STAGE/Quorum.exe"
+            powershell -Command "Compress-Archive -Path '$STAGE' -DestinationPath 'release/Quorum-${RELEASE_TAG}-windows-x64.zip' -Force"
+          else
+            cp .cargo-target/release/quorum-gpui "$STAGE/quorum"
+            tar -czf "release/Quorum-${RELEASE_TAG}-macos-arm64.tar.gz" -C release "quorum-${RELEASE_TAG}-macos-arm64"
+          fi
+
+      - name: Publish Platform Package to Release
         if: needs.meta.outputs.should_publish == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -355,7 +365,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          FILES=(release/*.exe release/*.dmg release/*.zip)
+          FILES=(release/*.zip release/*.tar.gz)
           if (( ${#FILES[@]} == 0 )); then
             echo "No release packages found for ${MATRIX_NAME}" >&2
             exit 1
@@ -373,7 +383,7 @@ jobs:
 
           (
             cd release
-            for f in *.exe *.dmg *.zip; do
+            for f in *.zip *.tar.gz; do
               [ -e "$f" ] || continue
               if command -v sha256sum >/dev/null 2>&1; then
                 sha256sum "$f"
@@ -549,41 +559,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           path: mobile/quorum-remote/dist/Quorum-Remote-android.apk
-
-  build-tauri:
-    name: Tauri (${{ matrix.os }})
-    needs: meta
-    if: needs.meta.outputs.tauri_changed == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: 'rustfmt'
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: tauri-${{ matrix.os }}
-          workspaces: |
-            native/chat-host -> .cargo-target
-            native/quorum-core -> .cargo-target
-            src-tauri -> .cargo-target
-      - run: npm ci
-      - run: npm run build:tauri-assets && npm run build:web
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol
 
   publish:
     name: Finalize Release & Prune Old Dev Builds

@@ -1,46 +1,41 @@
 # Quorum
 
-Quorum brings multi-provider chats, coding agents, revisioned plans and a Monaco editor into one desktop workspace.
+Quorum is a native Rust (**GPUI**) desktop workspace for multi-provider AI chats, coding agents, workflows, 3D Studio, and Quorum Remote.
+
+- **App ID:** `de.eztxm.quorum`
+- **Author:** `ezTxmMC <contact@eztxm.de>`
+- **Coding Style:** [Pureline 2.0 (Rust)](https://github.com/Myronide/pureline-style)
 
 ## Getting started
 
-Install Node.js 24 or newer, npm and stable Rust with Cargo. The Tauri desktop also needs the Tauri 2 build prerequisites for your operating system. On Linux these include WebKitGTK 4.1. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+Install **Node.js 24+** and stable **Rust / Cargo**. On Linux, GPUI requires Wayland/X11, Vulkan, XKB, and fontconfig development libraries (`libwayland-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libxcb1-dev`, `libvulkan-dev`, `libfontconfig1-dev`).
 
 ```sh
 npm ci
-npm run tauri:dev
+npm run dev
 ```
 
-The Tauri preview uses the existing Quorum React workbench. Rust owns the window, SQLite profile and chat supervisors. Install Node 24+ on the machine running the preview for the transitional provider and workspace service. Use `npm run tauri:build` to create a platform bundle. Electron remains the full-featured release desktop, started with `npm run dev`.
+`npm run dev` builds the Node provider service (`dist-service/quorum-service.mjs`), chat worker (`dist-electron/chat-worker.js`), and launches `native/quorum-gpui`.
 
-## Platforms
+## Architecture
 
-| Platform | Packages | Build command |
+| Component | Path | Role |
 | --- | --- | --- |
-| Linux x86_64 | AppImage, deb | `npm run dist:linux` |
-| Windows 11 x86_64 | NSIS installer, zip | `npm run dist:win` |
-| macOS 26+ arm64 | dmg, zip | `npm run dist:mac` |
+| Native Desktop UI | `native/quorum-gpui` | GPUI 0.3.0 desktop application (Chat, 3D Studio, Remote, Workflows, Terminal, Usage & Limits, Settings) |
+| Core Library & 3D Engine | `native/quorum-core` | SQLite profile store (`quorum.sqlite`), `quorum-3d-engine`, chat job supervision, service RPC bridge |
+| Chat Host Supervisor | `native/chat-host` | Durable per-chat supervisor process with event journal |
+| Linux Updater | `native/updater` | Standalone Rust GUI updater (`eframe`) |
+| Quorum Remote Relay | `native/quorum-relay` | WebSocket relay server for remote desktop connections |
+| Quorum Remote Android | `mobile/quorum-remote` | Rust + Android client (`dev.quorum.remote`) |
+| Provider & Terminal Service | `desktop/service.ts` | Node RPC service bridging CLI runners, PTYs, Git, and Remote Host |
+| CLI | `cli/`, `bin/quorum.mjs` | Command-line and headless runner |
 
-Each package must be built on its own platform, because the native chat host is compiled for the host system. The release workflow builds all three.
+## Providers & Usage Limits
 
-- **Windows.** Provider CLIs are found as `.exe` (native installers) or as npm `.cmd` shims. The built-in terminal runs without a PTY, so the background `/usage` query for Claude and Antigravity is unavailable.
-- **macOS.** The app is ad-hoc signed, not notarized. On first launch allow it under **System Settings → Privacy & Security**, or run `xattr -dr com.apple.quarantine /Applications/Quorum.app`. The terminal needs `python3` (Xcode Command Line Tools).
-- **Sandboxed provider variants** rely on bubblewrap and are available on Linux only.
+Quorum supports **Claude Code**, **GPT Codex**, **Antigravity**, **Kimi Code** (`@moonshot-ai/kimi-code`), **OpenCode**, **ACP**, **Ollama**, local GGUF runtimes, and custom OpenAI/Anthropic-compatible APIs.
 
-## Kimi
-
-- **Kimi AI (K3 / K3.1 API)**. In **Settings → API**, select **Kimi AI**, enter a Moonshot API key and save. Choose **API → Kimi AI** with `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3` or `kimi-k3-256k` in a chat. Use the connection test to discover additional models available to your account. Tauri keeps keys for the current session. [Moonshot models](https://platform.kimi.ai/)
-- **Kimi Code (CLI & ACP)**. Install and authenticate the Kimi Code CLI (`kimi`, npm `@moonshot-ai/kimi-code`), then choose **Kimi Code** directly in the model picker (models are loaded dynamically via `kimi provider list`, with session resume and MCP support) or **ACP-Agenten → Kimi Code** (`kimi acp`). [Kimi Code command reference](https://moonshotai.github.io/kimi-code/en/reference/kimi-command.html)
-
-## Plans and IDE
-
-**Plan & IDE** manages tasks, revision hashes, questions and scoped approvals. Open a task file to edit it. External changes refresh clean buffers and mark dirty buffers for comparison. Ctrl/Cmd+P opens files, and Ctrl/Cmd+Shift+F searches the workspace. TypeScript and Python language servers require workspace trust. [Plan and editor implementation](docs/plan-ide-implementation.md)
-
-## Processes and profile data
-
-Each desktop chat gets a Rust supervisor and a separate provider worker. Closing the desktop offers to keep active chats running or stop them. Reopening Quorum reattaches to the journal. Local-model chat workers share a per-profile admission lock to avoid loading duplicate runtimes simultaneously. [Chat host architecture](docs/chat-hosts.md)
-
-Set `QUORUM_DATA_DIR` to choose a profile. On its first launch the Tauri desktop imports the existing chat/settings snapshot into `quorum.sqlite`. Electron continues to use `hub.json`. Both desktops can access the same plan database and job journals. Run one desktop at a time for a given profile. Tauri currently supports one workbench window. Tray, updater and the model administration screens still require Electron.
+- **Live Usage & Limits** are available in **Settings → Nutzung** and directly in the chat composer for **GPT Codex**, **Claude Code**, **Antigravity**, and **Kimi Code**.
+- **Sandboxed provider variants** use `bubblewrap` on Linux only.
 
 ## Command line
 
@@ -48,20 +43,19 @@ Set `QUORUM_DATA_DIR` to choose a profile. On its first launch the Tauri desktop
 npm run build:cli
 node bin/quorum.mjs --tui .
 node bin/quorum.mjs -P acp -m kimi -p "Explain this project" .
-node bin/quorum.mjs plan --help
 ```
 
-The CLI reads API keys from `QUORUM_API_KEY_<CONNECTION_ID>`. The Electron desktop imports finished TUI turns through the profile inbox. Use `quorum --help` for folder selection, session continuation and window options.
+Set `QUORUM_DATA_DIR` to select a profile directory (`quorum.sqlite`).
 
 ## Development checks
 
 ```sh
+npm run lint
 npm run typecheck
 npm test
 npm run test:integration
-npm run test:native-core
+npm run gpui:clippy
+npm run gpui:test
 ```
 
-Integration checks require Python 3, Cargo and loopback networking. On Linux, `xvfb-run -a npm run test:ide-ui` exercises the built Electron workbench. CI installs Biome 2.3.13. With that version on PATH, run `npm run lint` or `npm run format`.
-
-[Design concept](docs/Quorum_Plan_Mode_und_AI_IDE_Konzept.md) · [Pureline specification](docs/PURELINE_SPECIFICATION_1.5.md) · [Brand assets](branding/README.md)
+All Rust crates enforce Pureline 2.0 (`cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`).

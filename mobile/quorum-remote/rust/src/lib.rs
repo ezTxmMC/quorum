@@ -60,6 +60,9 @@ mod android_jni {
     };
     use std::path::PathBuf;
 
+    // pureline-ignore PL-RS-015: Android JNI requires an unmangled C ABI entry point.
+    #[allow(unsafe_code)]
+    // SAFETY: signature matches `dev.quorum.remote.NativeBridge.start(String, String, Int): String`.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_quorum_remote_NativeBridge_start<'local>(
         mut env: JNIEnv<'local>,

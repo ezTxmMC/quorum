@@ -51,7 +51,8 @@ export function blenderVersion(bin: string): string | undefined {
 
 export function pythonDir(): string {
   if (process.env.QUORUM_PYTHON_DIR) { return process.env.QUORUM_PYTHON_DIR; }
-  if (process.resourcesPath && existsSync(join(process.resourcesPath, 'python'))) { return join(process.resourcesPath, 'python'); }
+  const resources = process.env.QUORUM_RESOURCES || process.argv[2];
+  if (resources && existsSync(join(resources, 'python'))) { return join(resources, 'python'); }
   return fileURLToPath(new URL('../python/', import.meta.url));
 }
 

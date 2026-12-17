@@ -1,0 +1,509 @@
+use super::QuorumApp;
+use crate::shell::{
+    frame, terminal,
+    terminal_popout::{PopoutTerminalConfig, PopoutTerminalWindow},
+};
+use crate::state::{backend::Backend, models::ShellInfo, queue::event_channel, store::TerminalTab};
+use crate::theme::rem_size_for_scale;
+use gpui::{
+    AppContext, Bounds, ClipboardItem, Context, Focusable, KeyDownEvent, TitlebarOptions, Window,
+    WindowBounds, WindowDecorations, WindowOptions, px, size,
+};
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+pub enum TermOp {
+    Write {
+        id: String,
+        data: String,
+    },
+    Resize {
+        id: String,
+        cols: usize,
+        rows: usize,
+    },
+    Kill {
+        id: String,
+    },
+}
+
+pub enum PopoutTermEvent {
+    Data { id: String, data: String },
+    Exit { id: String, code: Option<i32> },
+}
+
+impl QuorumApp {
+    pub fn refresh_terminal_shells(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("term:shells", &[]) })
+                .await;
+            if let Ok(val) = res
+                && let Ok(shells) = serde_json::from_value::<Vec<ShellInfo>>(val)
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.store.terminal_shells = shells;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn toggle_terminal_state(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return false;
+        };
+        let state = self.store.terminal_by_chat.entry(sid).or_default();
+        state.open = !state.open;
+        let opening = state.open;
+        let has_tabs = !state.tabs.is_empty();
+        self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
+        self.terminal_shell_menu_open = false;
+        if opening && !has_tabs {
+            self.add_terminal_tab_inner(None, cx);
+            return true;
+        }
+        cx.notify();
+        opening
+    }
+
+    pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.toggle_terminal_state(cx);
+        if opened {
+            window.focus(&self.terminal_focus, cx);
+        } else {
+            let composer_focus = self.composer.read(cx).focus_handle(cx);
+            window.focus(&composer_focus, cx);
+        }
+    }
+
+    fn add_terminal_tab_inner(&mut self, shell_override: Option<String>, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let cwd = self
+            .store
+            .active_session()
+            .map(|s| s.cwd.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let shell = shell_override.or_else(|| self.store.data.settings.terminal.shell.clone());
+        let scrollback = self
+            .store
+            .data
+            .settings
+            .terminal
+            .scrollback
+            .unwrap_or(2000)
+            .clamp(200, 10_000) as usize;
+        let shell_label = shell.as_deref().and_then(|path| {
+            self.store
+                .terminal_shells
+                .iter()
+                .find(|s| s.path == path)
+                .map(|s| s.name.clone())
+        });
+
+        let cols = self.terminal_cols;
+        let rows = self.terminal_rows;
+        let state = self.store.terminal_by_chat.entry(sid).or_default();
+        state.open = true;
+        state.next_seq += 1;
+        let seq = state.next_seq;
+        let title = match shell_label {
+            Some(name) => format!("{name} {seq}"),
+            None => format!("Terminal {seq}"),
+        };
+        let term_id = Uuid::new_v4().to_string();
+        let mut tab = TerminalTab::new(term_id.clone(), title, shell.clone(), scrollback);
+        tab.buffer.resize(cols, rows);
+        state.tabs.push(tab);
+        state.active_tab_id = Some(term_id.clone());
+
+        self.spawn_pty(term_id, cwd, cols, rows, shell, cx);
+        cx.notify();
+    }
+
+    pub fn add_terminal_tab(
+        &mut self,
+        shell_override: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_terminal_tab_inner(shell_override, cx);
+        window.focus(&self.terminal_focus, cx);
+    }
+
+    fn spawn_pty(
+        &self,
+        term_id: String,
+        cwd: String,
+        cols: usize,
+        rows: usize,
+        shell: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let shell_val = shell.map(Value::String).unwrap_or(Value::Null);
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    backend.call(
+                        "term:create",
+                        &[
+                            Value::String(term_id),
+                            Value::String(cwd),
+                            json!(cols),
+                            json!(rows),
+                            Value::Null,
+                            shell_val,
+                        ],
+                    )
+                })
+                .await;
+            if let Err(err) = res {
+                let _ = this.update(cx, |app, cx| {
+                    app.set_toast(format!("Terminal: {err}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn select_terminal_tab(
+        &mut self,
+        tab_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sid) = self.store.active_session_id.as_ref() else {
+            return;
+        };
+        if let Some(state) = self.store.terminal_by_chat.get_mut(sid)
+            && state.tabs.iter().any(|t| t.id == tab_id)
+        {
+            state.active_tab_id = Some(tab_id.to_owned());
+            self.terminal_scroll.scroll_to_bottom();
+            window.focus(&self.terminal_focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn close_terminal_tab(
+        &mut self,
+        tab_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let _ = self.term_tx.send(TermOp::Kill {
+            id: tab_id.to_owned(),
+        });
+
+        let Some(state) = self.store.terminal_by_chat.get_mut(&sid) else {
+            return;
+        };
+        let prev_idx = state.tabs.iter().position(|t| t.id == tab_id);
+        state.tabs.retain(|t| t.id != tab_id);
+        if state.tabs.is_empty() {
+            state.open = false;
+            state.active_tab_id = None;
+            self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
+            let composer_focus = self.composer.read(cx).focus_handle(cx);
+            window.focus(&composer_focus, cx);
+            cx.notify();
+            return;
+        }
+        if state.active_tab_id.as_deref() == Some(tab_id) {
+            let next_idx = prev_idx
+                .unwrap_or(0)
+                .saturating_sub(1)
+                .min(state.tabs.len() - 1);
+            state.active_tab_id = state.tabs.get(next_idx).map(|t| t.id.clone());
+        }
+        window.focus(&self.terminal_focus, cx);
+        cx.notify();
+    }
+
+    pub fn restart_active_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let cwd = self
+            .store
+            .active_session()
+            .map(|s| s.cwd.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let scrollback = self
+            .store
+            .data
+            .settings
+            .terminal
+            .scrollback
+            .unwrap_or(2000)
+            .clamp(200, 10_000) as usize;
+        let cols = self.terminal_cols;
+        let rows = self.terminal_rows;
+
+        let Some(state) = self.store.terminal_by_chat.get_mut(&sid) else {
+            self.add_terminal_tab(None, window, cx);
+            return;
+        };
+        let Some(tab) = state.active_tab_mut() else {
+            self.add_terminal_tab(None, window, cx);
+            return;
+        };
+        let old_id = tab.id.clone();
+        let title = tab.title.clone();
+        let shell = tab.shell.clone();
+        let new_id = Uuid::new_v4().to_string();
+        let mut fresh = TerminalTab::new(new_id.clone(), title, shell.clone(), scrollback);
+        fresh.buffer.resize(cols, rows);
+        *tab = fresh;
+        state.active_tab_id = Some(new_id.clone());
+
+        let _ = self.term_tx.send(TermOp::Kill { id: old_id });
+        self.spawn_pty(new_id, cwd, cols, rows, shell, cx);
+        window.focus(&self.terminal_focus, cx);
+        cx.notify();
+    }
+
+    pub fn send_terminal_raw(&mut self, raw: &str, _cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.as_ref() else {
+            return;
+        };
+        let Some(tid) = self
+            .store
+            .terminal_by_chat
+            .get(sid)
+            .and_then(|t| t.active_tab())
+            .map(|tab| tab.id.clone())
+        else {
+            return;
+        };
+        let _ = self.term_tx.send(TermOp::Write {
+            id: tid,
+            data: raw.to_owned(),
+        });
+    }
+
+    pub fn paste_into_active_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(text) = item.text() else {
+            return;
+        };
+        let bracketed = self
+            .store
+            .active_session_id
+            .as_ref()
+            .and_then(|sid| self.store.terminal_by_chat.get(sid))
+            .and_then(|t| t.active_tab())
+            .is_some_and(|tab| tab.buffer.bracketed_paste);
+        let payload = terminal::format_paste_payload(&text, bracketed);
+        self.send_terminal_raw(&payload, cx);
+        self.terminal_scroll.scroll_to_bottom();
+    }
+
+    pub fn handle_terminal_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = ev.keystroke.key.to_ascii_lowercase();
+        let mods = ev.keystroke.modifiers;
+        let primary = mods.control || mods.platform;
+
+        if primary && !mods.shift && !mods.alt && key == "`" {
+            self.toggle_terminal(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if primary && mods.shift {
+            match key.as_str() {
+                "c" => {
+                    self.copy_active_terminal_output(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "v" => {
+                    self.paste_into_active_terminal(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "t" => {
+                    self.add_terminal_tab(None, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "w" => {
+                    if let Some(tid) = self
+                        .store
+                        .active_session_id
+                        .as_ref()
+                        .and_then(|sid| self.store.terminal_by_chat.get(sid))
+                        .and_then(|t| t.active_tab_id.clone())
+                    {
+                        self.close_terminal_tab(&tid, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if mods.shift && key == "insert" {
+            self.paste_into_active_terminal(cx);
+            cx.stop_propagation();
+            return;
+        }
+        let app_cursor = self
+            .store
+            .active_session_id
+            .as_ref()
+            .and_then(|sid| self.store.terminal_by_chat.get(sid))
+            .and_then(|t| t.active_tab())
+            .is_some_and(|tab| tab.buffer.app_cursor_keys);
+        if let Some(encoded) = terminal::encode_terminal_key(ev, app_cursor) {
+            self.send_terminal_raw(&encoded, cx);
+            self.terminal_scroll.scroll_to_bottom();
+            cx.stop_propagation();
+        }
+    }
+
+    pub fn copy_active_terminal_output(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.as_ref() else {
+            return;
+        };
+        let Some(text) = self
+            .store
+            .terminal_by_chat
+            .get(sid)
+            .and_then(|t| t.active_tab())
+            .map(|tab| tab.buffer.plain_text())
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.set_toast("Terminal-Ausgabe kopiert.", cx);
+    }
+
+    pub fn apply_terminal_grid_size(&mut self, cols: usize, rows: usize, cx: &mut Context<Self>) {
+        if self.terminal_cols == cols && self.terminal_rows == rows {
+            return;
+        }
+        self.terminal_cols = cols;
+        self.terminal_rows = rows;
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let Some(state) = self.store.terminal_by_chat.get_mut(&sid) else {
+            return;
+        };
+        for tab in &mut state.tabs {
+            tab.buffer.resize(cols, rows);
+            let _ = self.term_tx.send(TermOp::Resize {
+                id: tab.id.clone(),
+                cols,
+                rows,
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn open_terminal_popout_window(&mut self, cx: &mut Context<Self>) {
+        let cwd = self
+            .store
+            .active_session()
+            .map(|s| s.cwd.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let theme = self.theme;
+        let settings = self.store.data.settings.terminal.clone();
+        let shells = self.store.terminal_shells.clone();
+        let backend = Arc::clone(&self.backend);
+        let term_tx = self.term_tx.clone();
+        let sinks = Arc::clone(&self.popout_term_sinks);
+        let (event_tx, event_rx) = event_channel::<PopoutTermEvent>();
+
+        let pad = frame::CLIENT_INSET * 2.0;
+        let bounds = Bounds::centered(None, size(px(860.0) + pad, px(520.0) + pad), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(420.0), px(240.0))),
+            window_decorations: Some(WindowDecorations::Client),
+            is_resizable: true,
+            app_id: Some("de.eztxm.quorum".to_owned()),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Quorum Terminal".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        };
+
+        let open_task = cx.open_window(options, move |window, cx| {
+            window.set_client_inset(frame::CLIENT_INSET);
+            window.set_rem_size(rem_size_for_scale(cx.text_scale_factor()));
+            let entity = cx.new(|cx| {
+                PopoutTerminalWindow::new(
+                    PopoutTerminalConfig {
+                        cwd,
+                        theme,
+                        settings,
+                        shells,
+                        backend,
+                        term_tx,
+                        sinks,
+                        event_tx,
+                        event_rx,
+                    },
+                    cx,
+                )
+            });
+            let focus = entity.read(cx).focus_handle_ref();
+            window.focus(&focus, cx);
+            entity
+        });
+        cx.spawn(async move |_this, _cx| {
+            if let Err(err) = open_task.await {
+                eprintln!("Quorum GPUI terminal popout open_window failed: {err:#}");
+            }
+        })
+        .detach();
+    }
+}
+
+pub(super) fn spawn_terminal_worker(backend: Arc<Backend>) -> mpsc::Sender<TermOp> {
+    let (tx, rx) = mpsc::channel::<TermOp>();
+    thread::spawn(move || {
+        while let Ok(op) = rx.recv() {
+            match op {
+                TermOp::Write { id, data } => {
+                    let _ = backend.call("term:write", &[Value::String(id), Value::String(data)]);
+                }
+                TermOp::Resize { id, cols, rows } => {
+                    let _ = backend.call(
+                        "term:resize",
+                        &[Value::String(id), json!(cols), json!(rows)],
+                    );
+                }
+                TermOp::Kill { id } => {
+                    let _ = backend.call("term:kill", &[Value::String(id)]);
+                }
+            }
+        }
+    });
+    tx
+}

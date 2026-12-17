@@ -227,6 +227,8 @@ impl Drop for Rpc {
     fn drop(&mut self) {
         self.outbound.take();
         #[cfg(unix)]
+        // pureline-ignore PL-RS-015: isolated POSIX process-group cleanup on Drop.
+        #[allow(unsafe_code)]
         // SAFETY: this unreaped child was started as leader of its own process group.
         unsafe {
             libc::kill(-(self.child.id() as i32), libc::SIGKILL);

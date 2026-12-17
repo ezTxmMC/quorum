@@ -7,6 +7,7 @@ mod install;
 mod launch;
 mod window;
 
+use std::env;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -14,7 +15,7 @@ use std::thread;
 use install::{Job, Phase};
 
 fn main() -> ExitCode {
-    let job = match Job::parse(std::env::args_os().skip(1)) {
+    let job = match Job::parse(env::args_os().skip(1)) {
         Ok(job) => Arc::new(job),
         Err(error) => {
             eprintln!("quorum-updater: {error}");
@@ -31,7 +32,10 @@ fn main() -> ExitCode {
                 if next == Phase::Done {
                     restart(&job);
                 }
-                *phase.lock().unwrap() = next;
+                let mut guard = phase
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = next;
             })
         }
     });

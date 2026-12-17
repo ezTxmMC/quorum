@@ -84,7 +84,7 @@ pub struct RemoteClientController {
 
 impl RemoteClientController {
     pub fn new() -> Self {
-        // Ring avoids requiring CMake/NASM for aws-lc-rs on clean CI runners.
+        // pureline-ignore PL-RS-020: ring avoids requiring CMake/NASM for aws-lc-rs on CI and Android.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         Self {
@@ -154,9 +154,16 @@ impl RemoteClientController {
         let password = request.password.filter(|p| !p.is_empty());
 
         thread::spawn(move || {
-            run_ws_worker(
-                shared_gen, generation, url, host, code, password, out_rx, events_tx,
-            );
+            run_ws_worker(WsWorkerArgs {
+                shared_gen,
+                generation,
+                url,
+                host,
+                pairing_code: code,
+                pairing_password: password,
+                out_rx,
+                events_tx,
+            });
         });
     }
 
@@ -211,17 +218,28 @@ impl Default for RemoteClientController {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_ws_worker(
+struct WsWorkerArgs {
     shared_gen: Arc<AtomicU64>,
     generation: u64,
     url: String,
-    mut host: SavedRemoteHost,
+    host: SavedRemoteHost,
     pairing_code: Option<String>,
     pairing_password: Option<String>,
     out_rx: mpsc::Receiver<Value>,
     events_tx: EventSender<RemoteClientEvent>,
-) {
+}
+
+fn run_ws_worker(args: WsWorkerArgs) {
+    let WsWorkerArgs {
+        shared_gen,
+        generation,
+        url,
+        mut host,
+        pairing_code,
+        pairing_password,
+        out_rx,
+        events_tx,
+    } = args;
     let Ok((mut socket, _)) = connect(&url) else {
         if shared_gen.load(Ordering::SeqCst) == generation {
             events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {

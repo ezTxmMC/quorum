@@ -1,4 +1,4 @@
-// Transitional adapter for Quorum's existing Node services. The Tauri process owns the window.
+// Backend RPC service bridging Quorum GPUI with Node provider runners, terminal PTYs and Remote Host.
 import { createInterface } from 'node:readline';
 import { mkdir, readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -197,7 +197,7 @@ lines.on('line', (line) => {
   try { frame = JSON.parse(line); } catch { return; }
   const { id, channel, args } = frame;
   void (async () => {
-    if (!Object.hasOwn(routes, channel) || !Array.isArray(args)) throw new Error('Im Tauri-Desktop noch nicht verfügbar: ' + channel);
+    if (!Object.hasOwn(routes, channel) || !Array.isArray(args)) throw new Error('Im Quorum-Service noch nicht verfügbar: ' + channel);
     const handler = routes[channel as keyof typeof routes] as (...args: unknown[]) => unknown;
     const result = await handler(...args);
     send({ id, result: result ?? null });

@@ -1,11 +1,11 @@
 mod server;
 
-use std::net::SocketAddr;
+use std::{env, net::SocketAddr, process};
 
 fn parse_bind_addr() -> Result<SocketAddr, String> {
-    let mut host = std::env::var("QUORUM_RELAY_HOST").unwrap_or_else(|_| "0.0.0.0".to_owned());
-    let mut port = std::env::var("QUORUM_RELAY_PORT").unwrap_or_else(|_| "8787".to_owned());
-    let mut args = std::env::args().skip(1);
+    let mut host = env::var("QUORUM_RELAY_HOST").unwrap_or_else(|_| "0.0.0.0".to_owned());
+    let mut port = env::var("QUORUM_RELAY_PORT").unwrap_or_else(|_| "8787".to_owned());
+    let mut args = env::args().skip(1);
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--host" | "-H" => {
@@ -22,7 +22,7 @@ fn parse_bind_addr() -> Result<SocketAddr, String> {
                 println!(
                     "quorum-relay [--host 0.0.0.0] [--port 8787]\n\nWebSocket-Relay für Quorum Remote."
                 );
-                std::process::exit(0);
+                process::exit(0);
             }
             other => return Err(format!("Unbekanntes Argument: {other}")),
         }
@@ -38,14 +38,14 @@ async fn main() {
         Ok(addr) => addr,
         Err(error) => {
             eprintln!("quorum-relay: {error}");
-            std::process::exit(2);
+            process::exit(2);
         }
     };
     let handle = match server::start_relay(bind_addr).await {
         Ok(handle) => handle,
         Err(error) => {
             eprintln!("quorum-relay konnte nicht auf {bind_addr} starten: {error}");
-            std::process::exit(1);
+            process::exit(1);
         }
     };
     println!("Quorum Relay läuft auf ws://{}/ws", handle.addr);

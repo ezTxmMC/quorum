@@ -3,7 +3,6 @@ import { CHAT_MODES, chatMode, modeOptions, switchChatMode, textOptions } from '
 import { selectModelOptions } from '../shared/catalog.ts';
 import { buildClaude } from '../electron/providers/claude.ts';
 import { buildCodex } from '../electron/providers/codex.ts';
-import { applyEvent } from '../src/lib/reduce.ts';
 
 assert.deepEqual(CHAT_MODES.map((mode) => mode.id), ['text', 'coding', 'image', 'model']);
 assert.equal(chatMode({}), 'coding', 'existing sessions retain coding behavior');
@@ -41,10 +40,6 @@ assert(!codexArgs.includes('--dangerously-bypass-approvals-and-sandbox'));
 const selectedImage = selectModelOptions({ chatMode: 'text' }, 'image:nano-banana', undefined, 'nano-banana');
 assert.equal(chatMode(selectedImage), 'image');
 assert.equal(chatMode(selectModelOptions(selectedImage, 'text-model')), 'coding');
-const event = { type: 'model_project', projectId: 'model-project' };
-const message = applyEvent({ id: 'message', role: 'assistant', blocks: [], createdAt: 0 }, event);
-assert.deepEqual(message.blocks, [{ kind: 'model', projectId: 'model-project' }]);
-assert.equal(applyEvent(message, event).blocks.length, 1);
 
 // Test Chat Sort By and Group By helpers
 const testSessions = [

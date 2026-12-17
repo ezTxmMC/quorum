@@ -47,7 +47,7 @@ impl RemoteEngine {
     }
 
     pub fn new_with_version(data_dir: &Path, app_version: String, version_code: i32) -> Arc<Self> {
-        // Install rustls's ring provider once so wss:// relay connections and HTTPS updates have TLS crypto on Android without aws-lc cmake/nasm toolchains.
+        // pureline-ignore PL-RS-020: ring avoids aws-lc-rs CMake/NASM toolchains on Android NDK.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let store = ProfileStore::new(data_dir);

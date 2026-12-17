@@ -2,6 +2,7 @@
 name = "quorum-updater"
 version = "0.1.0"
 edition = "2024"
+authors = ["ezTxmMC <contact@eztxm.de>"]
 license = "MIT"
 publish = false
 description = "Small standalone window that installs a downloaded Quorum AppImage and restarts the app."
@@ -14,3 +15,12 @@ opt-level = "s"
 lto = true
 strip = true
 panic = "abort"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

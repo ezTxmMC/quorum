@@ -1,3 +1,6 @@
+// pureline-ignore PL-RS-015: isolated OS process-group FFI boundary; every unsafe call carries a SAFETY proof.
+#![allow(unsafe_code)]
+
 use std::io;
 use std::process::Command;
 

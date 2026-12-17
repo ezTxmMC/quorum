@@ -1,12 +1,12 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::catalog::{ordered_providers, provider_meta};
-use crate::state::models::RateWindow;
+use crate::state::models::{RateWindow, UsageMeter};
 use crate::state::store::now_ms;
 use crate::state::usage::{
-    UsageRange, aggregate_by_provider, available_months, build_daily_series, extract_usage_entries,
-    fmt_compact_tokens, fmt_usd, format_date_time, format_month_label, format_time_hm,
-    format_until_reset, local_month_key, quota_meters,
+    ProviderUsageSummary, UsageRange, aggregate_by_provider, available_months, build_daily_series,
+    extract_usage_entries, fmt_compact_tokens, fmt_usd, format_date_time, format_month_label,
+    format_time_hm, format_until_reset, local_month_key, quota_meters,
 };
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::{provider_color, provider_dot};
@@ -17,6 +17,7 @@ use crate::ui::primitives::{
     segmented_slider,
 };
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use std::collections::HashMap;
 
 pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
@@ -145,12 +146,14 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         ))
         .child(render_hub_usage_table_card(
             app,
-            &providers,
-            &months,
-            &active_month,
-            &table_stats,
-            all_msgs,
-            all_cost,
+            HubUsageTableProps {
+                providers: &providers,
+                months: &months,
+                active_month: &active_month,
+                table_stats: &table_stats,
+                all_msgs,
+                all_cost,
+            },
             cx,
         ))
         .into_any_element()
@@ -333,8 +336,7 @@ fn render_cli_limits_card(
         .unwrap_or_default();
 
     let mut group_order: Vec<String> = Vec::new();
-    let mut grouped: std::collections::HashMap<String, Vec<crate::state::models::UsageMeter>> =
-        std::collections::HashMap::new();
+    let mut grouped: HashMap<String, Vec<UsageMeter>> = HashMap::new();
     for m in filtered_meters {
         let key = m.group.clone().unwrap_or_default();
         if !grouped.contains_key(&key) {
@@ -837,20 +839,28 @@ fn render_provider_summary_grid(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_hub_usage_table_card(
-    app: &QuorumApp,
-    providers: &[&'static str],
-    months: &[String],
-    active_month: &str,
-    table_stats: &std::collections::HashMap<
-        &'static str,
-        crate::state::usage::ProviderUsageSummary,
-    >,
+struct HubUsageTableProps<'a> {
+    providers: &'a [&'static str],
+    months: &'a [String],
+    active_month: &'a str,
+    table_stats: &'a HashMap<&'static str, ProviderUsageSummary>,
     all_msgs: u64,
     all_cost: f64,
+}
+
+fn render_hub_usage_table_card(
+    app: &QuorumApp,
+    props: HubUsageTableProps<'_>,
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
+    let HubUsageTableProps {
+        providers,
+        months,
+        active_month,
+        table_stats,
+        all_msgs,
+        all_cost,
+    } = props;
     let theme = &app.theme;
     let open = app.usage_table_open;
     let range_idx = match app.usage_range {
@@ -1041,15 +1051,17 @@ fn render_hub_usage_table_card(
                             .flex_col()
                             .child(table_row(
                                 theme,
-                                true,
-                                false,
-                                None,
-                                "Anbieter".into(),
-                                "Antworten".into(),
-                                "↑ Eingabe".into(),
-                                None,
-                                "↓ Ausgabe".into(),
-                                "API-Kosten (theor.)".into(),
+                                UsageTableRow {
+                                    is_header_or_footer: true,
+                                    dimmed: false,
+                                    provider_id: None,
+                                    col_provider: "Anbieter".into(),
+                                    col_msgs: "Antworten".into(),
+                                    col_in: "↑ Eingabe".into(),
+                                    col_cache: None,
+                                    col_out: "↓ Ausgabe".into(),
+                                    col_cost: "API-Kosten (theor.)".into(),
+                                },
                             ))
                             .children(providers.iter().map(|&pid| {
                                 let row = table_stats.get(pid).copied().unwrap_or_default();
@@ -1063,34 +1075,39 @@ fn render_hub_usage_table_card(
                                 };
                                 table_row(
                                     theme,
-                                    false,
-                                    row.msgs == 0,
-                                    Some(pid),
-                                    provider_meta(pid).name.into(),
-                                    row.msgs.to_string().into(),
-                                    fmt_compact_tokens(row.fresh_input).into(),
-                                    cache_hint,
-                                    fmt_compact_tokens(row.output).into(),
-                                    cost_str.into(),
+                                    UsageTableRow {
+                                        is_header_or_footer: false,
+                                        dimmed: row.msgs == 0,
+                                        provider_id: Some(pid),
+                                        col_provider: provider_meta(pid).name.into(),
+                                        col_msgs: row.msgs.to_string().into(),
+                                        col_in: fmt_compact_tokens(row.fresh_input).into(),
+                                        col_cache: cache_hint,
+                                        col_out: fmt_compact_tokens(row.output).into(),
+                                        col_cost: cost_str.into(),
+                                    },
                                 )
                             }))
                             .child(table_row(
                                 theme,
-                                true,
-                                false,
-                                None,
-                                "Gesamt".into(),
-                                tot_msgs.to_string().into(),
-                                fmt_compact_tokens(tot_in).into(),
-                                (tot_cached > 0)
-                                    .then(|| format!("+{} Cache", fmt_compact_tokens(tot_cached))),
-                                fmt_compact_tokens(tot_out).into(),
-                                (if tot_cost > 0.0 {
-                                    format!("≈ {}", fmt_usd(tot_cost))
-                                } else {
-                                    "–".to_owned()
-                                })
-                                .into(),
+                                UsageTableRow {
+                                    is_header_or_footer: true,
+                                    dimmed: false,
+                                    provider_id: None,
+                                    col_provider: "Gesamt".into(),
+                                    col_msgs: tot_msgs.to_string().into(),
+                                    col_in: fmt_compact_tokens(tot_in).into(),
+                                    col_cache: (tot_cached > 0).then(|| {
+                                        format!("+{} Cache", fmt_compact_tokens(tot_cached))
+                                    }),
+                                    col_out: fmt_compact_tokens(tot_out).into(),
+                                    col_cost: (if tot_cost > 0.0 {
+                                        format!("≈ {}", fmt_usd(tot_cost))
+                                    } else {
+                                        "–".to_owned()
+                                    })
+                                    .into(),
+                                },
                             )),
                     )
                     .child(
@@ -1104,9 +1121,7 @@ fn render_hub_usage_table_card(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn table_row(
-    theme: &Theme,
+struct UsageTableRow {
     is_header_or_footer: bool,
     dimmed: bool,
     provider_id: Option<&'static str>,
@@ -1116,7 +1131,20 @@ fn table_row(
     col_cache: Option<String>,
     col_out: SharedString,
     col_cost: SharedString,
-) -> AnyElement {
+}
+
+fn table_row(theme: &Theme, row: UsageTableRow) -> AnyElement {
+    let UsageTableRow {
+        is_header_or_footer,
+        dimmed,
+        provider_id,
+        col_provider,
+        col_msgs,
+        col_in,
+        col_cache,
+        col_out,
+        col_cost,
+    } = row;
     div()
         .w_full()
         .px(em(12.0))
