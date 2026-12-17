@@ -1,5 +1,5 @@
 use crate::theme::{Theme, rgb_u32};
-use gpui::Hsla;
+use gpui::{Font, FontFallbacks, Hsla, SharedString};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug)]
@@ -124,11 +124,53 @@ pub fn resolve_terminal_theme(theme_id: Option<&str>, app_theme: &Theme) -> Reso
         ansi[idx] = rgb_u32(*hex).into();
     }
     ResolvedTermTheme {
-        bg: app_theme.base,
+        bg: app_theme.surface,
         fg: app_theme.text,
         cursor: app_theme.accent,
         ansi,
     }
+}
+
+pub fn terminal_font(raw: Option<&str>) -> Font {
+    let primary = primary_terminal_font(raw);
+    let fallbacks = FontFallbacks::from_fonts(vec![
+        "Symbols Nerd Font Mono".to_owned(),
+        "Symbols Nerd Font".to_owned(),
+        "JetBrainsMono Nerd Font Mono".to_owned(),
+        "JetBrainsMono Nerd Font".to_owned(),
+        "FiraCode Nerd Font Mono".to_owned(),
+        "FiraCode Nerd Font".to_owned(),
+        "CaskaydiaMono Nerd Font Mono".to_owned(),
+        "CaskaydiaCove Nerd Font Mono".to_owned(),
+        "MesloLGS Nerd Font Mono".to_owned(),
+        "Hack Nerd Font Mono".to_owned(),
+        "Noto Sans Symbols 2".to_owned(),
+        "Noto Sans Symbols".to_owned(),
+        "Noto Color Emoji".to_owned(),
+    ]);
+    Font {
+        family: SharedString::from(primary),
+        fallbacks: Some(fallbacks),
+        ..Default::default()
+    }
+}
+
+pub fn primary_terminal_font(raw: Option<&str>) -> String {
+    let Some(stack) = raw else {
+        return "JetBrains Mono".to_owned();
+    };
+    for part in stack.split(',') {
+        let name = part.trim().trim_matches(['\'', '"']).trim();
+        if !name.is_empty()
+            && !matches!(
+                name.to_ascii_lowercase().as_str(),
+                "ui-monospace" | "monospace" | "sans-serif" | "serif"
+            )
+        {
+            return name.to_owned();
+        }
+    }
+    "JetBrains Mono".to_owned()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -196,9 +238,15 @@ pub struct StyledSpan {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StyledLine {
-    pub spans: Vec<StyledSpan>,
-    pub has_cursor: bool,
-    pub cursor_col: usize,
+    pub before_cursor: Vec<StyledSpan>,
+    pub cursor_cell: Option<Cell>,
+    pub after_cursor: Vec<StyledSpan>,
+}
+
+impl StyledLine {
+    pub fn is_empty(&self) -> bool {
+        self.before_cursor.is_empty() && self.cursor_cell.is_none() && self.after_cursor.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,10 +271,17 @@ pub struct AnsiTerminalBuffer {
     saved_cursor: (usize, usize),
     cursor_row: usize,
     cursor_col: usize,
+    scroll_top: usize,
+    scroll_bottom: usize,
+    pending_wrap: bool,
     style: CellStyle,
     state: ParseState,
     csi_buf: String,
     osc_buf: String,
+    pending_replies: Vec<String>,
+    pub cursor_visible: bool,
+    pub app_cursor_keys: bool,
+    pub bracketed_paste: bool,
     pub title: Option<String>,
 }
 
@@ -245,20 +300,23 @@ impl AnsiTerminalBuffer {
             saved_cursor: (0, 0),
             cursor_row: 0,
             cursor_col: 0,
+            scroll_top: 0,
+            scroll_bottom: rows - 1,
+            pending_wrap: false,
             style: CellStyle::default(),
             state: ParseState::Normal,
             csi_buf: String::new(),
             osc_buf: String::new(),
+            pending_replies: Vec::new(),
+            cursor_visible: true,
+            app_cursor_keys: false,
+            bracketed_paste: false,
             title: None,
         }
     }
 
-    pub fn cols(&self) -> usize {
-        self.cols
-    }
-
-    pub fn rows(&self) -> usize {
-        self.rows
+    pub fn take_replies(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_replies)
     }
 
     pub fn clear(&mut self) {
@@ -268,6 +326,9 @@ impl AnsiTerminalBuffer {
         }
         self.cursor_row = 0;
         self.cursor_col = 0;
+        self.scroll_top = 0;
+        self.scroll_bottom = self.rows.saturating_sub(1);
+        self.pending_wrap = false;
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -282,7 +343,9 @@ impl AnsiTerminalBuffer {
         while self.screen.len() > rows {
             if self.cursor_row > 0 {
                 let top = self.screen.remove(0);
-                self.push_scrollback(top);
+                if self.alt_screen.is_none() {
+                    self.push_scrollback(top);
+                }
                 self.cursor_row -= 1;
             } else {
                 self.screen.pop();
@@ -291,10 +354,19 @@ impl AnsiTerminalBuffer {
         while self.screen.len() < rows {
             self.screen.push(vec![Cell::default(); cols]);
         }
+        if let Some(alt) = &mut self.alt_screen {
+            for line in alt.iter_mut() {
+                line.resize(cols, Cell::default());
+            }
+            alt.resize_with(rows, || vec![Cell::default(); cols]);
+        }
         self.cols = cols;
         self.rows = rows;
+        self.scroll_top = 0;
+        self.scroll_bottom = rows - 1;
         self.cursor_row = self.cursor_row.min(rows - 1);
         self.cursor_col = self.cursor_col.min(cols - 1);
+        self.pending_wrap = false;
     }
 
     pub fn push_str(&mut self, input: &str) {
@@ -325,6 +397,15 @@ impl AnsiTerminalBuffer {
     }
 
     pub fn visible_lines(&self, max_lines: usize) -> Vec<StyledLine> {
+        if self.alt_screen.is_some() {
+            return self
+                .screen
+                .iter()
+                .enumerate()
+                .map(|(row_idx, row)| self.build_styled_line(row, row_idx == self.cursor_row))
+                .collect();
+        }
+
         let active_end = self.last_non_empty_screen_row().max(self.cursor_row);
         let total = self.scrollback.len() + active_end + 1;
         let skip = total.saturating_sub(max_lines);
@@ -334,11 +415,7 @@ impl AnsiTerminalBuffer {
             if idx < skip {
                 continue;
             }
-            out.push(StyledLine {
-                spans: build_spans(row),
-                has_cursor: false,
-                cursor_col: 0,
-            });
+            out.push(self.build_styled_line(row, false));
         }
 
         let sb_len = self.scrollback.len();
@@ -349,13 +426,32 @@ impl AnsiTerminalBuffer {
             let Some(row) = self.screen.get(row_idx) else {
                 break;
             };
-            out.push(StyledLine {
-                spans: build_spans(row),
-                has_cursor: row_idx == self.cursor_row,
-                cursor_col: self.cursor_col,
-            });
+            out.push(self.build_styled_line(row, row_idx == self.cursor_row));
         }
         out
+    }
+
+    fn build_styled_line(&self, row: &[Cell], is_cursor_row: bool) -> StyledLine {
+        if !is_cursor_row || !self.cursor_visible || row.is_empty() {
+            return StyledLine {
+                before_cursor: build_spans(row),
+                cursor_cell: None,
+                after_cursor: Vec::new(),
+            };
+        }
+        let col = self.cursor_col.min(row.len() - 1);
+        let before_cursor = build_spans_slice(&row[..col]);
+        let cursor_cell = Some(row[col]);
+        let after_cursor = if col + 1 < row.len() {
+            build_spans(&row[col + 1..])
+        } else {
+            Vec::new()
+        };
+        StyledLine {
+            before_cursor,
+            cursor_cell,
+            after_cursor,
+        }
     }
 
     fn last_non_empty_screen_row(&self) -> usize {
@@ -388,10 +484,23 @@ impl AnsiTerminalBuffer {
     fn feed_normal(&mut self, ch: char) {
         match ch {
             '\x1b' => self.state = ParseState::Esc,
-            '\r' => self.cursor_col = 0,
-            '\n' | '\x0b' | '\x0c' => self.line_feed(),
-            '\x08' => self.cursor_col = self.cursor_col.saturating_sub(1),
+            '\r' => {
+                self.cursor_col = 0;
+                self.pending_wrap = false;
+            }
+            '\n' | '\x0b' | '\x0c' => {
+                self.pending_wrap = false;
+                self.line_feed();
+            }
+            '\x08' => {
+                if self.pending_wrap {
+                    self.pending_wrap = false;
+                } else {
+                    self.cursor_col = self.cursor_col.saturating_sub(1);
+                }
+            }
             '\t' => {
+                self.pending_wrap = false;
                 let next = ((self.cursor_col / 8) + 1) * 8;
                 self.cursor_col = next.min(self.cols - 1);
             }
@@ -419,12 +528,14 @@ impl AnsiTerminalBuffer {
             '8' => {
                 self.cursor_row = self.saved_cursor.0.min(self.rows - 1);
                 self.cursor_col = self.saved_cursor.1.min(self.cols - 1);
+                self.pending_wrap = false;
                 self.state = ParseState::Normal;
             }
             'M' => {
-                if self.cursor_row == 0 {
-                    self.scroll_down();
-                } else {
+                self.pending_wrap = false;
+                if self.cursor_row == self.scroll_top {
+                    self.scroll_region_down(1);
+                } else if self.cursor_row > 0 {
                     self.cursor_row -= 1;
                 }
                 self.state = ParseState::Normal;
@@ -432,6 +543,9 @@ impl AnsiTerminalBuffer {
             'c' => {
                 self.clear();
                 self.style = CellStyle::default();
+                self.cursor_visible = true;
+                self.app_cursor_keys = false;
+                self.bracketed_paste = false;
                 self.state = ParseState::Normal;
             }
             _ => self.state = ParseState::Normal,
@@ -482,6 +596,11 @@ impl AnsiTerminalBuffer {
             self.apply_private_mode(private, cmd);
             return;
         }
+        if cmd == 'm' {
+            let cleaned = raw.trim_start_matches(['>', '!', '=']);
+            self.apply_sgr_raw(cleaned);
+            return;
+        }
         let cleaned = raw.trim_start_matches(['>', '!', '=']);
         let nums: Vec<usize> = if cleaned.is_empty() {
             Vec::new()
@@ -495,37 +614,121 @@ impl AnsiTerminalBuffer {
         let p0_one = p0.max(1);
 
         match cmd {
-            'A' => self.cursor_row = self.cursor_row.saturating_sub(p0_one),
-            'B' => self.cursor_row = (self.cursor_row + p0_one).min(self.rows - 1),
-            'C' => self.cursor_col = (self.cursor_col + p0_one).min(self.cols - 1),
-            'D' => self.cursor_col = self.cursor_col.saturating_sub(p0_one),
+            'A' => {
+                self.pending_wrap = false;
+                self.cursor_row = self.cursor_row.saturating_sub(p0_one);
+            }
+            'B' => {
+                self.pending_wrap = false;
+                self.cursor_row = (self.cursor_row + p0_one).min(self.rows - 1);
+            }
+            'C' => {
+                self.pending_wrap = false;
+                self.cursor_col = (self.cursor_col + p0_one).min(self.cols - 1);
+            }
+            'D' => {
+                self.pending_wrap = false;
+                self.cursor_col = self.cursor_col.saturating_sub(p0_one);
+            }
             'E' => {
+                self.pending_wrap = false;
                 self.cursor_row = (self.cursor_row + p0_one).min(self.rows - 1);
                 self.cursor_col = 0;
             }
             'F' => {
+                self.pending_wrap = false;
                 self.cursor_row = self.cursor_row.saturating_sub(p0_one);
                 self.cursor_col = 0;
             }
-            'G' => self.cursor_col = p0_one.saturating_sub(1).min(self.cols - 1),
-            'd' => self.cursor_row = p0_one.saturating_sub(1).min(self.rows - 1),
+            'G' | '`' => {
+                self.pending_wrap = false;
+                self.cursor_col = p0_one.saturating_sub(1).min(self.cols - 1);
+            }
+            'd' => {
+                self.pending_wrap = false;
+                self.cursor_row = p0_one.saturating_sub(1).min(self.rows - 1);
+            }
             'H' | 'f' => {
+                self.pending_wrap = false;
                 let row = nums.first().copied().unwrap_or(1).max(1) - 1;
                 let col = nums.get(1).copied().unwrap_or(1).max(1) - 1;
                 self.cursor_row = row.min(self.rows - 1);
                 self.cursor_col = col.min(self.cols - 1);
             }
-            'J' => self.erase_display(p0),
-            'K' => self.erase_line(p0),
-            'P' => self.delete_chars(p0_one),
-            '@' => self.insert_chars(p0_one),
-            'X' => self.erase_chars(p0_one),
+            'J' => {
+                self.pending_wrap = false;
+                self.erase_display(p0);
+            }
+            'K' => {
+                self.pending_wrap = false;
+                self.erase_line(p0);
+            }
+            'L' => {
+                self.pending_wrap = false;
+                self.insert_lines(p0_one);
+            }
+            'M' => {
+                self.pending_wrap = false;
+                self.delete_lines(p0_one);
+            }
+            'P' => {
+                self.pending_wrap = false;
+                self.delete_chars(p0_one);
+            }
+            '@' => {
+                self.pending_wrap = false;
+                self.insert_chars(p0_one);
+            }
+            'X' => {
+                self.pending_wrap = false;
+                self.erase_chars(p0_one);
+            }
+            'S' => {
+                self.pending_wrap = false;
+                self.scroll_region_up(p0_one);
+            }
+            'T' => {
+                self.pending_wrap = false;
+                self.scroll_region_down(p0_one);
+            }
+            'r' => {
+                self.pending_wrap = false;
+                let top = nums.first().copied().unwrap_or(1).max(1) - 1;
+                let bottom = nums
+                    .get(1)
+                    .copied()
+                    .filter(|&b| b > 0)
+                    .unwrap_or(self.rows)
+                    .min(self.rows)
+                    - 1;
+                if top < bottom {
+                    self.scroll_top = top;
+                    self.scroll_bottom = bottom;
+                } else {
+                    self.scroll_top = 0;
+                    self.scroll_bottom = self.rows.saturating_sub(1);
+                }
+                self.cursor_row = 0;
+                self.cursor_col = 0;
+            }
+            'n' => match p0 {
+                6 => self.pending_replies.push(format!(
+                    "\x1b[{};{}R",
+                    self.cursor_row + 1,
+                    self.cursor_col + 1
+                )),
+                5 => self.pending_replies.push("\x1b[0n".to_owned()),
+                _ => {}
+            },
+            'c' if !raw.starts_with('>') && p0 == 0 => {
+                self.pending_replies.push("\x1b[?62;c".to_owned());
+            }
             's' => self.saved_cursor = (self.cursor_row, self.cursor_col),
             'u' => {
+                self.pending_wrap = false;
                 self.cursor_row = self.saved_cursor.0.min(self.rows - 1);
                 self.cursor_col = self.saved_cursor.1.min(self.cols - 1);
             }
-            'm' => self.apply_sgr(&nums),
             _ => {}
         }
     }
@@ -536,21 +739,84 @@ impl AnsiTerminalBuffer {
         }
         let enable = cmd == 'h';
         for mode in modes.split(';') {
-            if matches!(mode, "1049" | "1047" | "47") {
-                if enable && self.alt_screen.is_none() {
-                    self.alt_saved_cursor = (self.cursor_row, self.cursor_col);
-                    let blank = vec![vec![Cell::default(); self.cols]; self.rows];
-                    let prev = std::mem::replace(&mut self.screen, blank);
-                    self.alt_screen = Some(prev);
-                    self.cursor_row = 0;
-                    self.cursor_col = 0;
-                } else if !enable && let Some(prev) = self.alt_screen.take() {
-                    self.screen = prev;
-                    self.cursor_row = self.alt_saved_cursor.0.min(self.rows - 1);
-                    self.cursor_col = self.alt_saved_cursor.1.min(self.cols - 1);
+            match mode {
+                "1" => self.app_cursor_keys = enable,
+                "25" => self.cursor_visible = enable,
+                "2004" => self.bracketed_paste = enable,
+                "1049" | "1047" | "47" => {
+                    if enable && self.alt_screen.is_none() {
+                        self.alt_saved_cursor = (self.cursor_row, self.cursor_col);
+                        let blank = vec![vec![Cell::default(); self.cols]; self.rows];
+                        let prev = std::mem::replace(&mut self.screen, blank);
+                        self.alt_screen = Some(prev);
+                        self.cursor_row = 0;
+                        self.cursor_col = 0;
+                        self.scroll_top = 0;
+                        self.scroll_bottom = self.rows.saturating_sub(1);
+                        self.pending_wrap = false;
+                    } else if !enable && let Some(prev) = self.alt_screen.take() {
+                        self.screen = prev;
+                        self.cursor_row = self.alt_saved_cursor.0.min(self.rows - 1);
+                        self.cursor_col = self.alt_saved_cursor.1.min(self.cols - 1);
+                        self.scroll_top = 0;
+                        self.scroll_bottom = self.rows.saturating_sub(1);
+                        self.pending_wrap = false;
+                    }
                 }
+                _ => {}
             }
         }
+    }
+
+    fn apply_sgr_raw(&mut self, cleaned: &str) {
+        if cleaned.is_empty() {
+            self.style = CellStyle::default();
+            return;
+        }
+        if !cleaned.contains(':') {
+            let nums: Vec<usize> = cleaned
+                .split(';')
+                .map(|part| part.parse::<usize>().unwrap_or(0))
+                .collect();
+            self.apply_sgr(&nums);
+            return;
+        }
+        let mut flat: Vec<usize> = Vec::new();
+        for token in cleaned.split(';') {
+            if !token.contains(':') {
+                flat.push(token.parse::<usize>().unwrap_or(0));
+                continue;
+            }
+            let subs: Vec<&str> = token.split(':').collect();
+            let head = subs
+                .first()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            if matches!(head, 38 | 48) {
+                let kind = subs
+                    .get(1)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if kind == 5
+                    && let Some(idx) = subs.get(2).and_then(|s| s.parse::<usize>().ok())
+                {
+                    flat.extend_from_slice(&[head, 5, idx]);
+                } else if kind == 2 {
+                    // Handles both `38:2:r:g:b` and `38:2:cs:r:g:b`.
+                    let offset = if subs.len() >= 6 { 3 } else { 2 };
+                    if let (Some(r), Some(g), Some(b)) = (
+                        subs.get(offset).and_then(|s| s.parse::<usize>().ok()),
+                        subs.get(offset + 1).and_then(|s| s.parse::<usize>().ok()),
+                        subs.get(offset + 2).and_then(|s| s.parse::<usize>().ok()),
+                    ) {
+                        flat.extend_from_slice(&[head, 2, r, g, b]);
+                    }
+                }
+            } else {
+                flat.push(head);
+            }
+        }
+        self.apply_sgr(&flat);
     }
 
     fn apply_sgr(&mut self, nums: &[usize]) {
@@ -598,7 +864,11 @@ impl AnsiTerminalBuffer {
     }
 
     fn put_char(&mut self, ch: char) {
-        if self.cursor_col >= self.cols {
+        if is_zero_width_char(ch) {
+            return;
+        }
+        if self.pending_wrap {
+            self.pending_wrap = false;
             self.cursor_col = 0;
             self.line_feed();
         }
@@ -610,29 +880,75 @@ impl AnsiTerminalBuffer {
                 style: self.style,
             };
         }
-        self.cursor_col += 1;
+        if self.cursor_col + 1 >= self.cols {
+            self.pending_wrap = true;
+        } else {
+            self.cursor_col += 1;
+        }
     }
 
     fn line_feed(&mut self) {
-        if self.cursor_row + 1 < self.rows {
-            self.cursor_row += 1;
+        if self.cursor_row == self.scroll_bottom {
+            self.scroll_region_up(1);
             return;
         }
-        if !self.screen.is_empty() {
-            let scrolled = self.screen.remove(0);
-            if self.alt_screen.is_none() {
-                self.push_scrollback(scrolled);
-            }
-            self.screen.push(vec![Cell::default(); self.cols]);
+        if self.cursor_row + 1 < self.rows {
+            self.cursor_row += 1;
         }
     }
 
-    fn scroll_down(&mut self) {
-        if self.screen.is_empty() {
+    fn scroll_region_up(&mut self, count: usize) {
+        if self.screen.is_empty() || self.scroll_top > self.scroll_bottom {
             return;
         }
-        self.screen.pop();
-        self.screen.insert(0, vec![Cell::default(); self.cols]);
+        let top = self.scroll_top.min(self.screen.len() - 1);
+        let bottom = self.scroll_bottom.min(self.screen.len() - 1);
+        let n = count.min(bottom - top + 1);
+        for _ in 0..n {
+            let removed = self.screen.remove(top);
+            if top == 0 && self.alt_screen.is_none() {
+                self.push_scrollback(removed);
+            }
+            self.screen.insert(bottom, vec![Cell::default(); self.cols]);
+        }
+    }
+
+    fn scroll_region_down(&mut self, count: usize) {
+        if self.screen.is_empty() || self.scroll_top > self.scroll_bottom {
+            return;
+        }
+        let top = self.scroll_top.min(self.screen.len() - 1);
+        let bottom = self.scroll_bottom.min(self.screen.len() - 1);
+        let n = count.min(bottom - top + 1);
+        for _ in 0..n {
+            self.screen.remove(bottom);
+            self.screen.insert(top, vec![Cell::default(); self.cols]);
+        }
+    }
+
+    fn insert_lines(&mut self, count: usize) {
+        if self.cursor_row < self.scroll_top || self.cursor_row > self.scroll_bottom {
+            return;
+        }
+        let bottom = self.scroll_bottom.min(self.screen.len().saturating_sub(1));
+        let n = count.min(bottom - self.cursor_row + 1);
+        for _ in 0..n {
+            self.screen.remove(bottom);
+            self.screen
+                .insert(self.cursor_row, vec![Cell::default(); self.cols]);
+        }
+    }
+
+    fn delete_lines(&mut self, count: usize) {
+        if self.cursor_row < self.scroll_top || self.cursor_row > self.scroll_bottom {
+            return;
+        }
+        let bottom = self.scroll_bottom.min(self.screen.len().saturating_sub(1));
+        let n = count.min(bottom - self.cursor_row + 1);
+        for _ in 0..n {
+            self.screen.remove(self.cursor_row);
+            self.screen.insert(bottom, vec![Cell::default(); self.cols]);
+        }
     }
 
     fn push_scrollback(&mut self, row: Vec<Cell>) {
@@ -749,17 +1065,22 @@ fn row_to_trimmed_string(row: &[Cell]) -> String {
     row[..end].iter().map(|c| c.ch).collect()
 }
 
-fn build_spans(row: &[Cell]) -> Vec<StyledSpan> {
-    let end = row
-        .iter()
-        .rposition(|c| c.ch != ' ' || c.style.bg != AnsiColor::Default || c.style.inverse)
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    if end == 0 {
+fn is_zero_width_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0300}'..='\u{036f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+    )
+}
+
+fn build_spans_slice(cells: &[Cell]) -> Vec<StyledSpan> {
+    if cells.is_empty() {
         return Vec::new();
     }
     let mut spans: Vec<StyledSpan> = Vec::new();
-    for cell in &row[..end] {
+    for cell in cells {
         if let Some(last) = spans.last_mut()
             && last.style == cell.style
         {
@@ -772,6 +1093,15 @@ fn build_spans(row: &[Cell]) -> Vec<StyledSpan> {
         });
     }
     spans
+}
+
+fn build_spans(row: &[Cell]) -> Vec<StyledSpan> {
+    let end = row
+        .iter()
+        .rposition(|c| c.ch != ' ' || c.style.bg != AnsiColor::Default || c.style.inverse)
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    build_spans_slice(&row[..end])
 }
 
 #[cfg(test)]
@@ -788,12 +1118,16 @@ mod tests {
 
         let lines = buf.visible_lines(10);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].spans[0].text, "hello");
-        assert!(lines[0].spans[0].style.bold);
-        assert_eq!(lines[0].spans[0].style.fg, AnsiColor::Indexed(2));
-        assert_eq!(lines[0].spans[1].text, " world");
-        assert_eq!(lines[1].spans[0].text, "orange");
-        assert_eq!(lines[1].spans[0].style.fg, AnsiColor::Rgb(255, 128, 0));
+        assert_eq!(lines[0].before_cursor[0].text, "hello");
+        assert!(lines[0].before_cursor[0].style.bold);
+        assert_eq!(lines[0].before_cursor[0].style.fg, AnsiColor::Indexed(2));
+        assert_eq!(lines[0].before_cursor[1].text, " world");
+        assert_eq!(lines[1].before_cursor[0].text, "orange");
+        assert_eq!(
+            lines[1].before_cursor[0].style.fg,
+            AnsiColor::Rgb(255, 128, 0)
+        );
+        assert_eq!(lines[1].cursor_cell.map(|c| c.ch), Some(' '));
     }
 
     #[test]
@@ -806,5 +1140,29 @@ mod tests {
         let second_line = text.lines().nth(1).unwrap_or("");
         assert!(second_line.contains("Current session"));
         assert!(second_line.contains("42% used"));
+    }
+
+    #[test]
+    fn splits_cursor_before_right_prompt_and_answers_dsr_queries() {
+        let mut buf = AnsiTerminalBuffer::new(30, 6, 50);
+        buf.push_str("\x1b[?2004h\x1b[?1h");
+        assert!(buf.bracketed_paste);
+        assert!(buf.app_cursor_keys);
+
+        buf.push_str("> hi\x1b[26G08:12\x1b[5G\x1b[6n");
+        assert_eq!(buf.take_replies(), vec!["\x1b[1;5R".to_owned()]);
+
+        let lines = buf.visible_lines(10);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].before_cursor[0].text, "> hi");
+        assert_eq!(lines[0].cursor_cell.map(|c| c.ch), Some(' '));
+        assert!(
+            lines[0]
+                .after_cursor
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>()
+                .ends_with("08:12")
+        );
     }
 }

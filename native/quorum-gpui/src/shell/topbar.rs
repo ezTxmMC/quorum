@@ -255,8 +255,8 @@ pub fn render_topbar(
                                     } else {
                                         gpui::transparent_black()
                                     })
-                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                        this.toggle_terminal(cx);
+                                    .on_click(cx.listener(|this, _ev, win, cx| {
+                                        this.toggle_terminal(win, cx);
                                     }))
                                     .child(icon(
                                         "terminal",

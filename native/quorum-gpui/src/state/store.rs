@@ -56,8 +56,6 @@ pub struct TerminalTab {
     pub buffer: AnsiTerminalBuffer,
     pub exited: bool,
     pub exit_code: Option<i32>,
-    pub history: Vec<String>,
-    pub history_index: Option<usize>,
 }
 
 impl TerminalTab {
@@ -66,11 +64,9 @@ impl TerminalTab {
             id,
             title,
             shell,
-            buffer: AnsiTerminalBuffer::new(110, 24, scrollback),
+            buffer: AnsiTerminalBuffer::new(110, 16, scrollback),
             exited: false,
             exit_code: None,
-            history: Vec::new(),
-            history_index: None,
         }
     }
 }

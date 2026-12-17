@@ -41,9 +41,10 @@ use crate::views::{
     workflows::render_workflows_view,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, CursorStyle, DragMoveEvent, Entity, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, Window,
-    div, prelude::*,
+    AnyElement, Bounds, ClipboardItem, Context, CursorStyle, DragMoveEvent, Entity, FocusHandle,
+    Focusable, KeyDownEvent, MouseButton, MouseUpEvent, PathPromptOptions, ScrollHandle,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div,
+    prelude::*, px, size,
 };
 use serde_json::{Value, json};
 use std::{
@@ -52,10 +53,31 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+pub enum TermOp {
+    Write {
+        id: String,
+        data: String,
+    },
+    Resize {
+        id: String,
+        cols: usize,
+        rows: usize,
+    },
+    Kill {
+        id: String,
+    },
+}
+
+pub enum PopoutTermEvent {
+    Data { id: String, data: String },
+    Exit { id: String, code: Option<i32> },
+}
 
 pub struct QuorumApp {
     pub store: AppStore,
@@ -98,12 +120,17 @@ pub struct QuorumApp {
     pub usage_popover_open: bool,
     pub system_prompt_input: Entity<TextInput>,
     pub extra_args_input: Entity<TextInput>,
-    pub terminal_input: Entity<TextInput>,
     pub terminal_height: f32,
+    pub terminal_cols: usize,
+    pub terminal_rows: usize,
+    pub terminal_measured_size: Arc<Mutex<(usize, usize)>>,
     pub terminal_resizing: bool,
     pub terminal_focus: FocusHandle,
     pub terminal_scroll: ScrollHandle,
     pub terminal_shell_menu_open: bool,
+    pub pending_terminal_focus: bool,
+    pub term_tx: mpsc::Sender<TermOp>,
+    pub popout_term_sinks: Arc<Mutex<HashMap<String, EventSender<PopoutTermEvent>>>>,
 
     pub threed: ThreeDState,
     pub threed_prompt: Entity<TextInput>,
@@ -229,12 +256,7 @@ impl QuorumApp {
         let system_prompt_input =
             cx.new(|cx| TextInput::new(cx, theme, "Optionaler System-Prompt"));
         let extra_args_input = cx.new(|cx| TextInput::new(cx, theme, "z. B. --verbose"));
-        let terminal_input = cx.new(|cx| {
-            let weak_t = weak.clone();
-            TextInput::new(cx, theme, "Shell-Befehl eingeben …").on_submit(move |_t, _w, cx| {
-                let _ = weak_t.update(cx, |app, cx| app.send_terminal_command(cx));
-            })
-        });
+        let term_tx = spawn_terminal_worker(Arc::clone(&backend));
         let threed_prompt = cx.new(|cx| {
             let weak_3 = weak.clone();
             let weak_3_change = weak.clone();
@@ -368,12 +390,17 @@ impl QuorumApp {
             usage_popover_open: false,
             system_prompt_input,
             extra_args_input,
-            terminal_input,
             terminal_height: 260.0,
+            terminal_cols: 110,
+            terminal_rows: 16,
+            terminal_measured_size: Arc::new(Mutex::new((110, 16))),
             terminal_resizing: false,
             terminal_focus: cx.focus_handle(),
             terminal_scroll: ScrollHandle::new(),
             terminal_shell_menu_open: false,
+            pending_terminal_focus: false,
+            term_tx,
+            popout_term_sinks: Arc::new(Mutex::new(HashMap::new())),
             threed: ThreeDState::new(),
             threed_prompt,
             threed_prompt_has_text: false,
@@ -626,7 +653,8 @@ impl QuorumApp {
                     .and_then(|id| self.store.terminal_by_chat.get(id))
                     .is_some_and(|t| t.open);
                 if !is_open {
-                    self.toggle_terminal(cx);
+                    self.toggle_terminal_state(cx);
+                    self.pending_terminal_focus = true;
                 }
             }
             _ => {}
@@ -851,16 +879,32 @@ impl QuorumApp {
                     }
                     return;
                 }
+                if let Ok(sinks) = self.popout_term_sinks.lock()
+                    && let Some(tx) = sinks.get(tid)
+                {
+                    tx.send(PopoutTermEvent::Data {
+                        id: tid.to_owned(),
+                        data: data.to_owned(),
+                    });
+                    return;
+                }
                 let mut touched_active = false;
+                let mut replies: Vec<(String, String)> = Vec::new();
                 for (sid, term) in self.store.terminal_by_chat.iter_mut() {
                     if let Some(tab) = term.tabs.iter_mut().find(|t| t.id == tid) {
                         tab.buffer.push_str(data);
+                        for reply in tab.buffer.take_replies() {
+                            replies.push((tab.id.clone(), reply));
+                        }
                         if self.store.active_session_id.as_deref() == Some(sid.as_str())
                             && term.active_tab_id.as_deref() == Some(tid)
                         {
                             touched_active = true;
                         }
                     }
+                }
+                for (id, reply) in replies {
+                    let _ = self.term_tx.send(TermOp::Write { id, data: reply });
                 }
                 if touched_active {
                     self.terminal_scroll.scroll_to_bottom();
@@ -874,8 +918,32 @@ impl QuorumApp {
                     return;
                 }
                 let code = ev.payload["code"].as_i64().map(|c| c as i32);
+                if let Ok(sinks) = self.popout_term_sinks.lock()
+                    && let Some(tx) = sinks.get(tid)
+                {
+                    tx.send(PopoutTermEvent::Exit {
+                        id: tid.to_owned(),
+                        code,
+                    });
+                    return;
+                }
+                let clean_exit = code.is_none() || code == Some(0);
                 for term in self.store.terminal_by_chat.values_mut() {
-                    if let Some(tab) = term.tabs.iter_mut().find(|t| t.id == tid) {
+                    let Some(pos) = term.tabs.iter().position(|t| t.id == tid) else {
+                        continue;
+                    };
+                    if clean_exit {
+                        term.tabs.remove(pos);
+                        if term.tabs.is_empty() {
+                            term.open = false;
+                            term.active_tab_id = None;
+                            self.terminal_anim_until =
+                                Some(Instant::now() + Duration::from_millis(380));
+                        } else if term.active_tab_id.as_deref() == Some(tid) {
+                            let next = pos.saturating_sub(1).min(term.tabs.len() - 1);
+                            term.active_tab_id = term.tabs.get(next).map(|t| t.id.clone());
+                        }
+                    } else if let Some(tab) = term.tabs.get_mut(pos) {
                         tab.exited = true;
                         tab.exit_code = code;
                         tab.buffer
@@ -1665,9 +1733,9 @@ impl QuorumApp {
         .detach();
     }
 
-    pub fn toggle_terminal(&mut self, cx: &mut Context<Self>) {
+    fn toggle_terminal_state(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(sid) = self.store.active_session_id.clone() else {
-            return;
+            return false;
         };
         let state = self.store.terminal_by_chat.entry(sid).or_default();
         state.open = !state.open;
@@ -1676,13 +1744,24 @@ impl QuorumApp {
         self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
         self.terminal_shell_menu_open = false;
         if opening && !has_tabs {
-            self.add_terminal_tab(None, cx);
-            return;
+            self.add_terminal_tab_inner(None, cx);
+            return true;
         }
         cx.notify();
+        opening
     }
 
-    pub fn add_terminal_tab(&mut self, shell_override: Option<String>, cx: &mut Context<Self>) {
+    pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.toggle_terminal_state(cx);
+        if opened {
+            window.focus(&self.terminal_focus, cx);
+        } else {
+            let composer_focus = self.composer.read(cx).focus_handle(cx);
+            window.focus(&composer_focus, cx);
+        }
+    }
+
+    fn add_terminal_tab_inner(&mut self, shell_override: Option<String>, cx: &mut Context<Self>) {
         let Some(sid) = self.store.active_session_id.clone() else {
             return;
         };
@@ -1708,7 +1787,8 @@ impl QuorumApp {
                 .map(|s| s.name.clone())
         });
 
-        let rows = self.terminal_rows_estimate();
+        let cols = self.terminal_cols;
+        let rows = self.terminal_rows;
         let state = self.store.terminal_by_chat.entry(sid).or_default();
         state.open = true;
         state.next_seq += 1;
@@ -1719,12 +1799,22 @@ impl QuorumApp {
         };
         let term_id = Uuid::new_v4().to_string();
         let mut tab = TerminalTab::new(term_id.clone(), title, shell.clone(), scrollback);
-        tab.buffer.resize(110, rows);
+        tab.buffer.resize(cols, rows);
         state.tabs.push(tab);
         state.active_tab_id = Some(term_id.clone());
 
-        self.spawn_pty(term_id, cwd, 110, rows, shell, cx);
+        self.spawn_pty(term_id, cwd, cols, rows, shell, cx);
         cx.notify();
+    }
+
+    pub fn add_terminal_tab(
+        &mut self,
+        shell_override: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_terminal_tab_inner(shell_override, cx);
+        window.focus(&self.terminal_focus, cx);
     }
 
     fn spawn_pty(
@@ -1783,14 +1873,17 @@ impl QuorumApp {
         }
     }
 
-    pub fn close_terminal_tab(&mut self, tab_id: &str, cx: &mut Context<Self>) {
+    pub fn close_terminal_tab(
+        &mut self,
+        tab_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(sid) = self.store.active_session_id.clone() else {
             return;
         };
-        let kill_id = tab_id.to_owned();
-        let backend = Arc::clone(&self.backend);
-        std::thread::spawn(move || {
-            let _ = backend.call("term:kill", &[Value::String(kill_id)]);
+        let _ = self.term_tx.send(TermOp::Kill {
+            id: tab_id.to_owned(),
         });
 
         let Some(state) = self.store.terminal_by_chat.get_mut(&sid) else {
@@ -1802,6 +1895,8 @@ impl QuorumApp {
             state.open = false;
             state.active_tab_id = None;
             self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
+            let composer_focus = self.composer.read(cx).focus_handle(cx);
+            window.focus(&composer_focus, cx);
             cx.notify();
             return;
         }
@@ -1812,10 +1907,11 @@ impl QuorumApp {
                 .min(state.tabs.len() - 1);
             state.active_tab_id = state.tabs.get(next_idx).map(|t| t.id.clone());
         }
+        window.focus(&self.terminal_focus, cx);
         cx.notify();
     }
 
-    pub fn restart_active_terminal_tab(&mut self, cx: &mut Context<Self>) {
+    pub fn restart_active_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sid) = self.store.active_session_id.clone() else {
             return;
         };
@@ -1832,14 +1928,15 @@ impl QuorumApp {
             .scrollback
             .unwrap_or(2000)
             .clamp(200, 10_000) as usize;
-        let rows = self.terminal_rows_estimate();
+        let cols = self.terminal_cols;
+        let rows = self.terminal_rows;
 
         let Some(state) = self.store.terminal_by_chat.get_mut(&sid) else {
-            self.add_terminal_tab(None, cx);
+            self.add_terminal_tab(None, window, cx);
             return;
         };
         let Some(tab) = state.active_tab_mut() else {
-            self.add_terminal_tab(None, cx);
+            self.add_terminal_tab(None, window, cx);
             return;
         };
         let old_id = tab.id.clone();
@@ -1847,92 +1944,14 @@ impl QuorumApp {
         let shell = tab.shell.clone();
         let new_id = Uuid::new_v4().to_string();
         let mut fresh = TerminalTab::new(new_id.clone(), title, shell.clone(), scrollback);
-        fresh.buffer.resize(110, rows);
+        fresh.buffer.resize(cols, rows);
         *tab = fresh;
         state.active_tab_id = Some(new_id.clone());
 
-        let backend = Arc::clone(&self.backend);
-        std::thread::spawn(move || {
-            let _ = backend.call("term:kill", &[Value::String(old_id)]);
-        });
-        self.spawn_pty(new_id, cwd, 110, rows, shell, cx);
+        let _ = self.term_tx.send(TermOp::Kill { id: old_id });
+        self.spawn_pty(new_id, cwd, cols, rows, shell, cx);
+        window.focus(&self.terminal_focus, cx);
         cx.notify();
-    }
-
-    pub fn send_terminal_command(&mut self, cx: &mut Context<Self>) {
-        let cmd = self.terminal_input.read(cx).text().to_owned();
-        if cmd.is_empty() {
-            return;
-        }
-        self.terminal_input.update(cx, |i, cx| i.clear(cx));
-        let Some(sid) = self.store.active_session_id.clone() else {
-            return;
-        };
-        let Some(tab) = self
-            .store
-            .terminal_by_chat
-            .get_mut(&sid)
-            .and_then(|t| t.active_tab_mut())
-        else {
-            return;
-        };
-        if tab.history.last().map(String::as_str) != Some(cmd.as_str()) {
-            tab.history.push(cmd.clone());
-            if tab.history.len() > 200 {
-                tab.history.remove(0);
-            }
-        }
-        tab.history_index = None;
-        let tid = tab.id.clone();
-        let backend = Arc::clone(&self.backend);
-        std::thread::spawn(move || {
-            let _ = backend.call(
-                "term:write",
-                &[Value::String(tid), Value::String(format!("{cmd}\r"))],
-            );
-        });
-        self.terminal_scroll.scroll_to_bottom();
-    }
-
-    pub fn recall_terminal_history(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(sid) = self.store.active_session_id.clone() else {
-            return;
-        };
-        let Some(tab) = self
-            .store
-            .terminal_by_chat
-            .get_mut(&sid)
-            .and_then(|t| t.active_tab_mut())
-        else {
-            return;
-        };
-        if tab.history.is_empty() {
-            return;
-        }
-        let len = tab.history.len();
-        let next_text = if delta < 0 {
-            let next_idx = match tab.history_index {
-                None => len - 1,
-                Some(idx) => idx.saturating_sub(1),
-            };
-            tab.history_index = Some(next_idx);
-            tab.history[next_idx].clone()
-        } else {
-            match tab.history_index {
-                None => return,
-                Some(idx) if idx + 1 >= len => {
-                    tab.history_index = None;
-                    String::new()
-                }
-                Some(idx) => {
-                    let next_idx = idx + 1;
-                    tab.history_index = Some(next_idx);
-                    tab.history[next_idx].clone()
-                }
-            }
-        };
-        self.terminal_input
-            .update(cx, |i, cx| i.set_text(next_text, cx));
     }
 
     pub fn send_terminal_raw(&mut self, raw: &str, _cx: &mut Context<Self>) {
@@ -1948,55 +1967,95 @@ impl QuorumApp {
         else {
             return;
         };
-        let payload = raw.to_owned();
-        let backend = Arc::clone(&self.backend);
-        std::thread::spawn(move || {
-            let _ = backend.call("term:write", &[Value::String(tid), Value::String(payload)]);
+        let _ = self.term_tx.send(TermOp::Write {
+            id: tid,
+            data: raw.to_owned(),
         });
     }
 
-    pub fn handle_terminal_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        let key = ev.keystroke.key.as_str();
-        let mods = ev.keystroke.modifiers;
-        if (mods.control || mods.platform) && mods.shift {
-            if key == "c" {
-                self.copy_active_terminal_output(cx);
-                return;
-            }
-            if key == "v" {
-                if let Some(item) = cx.read_from_clipboard()
-                    && let Some(text) = item.text()
-                {
-                    self.send_terminal_raw(&text, cx);
-                }
-                return;
-            }
-        }
-        if let Some(encoded) = terminal::encode_terminal_key(ev) {
-            self.send_terminal_raw(&encoded, cx);
-        }
-    }
-
-    pub fn clear_active_terminal(&mut self, cx: &mut Context<Self>) {
-        let Some(sid) = self.store.active_session_id.clone() else {
+    pub fn paste_into_active_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        if let Some(tab) = self
+        let Some(text) = item.text() else {
+            return;
+        };
+        let bracketed = self
             .store
-            .terminal_by_chat
-            .get_mut(&sid)
-            .and_then(|t| t.active_tab_mut())
-        {
-            tab.buffer.clear();
-            let tid = tab.id.clone();
-            let backend = Arc::clone(&self.backend);
-            std::thread::spawn(move || {
-                let _ = backend.call(
-                    "term:write",
-                    &[Value::String(tid), Value::String("\x0c".to_owned())],
-                );
-            });
-            cx.notify();
+            .active_session_id
+            .as_ref()
+            .and_then(|sid| self.store.terminal_by_chat.get(sid))
+            .and_then(|t| t.active_tab())
+            .is_some_and(|tab| tab.buffer.bracketed_paste);
+        let payload = terminal::format_paste_payload(&text, bracketed);
+        self.send_terminal_raw(&payload, cx);
+        self.terminal_scroll.scroll_to_bottom();
+    }
+
+    pub fn handle_terminal_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = ev.keystroke.key.to_ascii_lowercase();
+        let mods = ev.keystroke.modifiers;
+        let primary = mods.control || mods.platform;
+
+        if primary && !mods.shift && !mods.alt && key == "`" {
+            self.toggle_terminal(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if primary && mods.shift {
+            match key.as_str() {
+                "c" => {
+                    self.copy_active_terminal_output(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "v" => {
+                    self.paste_into_active_terminal(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "t" => {
+                    self.add_terminal_tab(None, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "w" => {
+                    if let Some(tid) = self
+                        .store
+                        .active_session_id
+                        .as_ref()
+                        .and_then(|sid| self.store.terminal_by_chat.get(sid))
+                        .and_then(|t| t.active_tab_id.clone())
+                    {
+                        self.close_terminal_tab(&tid, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if mods.shift && key == "insert" {
+            self.paste_into_active_terminal(cx);
+            cx.stop_propagation();
+            return;
+        }
+        let app_cursor = self
+            .store
+            .active_session_id
+            .as_ref()
+            .and_then(|sid| self.store.terminal_by_chat.get(sid))
+            .and_then(|t| t.active_tab())
+            .is_some_and(|tab| tab.buffer.app_cursor_keys);
+        if let Some(encoded) = terminal::encode_terminal_key(ev, app_cursor) {
+            self.send_terminal_raw(&encoded, cx);
+            self.terminal_scroll.scroll_to_bottom();
+            cx.stop_propagation();
         }
     }
 
@@ -2017,45 +2076,76 @@ impl QuorumApp {
         self.set_toast("Terminal-Ausgabe kopiert.", cx);
     }
 
-    fn terminal_rows_estimate(&self) -> usize {
-        let font = self.store.data.settings.terminal.font_size.unwrap_or(12.5);
-        let lh = self
-            .store
-            .data
-            .settings
-            .terminal
-            .line_height
-            .unwrap_or(1.38);
-        let usable = (self.terminal_height - 82.0).max(60.0);
-        ((usable / (font * lh)).floor() as usize).clamp(6, 60)
-    }
-
-    fn sync_active_terminal_size(&mut self) {
-        let rows = self.terminal_rows_estimate();
+    pub fn apply_terminal_grid_size(&mut self, cols: usize, rows: usize, cx: &mut Context<Self>) {
+        if self.terminal_cols == cols && self.terminal_rows == rows {
+            return;
+        }
+        self.terminal_cols = cols;
+        self.terminal_rows = rows;
         let Some(sid) = self.store.active_session_id.clone() else {
             return;
         };
-        let Some(tab) = self
-            .store
-            .terminal_by_chat
-            .get_mut(&sid)
-            .and_then(|t| t.active_tab_mut())
-        else {
+        let Some(state) = self.store.terminal_by_chat.get_mut(&sid) else {
             return;
         };
-        if tab.buffer.rows() == rows {
-            return;
+        for tab in &mut state.tabs {
+            tab.buffer.resize(cols, rows);
+            let _ = self.term_tx.send(TermOp::Resize {
+                id: tab.id.clone(),
+                cols,
+                rows,
+            });
         }
-        let cols = tab.buffer.cols();
-        tab.buffer.resize(cols, rows);
-        let tid = tab.id.clone();
+        cx.notify();
+    }
+
+    pub fn open_terminal_popout_window(&mut self, cx: &mut Context<Self>) {
+        let cwd = self
+            .store
+            .active_session()
+            .map(|s| s.cwd.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let theme = self.theme;
+        let settings = self.store.data.settings.terminal.clone();
+        let shells = self.store.terminal_shells.clone();
         let backend = Arc::clone(&self.backend);
-        std::thread::spawn(move || {
-            let _ = backend.call(
-                "term:resize",
-                &[Value::String(tid), json!(cols), json!(rows)],
-            );
+        let term_tx = self.term_tx.clone();
+        let sinks = Arc::clone(&self.popout_term_sinks);
+        let (event_tx, event_rx) = event_channel::<PopoutTermEvent>();
+
+        let pad = frame::CLIENT_INSET * 2.0;
+        let bounds = Bounds::centered(None, size(px(860.0) + pad, px(520.0) + pad), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(420.0), px(240.0))),
+            window_decorations: Some(WindowDecorations::Client),
+            is_resizable: true,
+            titlebar: Some(TitlebarOptions {
+                title: Some("Quorum Terminal".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        };
+
+        let open_task = cx.open_window(options, move |window, cx| {
+            window.set_client_inset(frame::CLIENT_INSET);
+            window.set_rem_size(rem_size_for_scale(cx.text_scale_factor()));
+            let entity = cx.new(|cx| {
+                terminal::PopoutTerminalWindow::new(
+                    cwd, theme, settings, shells, backend, term_tx, sinks, event_tx, event_rx, cx,
+                )
+            });
+            let focus = entity.read(cx).focus_handle_ref();
+            window.focus(&focus, cx);
+            entity
         });
+        cx.spawn(async move |_this, _cx| {
+            if let Err(err) = open_task.await {
+                eprintln!("Quorum GPUI terminal popout open_window failed: {err:#}");
+            }
+        })
+        .detach();
     }
 
     pub fn open_import_modal(&mut self, cx: &mut Context<Self>) {
@@ -3143,7 +3233,6 @@ impl QuorumApp {
             &self.picker_search,
             &self.system_prompt_input,
             &self.extra_args_input,
-            &self.terminal_input,
             &self.threed_prompt,
             &self.remote_host_input,
             &self.remote_port_input,
@@ -3175,7 +3264,7 @@ impl QuorumApp {
     fn handle_global_keys(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mods = event.keystroke.modifiers;
@@ -3194,7 +3283,7 @@ impl QuorumApp {
             }
             "n" if primary => self.new_chat(None, None, cx),
             "b" if primary => self.toggle_sidebar(cx),
-            "`" if primary => self.toggle_terminal(cx),
+            "`" if primary => self.toggle_terminal(window, cx),
             "," if primary => self.open_settings(SettingsTab::General, cx),
             _ => {}
         }
@@ -3215,6 +3304,10 @@ impl Render for QuorumApp {
         let target_rem = rem_size_for_scale(effective_scale);
         if window.rem_size() != target_rem {
             window.set_rem_size(target_rem);
+        }
+        if self.pending_terminal_focus {
+            self.pending_terminal_focus = false;
+            window.focus(&self.terminal_focus, cx);
         }
 
         let theme = self.theme;
@@ -3332,9 +3425,8 @@ impl Render for QuorumApp {
                                     let mouse_y: f32 = ev.event.position.y.into();
                                     let max_h = ((body_h / scale) * 0.65).clamp(220.0, 560.0);
                                     this.terminal_height =
-                                        ((bottom - mouse_y) / scale).clamp(160.0, max_h);
+                                        ((bottom - mouse_y) / scale).clamp(150.0, max_h);
                                     this.terminal_resizing = true;
-                                    this.sync_active_terminal_size();
                                     cx.notify();
                                 },
                             ))
@@ -3391,6 +3483,29 @@ impl Render for QuorumApp {
 
         frame::wrap_window_frame(&theme, window, content.into_any_element())
     }
+}
+
+fn spawn_terminal_worker(backend: Arc<Backend>) -> mpsc::Sender<TermOp> {
+    let (tx, rx) = mpsc::channel::<TermOp>();
+    std::thread::spawn(move || {
+        while let Ok(op) = rx.recv() {
+            match op {
+                TermOp::Write { id, data } => {
+                    let _ = backend.call("term:write", &[Value::String(id), Value::String(data)]);
+                }
+                TermOp::Resize { id, cols, rows } => {
+                    let _ = backend.call(
+                        "term:resize",
+                        &[Value::String(id), json!(cols), json!(rows)],
+                    );
+                }
+                TermOp::Kill { id } => {
+                    let _ = backend.call("term:kill", &[Value::String(id)]);
+                }
+            }
+        }
+    });
+    tx
 }
 
 fn route_direction(from: Route, to: Route) -> i8 {
