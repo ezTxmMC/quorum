@@ -1,7 +1,8 @@
 use crate::theme::{Theme, em, with_alpha};
-use crate::ui::motion::{SPRING_BOUNCY, spring_phase};
+use crate::ui::motion::{SPRING_BOUNCY, pop_anchored, spring_phase};
 use gpui::{
-    AnimationExt, AnyElement, BoxShadow, Div, ElementId, Hsla, Rems, div, point, prelude::*, px,
+    Anchor, AnimationExt, AnyElement, BoxShadow, Div, ElementId, Hsla, Rems, anchored, deferred,
+    div, point, prelude::*, px,
 };
 
 pub fn island(theme: &Theme) -> Div {
@@ -250,4 +251,23 @@ pub fn status_dot(color: Hsla, size: Rems) -> Div {
 
 pub fn h_divider(theme: &Theme) -> Div {
     div().w_full().h(px(1.0)).bg(theme.border)
+}
+
+// Mounts a floating popover directly above a relative trigger button without shifting layout.
+pub fn anchored_above_popover(id: impl Into<ElementId>, card: AnyElement) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .child(
+            deferred(
+                anchored()
+                    .anchor(Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(16.0))
+                    .offset(point(px(0.0), px(-8.0)))
+                    .child(pop_anchored(id, div().occlude().child(card))),
+            )
+            .with_priority(2),
+        )
+        .into_any_element()
 }

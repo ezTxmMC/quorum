@@ -119,6 +119,10 @@ pub fn provider_mark(provider_id: &str, size: f32) -> AnyElement {
 
 // Matches Dot in src/components/ModelPicker.tsx.
 pub fn provider_dot(provider_id: &str, diameter: f32) -> AnyElement {
+    provider_dot_dimmed(provider_id, diameter, false)
+}
+
+pub fn provider_dot_dimmed(provider_id: &str, diameter: f32, dimmed: bool) -> AnyElement {
     let color = provider_color(provider_id);
     let halo = with_alpha(color, 0.22);
     div()
@@ -130,6 +134,7 @@ pub fn provider_dot(provider_id: &str, diameter: f32) -> AnyElement {
         .items_center()
         .justify_center()
         .flex_shrink_0()
+        .when(dimmed, |d| d.opacity(0.4))
         .child(
             div()
                 .w(em(diameter))

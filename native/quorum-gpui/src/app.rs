@@ -2,7 +2,10 @@ use crate::i18n::Lang;
 use crate::shell::{dock, frame, sidebar, tabs, topbar};
 use crate::state::{
     backend::{Backend, BackendEvent},
-    catalog::{apply_mode_patch, ordered_providers},
+    catalog::{
+        all_models_for_provider, apply_mode_patch, canonical_model, ordered_providers,
+        select_model_options,
+    },
     models::{
         ChatSession, FsEntry, ImportEntry, ProviderStatus, QueuedMessage, RemoteHostStatus,
         SharedSession, ThreeDProjectInfo, UsageReport, WorkflowDef, WorkflowNode,
@@ -17,7 +20,10 @@ use crate::state::{
 use crate::theme::{Theme, ThemeMode, em, rem_size_for_scale};
 use crate::ui::{
     motion::{pop_in, route_enter},
-    picker::{ModelPickerProps, render_model_picker},
+    picker::{
+        ModelPickerCallbacks, ModelPickerFilter, ModelPickerProps, first_matching_model,
+        render_model_picker_popover,
+    },
     primitives::{island, island_float},
     text_input::TextInput,
 };
@@ -33,12 +39,14 @@ use crate::views::{
     workflows::render_workflows_view,
 };
 use gpui::{
-    Context, CursorStyle, DragMoveEvent, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, Window, div, prelude::*,
+    AnyElement, Context, CursorStyle, DragMoveEvent, Entity, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, Window, div,
+    prelude::*,
 };
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -167,12 +175,16 @@ impl QuorumApp {
         });
         let picker_search = cx.new(|cx| {
             let weak_p = weak.clone();
+            let weak_submit = weak.clone();
             TextInput::new(cx, theme, "Modelle suchen …")
                 .borderless(true)
                 .font_size(em(12.5))
                 .min_height(em(20.0))
                 .on_change(move |_t, _w, cx| {
                     let _ = weak_p.update(cx, |_app, cx| cx.notify());
+                })
+                .on_submit(move |_t, _w, cx| {
+                    let _ = weak_submit.update(cx, |app, cx| app.pick_first_matching_model(cx));
                 })
         });
         let composer = cx.new(|cx| {
@@ -548,7 +560,22 @@ impl QuorumApp {
             "workflows" => self.navigate(Route::Workflows, cx),
             "models" => self.navigate(Route::Models, cx),
             "tools" => self.navigate(Route::Tools, cx),
-            "picker" => self.open_model_picker(cx),
+            "picker" => self.open_model_picker_state(cx),
+            "mode" => {
+                self.close_composer_popovers(cx);
+                self.mode_popover_open = true;
+                cx.notify();
+            }
+            "effort" => {
+                self.close_composer_popovers(cx);
+                self.effort_popover_open = true;
+                cx.notify();
+            }
+            "chatmode" => {
+                self.close_composer_popovers(cx);
+                self.chat_mode_popover_open = true;
+                cx.notify();
+            }
             "settings:general" => self.open_settings(SettingsTab::General, cx),
             "settings:providers" => self.open_settings(SettingsTab::Providers, cx),
             "settings:remote" => self.open_settings(SettingsTab::Remote, cx),
@@ -897,6 +924,7 @@ impl QuorumApp {
             self.route_nav_dir = route_direction(self.store.route, route);
             self.route_transition_seq = self.route_transition_seq.wrapping_add(1);
         }
+        self.clear_composer_popover_flags();
         self.store.route = route;
         match route {
             Route::ThreeD => self.refresh_threed_projects(cx),
@@ -929,12 +957,14 @@ impl QuorumApp {
         provider: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.clear_composer_popover_flags();
         self.store.create_session(cwd, provider);
         self.sync_option_inputs_from_active(cx);
         cx.notify();
     }
 
     pub fn select_chat(&mut self, id: &str, open_tab: bool, cx: &mut Context<Self>) {
+        self.clear_composer_popover_flags();
         self.store.select_session(id, open_tab);
         self.sync_option_inputs_from_active(cx);
         if let Some(panel) = self.store.active_dock {
@@ -1067,15 +1097,207 @@ impl QuorumApp {
         .detach();
     }
 
-    pub fn open_model_picker(&mut self, cx: &mut Context<Self>) {
-        if let Some(s) = self.store.active_session() {
-            self.picker_provider = s.provider.clone();
-        }
-        self.picker_search.update(cx, |input, cx| input.clear(cx));
-        self.model_picker_open = true;
+    fn clear_composer_popover_flags(&mut self) {
+        self.model_picker_open = false;
+        self.chat_mode_popover_open = false;
         self.mode_popover_open = false;
         self.effort_popover_open = false;
+    }
+
+    pub fn close_composer_popovers(&mut self, cx: &mut Context<Self>) {
+        if !self.model_picker_open
+            && !self.chat_mode_popover_open
+            && !self.mode_popover_open
+            && !self.effort_popover_open
+        {
+            return;
+        }
+        self.clear_composer_popover_flags();
         cx.notify();
+    }
+
+    fn open_model_picker_state(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.store.active_session() {
+            self.picker_provider = s.provider.clone();
+        } else {
+            self.picker_provider = self.store.data.settings.default_provider.clone();
+        }
+        self.picker_search.update(cx, |input, cx| input.clear(cx));
+        self.clear_composer_popover_flags();
+        self.model_picker_open = true;
+        cx.notify();
+    }
+
+    pub fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model_picker_open {
+            self.close_composer_popovers(cx);
+            return;
+        }
+        self.open_model_picker_state(cx);
+        let focus = self.picker_search.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    pub fn pick_model(&mut self, provider: String, model_id: String, cx: &mut Context<Self>) {
+        let canonical = canonical_model(&provider, &model_id);
+        let custom = self
+            .store
+            .data
+            .settings
+            .custom_models
+            .get(&provider)
+            .map(Vec::as_slice);
+        let info = all_models_for_provider(&provider, &self.store.statuses, custom)
+            .into_iter()
+            .find(|m| m.id == canonical);
+        let defaults = self.store.data.settings.provider_defaults.clone();
+        if let Some(session) = self.store.active_session_mut() {
+            let next_options = select_model_options(
+                &session.provider,
+                &session.options,
+                &provider,
+                &model_id,
+                info.as_ref(),
+                &defaults,
+            );
+            session.provider = provider;
+            session.options = next_options;
+            session.updated_at = now_ms();
+            self.store.mark_sessions_dirty();
+        }
+        self.sync_option_inputs_from_active(cx);
+        self.model_picker_open = false;
+        cx.notify();
+    }
+
+    pub fn pick_first_matching_model(&mut self, cx: &mut Context<Self>) {
+        let active_provider = self
+            .store
+            .active_session()
+            .map(|s| s.provider.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
+        let active_model = self
+            .store
+            .active_session()
+            .and_then(|s| s.options.model.clone());
+        let query = self.picker_search.read(cx).text().to_owned();
+        let filter = ModelPickerFilter {
+            selected_provider: &self.picker_provider,
+            active_provider: &active_provider,
+            active_model: active_model.as_deref(),
+            provider_order: &self.store.data.settings.provider_order,
+            disabled_providers: &self.store.data.settings.disabled_providers,
+            hidden_models: &self.store.data.settings.hidden_models,
+            custom_models: &self.store.data.settings.custom_models,
+            statuses: &self.store.statuses,
+            show_older: self.store.data.settings.show_older_models.unwrap_or(false),
+            show_hidden: self.picker_show_hidden,
+            query: &query,
+        };
+        if let Some((provider, model_id)) = first_matching_model(&filter) {
+            self.pick_model(provider, model_id, cx);
+        }
+    }
+
+    pub fn render_model_picker_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active_provider = self
+            .store
+            .active_session()
+            .map(|s| s.provider.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
+        let active_model = self
+            .store
+            .active_session()
+            .and_then(|s| s.options.model.clone());
+        let picker_query = self.picker_search.read(cx).text().to_owned();
+
+        let props = ModelPickerProps {
+            theme: &self.theme,
+            filter: ModelPickerFilter {
+                selected_provider: &self.picker_provider,
+                active_provider: &active_provider,
+                active_model: active_model.as_deref(),
+                provider_order: &self.store.data.settings.provider_order,
+                disabled_providers: &self.store.data.settings.disabled_providers,
+                hidden_models: &self.store.data.settings.hidden_models,
+                custom_models: &self.store.data.settings.custom_models,
+                statuses: &self.store.statuses,
+                show_older: self.store.data.settings.show_older_models.unwrap_or(false),
+                show_hidden: self.picker_show_hidden,
+                query: &picker_query,
+            },
+            search_input: self.picker_search.clone(),
+        };
+
+        let entity_clear = cx.entity().downgrade();
+        let entity_prov = cx.entity().downgrade();
+        let entity_model = cx.entity().downgrade();
+        let entity_hide = cx.entity().downgrade();
+        let entity_older = cx.entity().downgrade();
+        let entity_show_hidden = cx.entity().downgrade();
+        let entity_manage = cx.entity().downgrade();
+
+        let callbacks = ModelPickerCallbacks {
+            on_clear_search: Rc::new(move |win, cx| {
+                let _ = entity_clear.update(cx, |app, cx| {
+                    app.picker_search.update(cx, |input, cx| input.clear(cx));
+                    let focus = app.picker_search.read(cx).focus_handle(cx);
+                    win.focus(&focus, cx);
+                    cx.notify();
+                });
+            }),
+            on_pick_provider: Rc::new(move |prov, _win, cx| {
+                let _ = entity_prov.update(cx, |app, cx| {
+                    app.picker_provider = prov;
+                    cx.notify();
+                });
+            }),
+            on_pick_model: Rc::new(move |prov, model_id, _win, cx| {
+                let _ = entity_model.update(cx, |app, cx| {
+                    app.pick_model(prov, model_id, cx);
+                });
+            }),
+            on_toggle_hide_model: Rc::new(move |prov, model_id, _win, cx| {
+                let _ = entity_hide.update(cx, |app, cx| {
+                    let list = app
+                        .store
+                        .data
+                        .settings
+                        .hidden_models
+                        .entry(prov)
+                        .or_default();
+                    if let Some(pos) = list.iter().position(|m| m == &model_id) {
+                        list.remove(pos);
+                    } else {
+                        list.push(model_id);
+                    }
+                    app.store.mark_sessions_dirty();
+                    cx.notify();
+                });
+            }),
+            on_toggle_older: Rc::new(move |_win, cx| {
+                let _ = entity_older.update(cx, |app, cx| {
+                    let next = !app.store.data.settings.show_older_models.unwrap_or(false);
+                    app.store.data.settings.show_older_models = Some(next);
+                    app.store.mark_sessions_dirty();
+                    cx.notify();
+                });
+            }),
+            on_toggle_show_hidden: Rc::new(move |_win, cx| {
+                let _ = entity_show_hidden.update(cx, |app, cx| {
+                    app.picker_show_hidden = !app.picker_show_hidden;
+                    cx.notify();
+                });
+            }),
+            on_open_manage: Rc::new(move |_win, cx| {
+                let _ = entity_manage.update(cx, |app, cx| {
+                    app.model_picker_open = false;
+                    app.open_settings(SettingsTab::Providers, cx);
+                });
+            }),
+        };
+
+        render_model_picker_popover(&props, callbacks)
     }
 
     pub fn submit_composer(&mut self, cx: &mut Context<Self>) {
@@ -2214,6 +2436,7 @@ impl QuorumApp {
     }
 
     pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        self.clear_composer_popover_flags();
         self.store.settings_tab = Some(tab);
         if tab == SettingsTab::Usage && self.store.usage_report.is_none() {
             self.refresh_usage(cx);
@@ -2457,16 +2680,18 @@ impl Render for QuorumApp {
         }
 
         let theme = self.theme;
-        let active_provider = self
-            .store
-            .active_session()
-            .map(|s| s.provider.clone())
-            .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
-        let active_model = self
-            .store
-            .active_session()
-            .and_then(|s| s.options.model.clone());
-        let picker_query = self.picker_search.read(cx).text().to_owned();
+        let any_composer_popover = match self.store.route {
+            Route::Chat if self.store.active_session().is_some() => {
+                self.model_picker_open
+                    || self.chat_mode_popover_open
+                    || self.mode_popover_open
+                    || self.effort_popover_open
+            }
+            Route::ThreeD if self.threed.active.is_some() || self.threed.show_demo_viewport => {
+                self.model_picker_open
+            }
+            _ => false,
+        };
 
         let main_view = match self.store.route {
             Route::Chat => render_chat_view(self, cx),
@@ -2561,94 +2786,20 @@ impl Render for QuorumApp {
             .child(topbar::render_panels_popover(self, cx))
             .child(sidebar::render_sidebar_overlays(self, cx))
             .child(render_pair_banner(self, cx))
-            .when(self.model_picker_open, |d| {
-                let entity_close = cx.entity().downgrade();
-                let entity_prov = cx.entity().downgrade();
-                let entity_model = cx.entity().downgrade();
-                let entity_hide = cx.entity().downgrade();
-                let entity_older = cx.entity().downgrade();
-                let entity_show_hidden = cx.entity().downgrade();
-                let entity_manage = cx.entity().downgrade();
-                let props = ModelPickerProps {
-                    theme: &theme,
-                    selected_provider: &self.picker_provider,
-                    active_provider: &active_provider,
-                    active_model: active_model.as_deref(),
-                    provider_order: &self.store.data.settings.provider_order,
-                    disabled_providers: &self.store.data.settings.disabled_providers,
-                    hidden_models: &self.store.data.settings.hidden_models,
-                    statuses: &self.store.statuses,
-                    show_older: self.store.data.settings.show_older_models.unwrap_or(false),
-                    show_hidden: self.picker_show_hidden,
-                    search_input: self.picker_search.clone(),
-                    query: &picker_query,
-                };
-                d.child(render_model_picker(
-                    &props,
-                    move |_win, cx| {
-                        let _ = entity_close.update(cx, |app, cx| {
-                            app.model_picker_open = false;
-                            cx.notify();
-                        });
-                    },
-                    move |prov, _win, cx| {
-                        let _ = entity_prov.update(cx, |app, cx| {
-                            app.picker_provider = prov;
-                            cx.notify();
-                        });
-                    },
-                    move |prov, model_id, _win, cx| {
-                        let _ = entity_model.update(cx, |app, cx| {
-                            if let Some(session) = app.store.active_session_mut() {
-                                session.provider = prov;
-                                session.options.model = Some(model_id);
-                                session.updated_at = now_ms();
-                                app.store.mark_sessions_dirty();
-                            }
-                            app.sync_option_inputs_from_active(cx);
-                            app.model_picker_open = false;
-                            cx.notify();
-                        });
-                    },
-                    move |prov, model_id, _win, cx| {
-                        let _ = entity_hide.update(cx, |app, cx| {
-                            let list = app
-                                .store
-                                .data
-                                .settings
-                                .hidden_models
-                                .entry(prov)
-                                .or_default();
-                            if let Some(pos) = list.iter().position(|m| m == &model_id) {
-                                list.remove(pos);
-                            } else {
-                                list.push(model_id);
-                            }
-                            app.store.mark_sessions_dirty();
-                            cx.notify();
-                        });
-                    },
-                    move |_win, cx| {
-                        let _ = entity_older.update(cx, |app, cx| {
-                            let next = !app.store.data.settings.show_older_models.unwrap_or(false);
-                            app.store.data.settings.show_older_models = Some(next);
-                            app.store.mark_sessions_dirty();
-                            cx.notify();
-                        });
-                    },
-                    move |_win, cx| {
-                        let _ = entity_show_hidden.update(cx, |app, cx| {
-                            app.picker_show_hidden = !app.picker_show_hidden;
-                            cx.notify();
-                        });
-                    },
-                    move |_win, cx| {
-                        let _ = entity_manage.update(cx, |app, cx| {
-                            app.model_picker_open = false;
-                            app.open_settings(SettingsTab::Providers, cx);
-                        });
-                    },
-                ))
+            .when(any_composer_popover, |d| {
+                d.child(
+                    div()
+                        .id("composer-popover-dismiss")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.close_composer_popovers(cx);
+                            }),
+                        ),
+                )
             })
             .child(render_import_modal(self, cx))
             .child(render_settings_modal(self, cx))

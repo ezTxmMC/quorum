@@ -46,6 +46,28 @@ pub fn pop_in<E: Styled + IntoElement + 'static>(
     )
 }
 
+// Opacity-only entrance for gpui::anchored() popovers, whose children must have no outer margin.
+pub fn pop_anchored<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> impl IntoElement {
+    element.with_animation(
+        id,
+        Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+        |el, t| el.opacity(t.clamp(0.0, 1.0)),
+    )
+}
+
+pub fn chevron_indicator(open: bool, color: Hsla) -> gpui::AnyElement {
+    let icon = icon_svg("chevron-down", 12.0, color);
+    if open {
+        return icon
+            .with_transformation(Transformation::rotate(percentage(0.5)))
+            .into_any_element();
+    }
+    icon.into_any_element()
+}
+
 pub fn backdrop_in<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     element: E,

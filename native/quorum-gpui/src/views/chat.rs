@@ -1,21 +1,23 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::catalog::{
-    apply_mode_patch, current_mode_id, models_for_provider, modes_for_provider, provider_meta,
+    all_models_for_provider, apply_mode_patch, canonical_model, current_mode_id,
+    default_visible_model, effort_label, mode_icon, mode_label, model_display_label, model_efforts,
+    modes_for_provider, provider_meta,
 };
-use crate::state::models::Message;
+use crate::state::models::{Message, SpeedTier};
 use crate::state::store::{format_ago, short_path};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
 use crate::ui::icons::icon;
 use crate::ui::markdown::{render_block, render_compaction, render_usage_footer};
 use crate::ui::motion::{
-    SPRING_SNAPPY, backdrop_in, msg_send_in, panel_slide_in, pop_in, pulsing_text, run_beam,
-    spring_phase,
+    SPRING_SNAPPY, backdrop_in, chevron_indicator, msg_send_in, panel_slide_in, pop_in,
+    pulsing_text, run_beam, spring_phase,
 };
 use crate::ui::primitives::{
-    btn, btn_ghost, btn_primary, composer_shell, h_divider, icon_btn, island_float,
-    toggle_pill_animated,
+    anchored_above_popover, btn, btn_ghost, btn_primary, composer_shell, h_divider, icon_btn,
+    island_float, toggle_pill_animated,
 };
 use gpui::{
     AnimationExt, AnyElement, BoxShadow, Context, FontWeight, SharedString, div, point, prelude::*,
@@ -32,7 +34,9 @@ struct ComposerMeta {
     mode_label: &'static str,
     modes: &'static [crate::state::catalog::ModeChoice],
     efforts: Vec<String>,
-    current_effort: String,
+    current_effort: Option<String>,
+    speed_tiers: Vec<SpeedTier>,
+    current_speed: Option<String>,
     chat_kind: String,
     ultracode: bool,
     supports_direct: bool,
@@ -90,39 +94,53 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .cloned()
         .unwrap_or_default();
 
-    let models = models_for_provider(
-        &provider,
-        &app.store.statuses,
-        &app.store.data.settings.hidden_models,
-        app.store.data.settings.show_older_models.unwrap_or(false),
-    );
+    let custom_models = app
+        .store
+        .data
+        .settings
+        .custom_models
+        .get(&provider)
+        .map(Vec::as_slice);
+    let all_models = all_models_for_provider(&provider, &app.store.statuses, custom_models);
     let current_model_id = session
         .options
         .model
-        .clone()
-        .or_else(|| models.first().map(|m| m.id.clone()));
+        .as_deref()
+        .map(|id| canonical_model(&provider, id))
+        .or_else(|| {
+            default_visible_model(
+                &provider,
+                &app.store.statuses,
+                custom_models,
+                &app.store.data.settings.hidden_models,
+                app.store.data.settings.show_older_models.unwrap_or(false),
+            )
+        });
     let current_model_info = current_model_id
         .as_deref()
-        .and_then(|mid| models.iter().find(|m| m.id == mid));
+        .and_then(|mid| all_models.iter().find(|m| m.id == mid));
     let model_label = current_model_info
-        .map(|m| m.label.clone())
-        .or(current_model_id.clone())
+        .map(model_display_label)
+        .or_else(|| {
+            current_model_id.as_deref().map(|mid| {
+                let fallback = crate::state::models::ModelInfo {
+                    id: mid.to_owned(),
+                    label: mid.to_owned(),
+                    ..Default::default()
+                };
+                model_display_label(&fallback)
+            })
+        })
         .unwrap_or_else(|| meta.name.to_owned());
-    let efforts = current_model_info
-        .map(|m| m.efforts.clone())
+    let efforts = model_efforts(&provider, current_model_info);
+    let current_effort = session.options.effort.clone();
+    let speed_tiers = current_model_info
+        .map(|m| m.speed_tiers.clone())
         .unwrap_or_default();
-    let current_effort = session
-        .options
-        .effort
-        .clone()
-        .unwrap_or_else(|| "high".to_owned());
+    let current_speed = session.options.speed.clone();
     let modes = modes_for_provider(&provider);
     let mode_id = current_mode_id(&provider, &session.options);
-    let mode_label = modes
-        .iter()
-        .find(|m| m.id == mode_id)
-        .map(|m| m.label)
-        .unwrap_or("Auto");
+    let active_mode_label = mode_label(&provider, mode_id);
     let chat_kind = session
         .options
         .chat_mode
@@ -142,10 +160,12 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         provider: provider.clone(),
         model_label,
         mode_id,
-        mode_label,
+        mode_label: active_mode_label,
         modes,
         efforts,
         current_effort,
+        speed_tiers,
+        current_speed,
         chat_kind: chat_kind.clone(),
         ultracode: session.options.ultracode.unwrap_or(false),
         supports_direct: meta.supports_direct,
@@ -411,39 +431,40 @@ fn render_composer_block(
         "image" => ("image", "Bild"),
         _ => ("code-2", "Coding"),
     };
-    let mode_ico = match meta.mode_id {
-        "plan" | "review" => "map",
-        "full" => "zap",
-        "ask" => "message-circle-question",
-        _ => "shield-check",
-    };
-    let effort_label = effort_display_name(&meta.current_effort);
-    let tune_label = if meta.ultracode {
-        if meta.efforts.is_empty() {
-            "Ultracode".to_owned()
-        } else {
-            format!("{effort_label} · Ultracode")
-        }
+    let mode_ico = mode_icon(meta.mode_id);
+    let active_speed_name = meta
+        .current_speed
+        .as_deref()
+        .and_then(|sid| meta.speed_tiers.iter().find(|t| t.id == sid))
+        .map(|t| t.name.as_str());
+    let mut tune_parts: Vec<&str> = Vec::new();
+    if !meta.efforts.is_empty() {
+        let eff_txt = match meta.current_effort.as_deref() {
+            Some(val) => effort_label(&meta.provider, val),
+            None => "Auto",
+        };
+        tune_parts.push(eff_txt);
+    }
+    if let Some(speed_name) = active_speed_name {
+        tune_parts.push(speed_name);
+    }
+    if meta.supports_ultracode && meta.ultracode {
+        tune_parts.push("Ultracode");
+    }
+    let tune_label = if tune_parts.is_empty() {
+        "Auto".to_owned()
     } else {
-        effort_label.to_owned()
+        tune_parts.join(" · ")
     };
-    let show_tune = !meta.efforts.is_empty() || meta.supports_ultracode;
+    let tune_hot = active_speed_name.is_some() || (meta.supports_ultracode && meta.ultracode);
+    let show_tune = meta.chat_kind != "image"
+        && (!meta.efforts.is_empty() || !meta.speed_tiers.is_empty() || meta.supports_ultracode);
 
     div()
         .w_full()
         .max_w(max_width)
         .flex()
         .flex_col()
-        .gap(em(6.0))
-        .when(app.chat_mode_popover_open, |d| {
-            d.child(render_chat_mode_popover(app, &meta.chat_kind, cx))
-        })
-        .when(app.mode_popover_open && !meta.modes.is_empty(), |d| {
-            d.child(render_mode_popover(app, meta, cx))
-        })
-        .when(app.effort_popover_open && show_tune, |d| {
-            d.child(render_tune_popover(app, meta, cx))
-        })
         .child(
             composer_shell(theme)
                 .relative()
@@ -519,135 +540,188 @@ fn render_composer_block(
                         )
                         .when(!meta.text_only, |row| {
                             row.child(
-                                btn_ghost(theme)
-                                    .id("composer-chatmode-btn")
-                                    .px(em(8.0))
-                                    .py(em(4.0))
-                                    .gap(em(5.0))
-                                    .bg(if app.chat_mode_popover_open {
-                                        theme.active
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                        this.chat_mode_popover_open = !this.chat_mode_popover_open;
-                                        this.mode_popover_open = false;
-                                        this.effort_popover_open = false;
-                                        cx.notify();
-                                    }))
-                                    .child(icon(chat_ico, 13.5, theme.muted))
+                                div()
+                                    .relative()
                                     .child(
-                                        div()
-                                            .text_size(em(12.0))
-                                            .text_color(theme.muted)
-                                            .child(chat_label),
+                                        btn_ghost(theme)
+                                            .id("composer-chatmode-btn")
+                                            .px(em(8.0))
+                                            .py(em(4.0))
+                                            .gap(em(5.0))
+                                            .bg(if app.chat_mode_popover_open {
+                                                theme.hover
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                let next = !this.chat_mode_popover_open;
+                                                this.model_picker_open = false;
+                                                this.mode_popover_open = false;
+                                                this.effort_popover_open = false;
+                                                this.chat_mode_popover_open = next;
+                                                cx.notify();
+                                            }))
+                                            .child(icon(chat_ico, 14.0, theme.muted))
+                                            .child(
+                                                div()
+                                                    .text_size(em(12.5))
+                                                    .text_color(theme.muted)
+                                                    .child(chat_label),
+                                            )
+                                            .child(chevron_indicator(
+                                                app.chat_mode_popover_open,
+                                                theme.subtle,
+                                            )),
                                     )
-                                    .child(icon("chevron-down", 12.0, theme.subtle)),
+                                    .when(app.chat_mode_popover_open, |anchor| {
+                                        anchor.child(anchored_above_popover(
+                                            "chat-mode-pop",
+                                            render_chat_mode_card(app, &meta.chat_kind, cx),
+                                        ))
+                                    }),
                             )
                         })
                         .child(
-                            btn_ghost(theme)
-                                .id("composer-model-btn")
-                                .px(em(8.0))
-                                .py(em(4.0))
-                                .gap(em(6.0))
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.chat_mode_popover_open = false;
-                                    this.mode_popover_open = false;
-                                    this.effort_popover_open = false;
-                                    this.open_model_picker(cx);
-                                }))
-                                .child(provider_dot(&meta.provider, 7.0))
+                            div()
+                                .relative()
                                 .child(
-                                    div()
-                                        .text_size(em(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .child(SharedString::from(meta.model_label.clone())),
+                                    btn_ghost(theme)
+                                        .id("composer-model-btn")
+                                        .px(em(8.0))
+                                        .py(em(4.0))
+                                        .gap(em(6.0))
+                                        .bg(if app.model_picker_open {
+                                            theme.hover
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .on_click(cx.listener(|this, _ev, win, cx| {
+                                            this.open_model_picker(win, cx);
+                                        }))
+                                        .child(provider_dot(&meta.provider, 7.0))
+                                        .child(
+                                            div()
+                                                .max_w(em(192.0))
+                                                .text_size(em(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.text)
+                                                .truncate()
+                                                .child(SharedString::from(
+                                                    meta.model_label.clone(),
+                                                )),
+                                        )
+                                        .child(chevron_indicator(
+                                            app.model_picker_open,
+                                            theme.subtle,
+                                        )),
                                 )
-                                .child(icon("chevron-down", 12.0, theme.subtle)),
+                                .when(app.model_picker_open, |anchor| {
+                                    anchor.child(anchored_above_popover(
+                                        "model-picker-pop",
+                                        app.render_model_picker_card(cx),
+                                    ))
+                                }),
                         )
                         .when(
                             meta.chat_kind == "coding" && !meta.modes.is_empty(),
                             |row| {
+                                let tone = if meta.mode_id == "full" {
+                                    theme.bad
+                                } else {
+                                    theme.muted
+                                };
                                 row.child(
-                                    btn_ghost(theme)
-                                        .id("composer-mode-btn")
-                                        .px(em(8.0))
-                                        .py(em(4.0))
-                                        .gap(em(5.0))
-                                        .bg(if app.mode_popover_open {
-                                            theme.active
-                                        } else {
-                                            gpui::transparent_black()
-                                        })
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.mode_popover_open = !this.mode_popover_open;
-                                            this.chat_mode_popover_open = false;
-                                            this.effort_popover_open = false;
-                                            cx.notify();
-                                        }))
-                                        .child(icon(
-                                            mode_ico,
-                                            13.0,
-                                            if meta.mode_id == "full" {
-                                                theme.warn
-                                            } else {
-                                                theme.muted
-                                            },
-                                        ))
+                                    div()
+                                        .relative()
                                         .child(
-                                            div()
-                                                .text_size(em(12.0))
-                                                .text_color(if meta.mode_id == "full" {
-                                                    theme.warn
+                                            btn_ghost(theme)
+                                                .id("composer-mode-btn")
+                                                .px(em(8.0))
+                                                .py(em(4.0))
+                                                .gap(em(5.0))
+                                                .bg(if app.mode_popover_open {
+                                                    theme.hover
                                                 } else {
-                                                    theme.muted
+                                                    gpui::transparent_black()
                                                 })
-                                                .child(meta.mode_label),
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    let next = !this.mode_popover_open;
+                                                    this.model_picker_open = false;
+                                                    this.chat_mode_popover_open = false;
+                                                    this.effort_popover_open = false;
+                                                    this.mode_popover_open = next;
+                                                    cx.notify();
+                                                }))
+                                                .child(icon(mode_ico, 14.0, tone))
+                                                .child(
+                                                    div()
+                                                        .text_size(em(12.0))
+                                                        .text_color(tone)
+                                                        .child(meta.mode_label),
+                                                )
+                                                .child(chevron_indicator(
+                                                    app.mode_popover_open,
+                                                    theme.subtle,
+                                                )),
                                         )
-                                        .child(icon("chevron-down", 12.0, theme.subtle)),
+                                        .when(app.mode_popover_open, |anchor| {
+                                            anchor.child(anchored_above_popover(
+                                                "mode-choice-pop",
+                                                render_mode_card(app, meta, cx),
+                                            ))
+                                        }),
                                 )
                             },
                         )
                         .when(show_tune, |row| {
+                            let tone = if tune_hot { theme.accent } else { theme.muted };
+                            let tune_ico = if meta.supports_ultracode && meta.ultracode {
+                                "rocket"
+                            } else {
+                                "brain"
+                            };
                             row.child(
-                                btn_ghost(theme)
-                                    .id("composer-effort-btn")
-                                    .px(em(8.0))
-                                    .py(em(4.0))
-                                    .gap(em(5.0))
-                                    .bg(if app.effort_popover_open {
-                                        theme.active
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                        this.effort_popover_open = !this.effort_popover_open;
-                                        this.chat_mode_popover_open = false;
-                                        this.mode_popover_open = false;
-                                        cx.notify();
-                                    }))
-                                    .child(icon(
-                                        if meta.ultracode { "rocket" } else { "brain" },
-                                        13.0,
-                                        if meta.ultracode {
-                                            theme.accent
-                                        } else {
-                                            theme.muted
-                                        },
-                                    ))
+                                div()
+                                    .relative()
                                     .child(
-                                        div()
-                                            .text_size(em(12.0))
-                                            .text_color(if meta.ultracode {
-                                                theme.accent
+                                        btn_ghost(theme)
+                                            .id("composer-effort-btn")
+                                            .px(em(8.0))
+                                            .py(em(4.0))
+                                            .gap(em(5.0))
+                                            .bg(if app.effort_popover_open {
+                                                theme.hover
                                             } else {
-                                                theme.muted
+                                                gpui::transparent_black()
                                             })
-                                            .child(SharedString::from(tune_label)),
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                let next = !this.effort_popover_open;
+                                                this.model_picker_open = false;
+                                                this.chat_mode_popover_open = false;
+                                                this.mode_popover_open = false;
+                                                this.effort_popover_open = next;
+                                                cx.notify();
+                                            }))
+                                            .child(icon(tune_ico, 14.0, tone))
+                                            .child(
+                                                div()
+                                                    .max_w(em(176.0))
+                                                    .text_size(em(12.0))
+                                                    .text_color(tone)
+                                                    .truncate()
+                                                    .child(SharedString::from(tune_label)),
+                                            )
+                                            .child(chevron_indicator(
+                                                app.effort_popover_open,
+                                                theme.subtle,
+                                            )),
                                     )
-                                    .child(icon("chevron-down", 12.0, theme.subtle)),
+                                    .when(app.effort_popover_open, |anchor| {
+                                        anchor.child(anchored_above_popover(
+                                            "tune-popover-pop",
+                                            render_tune_card(app, meta, cx),
+                                        ))
+                                    }),
                             )
                         })
                         .child(div().flex_1())
@@ -723,7 +797,7 @@ fn render_composer_block(
         .into_any_element()
 }
 
-fn render_chat_mode_popover(
+fn render_chat_mode_card(
     app: &QuorumApp,
     current: &str,
     cx: &mut Context<QuorumApp>,
@@ -750,77 +824,73 @@ fn render_chat_mode_popover(
         ),
     ];
 
-    pop_in(
-        "chat-mode-pop",
-        island_float(theme)
-            .w(em(270.0))
-            .p(em(5.0))
-            .rounded(theme.radius)
-            .flex()
-            .flex_col()
-            .gap(em(2.0))
-            .children(items.into_iter().map(|(id, ico, label, hint)| {
-                let selected = id == current;
-                div()
-                    .id(SharedString::from(format!("chatkind-{id}")))
-                    .w_full()
-                    .px(em(9.0))
-                    .py(em(7.0))
-                    .rounded(theme.radius_sm)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(em(8.0))
-                    .cursor_pointer()
-                    .bg(if selected {
-                        theme.active
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .hover(|s| s.bg(theme.hover))
-                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                        this.store.update_active_options(|opts| {
-                            opts.chat_mode = Some(id.to_owned());
-                        });
-                        this.chat_mode_popover_open = false;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(em(8.0))
-                            .child(icon(
-                                ico,
-                                14.0,
-                                if selected { theme.accent } else { theme.muted },
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(em(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .child(label),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(em(10.5))
-                                            .text_color(theme.subtle)
-                                            .child(hint),
-                                    ),
-                            ),
-                    )
-                    .when(selected, |row| row.child(icon("check", 13.0, theme.accent)))
-            })),
-    )
-    .into_any_element()
+    island_float(theme)
+        .w(em(288.0))
+        .p(em(5.0))
+        .rounded(theme.radius)
+        .flex()
+        .flex_col()
+        .gap(em(2.0))
+        .children(items.into_iter().map(|(id, ico, label, hint)| {
+            let selected = id == current;
+            div()
+                .id(SharedString::from(format!("chatkind-{id}")))
+                .w_full()
+                .px(em(10.0))
+                .py(em(8.0))
+                .rounded(theme.radius_sm)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(em(10.0))
+                .cursor_pointer()
+                .bg(if selected {
+                    theme.active
+                } else {
+                    gpui::transparent_black()
+                })
+                .hover(|s| s.bg(theme.hover))
+                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                    this.store.update_active_options(|opts| {
+                        opts.chat_mode = Some(id.to_owned());
+                    });
+                    this.chat_mode_popover_open = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(10.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(icon(ico, 16.0, theme.muted))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(em(12.5))
+                                        .text_color(theme.text)
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(em(11.0))
+                                        .text_color(theme.subtle)
+                                        .child(hint),
+                                ),
+                        ),
+                )
+                .when(selected, |row| row.child(icon("check", 14.0, theme.accent)))
+        }))
+        .into_any_element()
 }
 
-fn render_mode_popover(
+fn render_mode_card(
     app: &QuorumApp,
     meta: &ComposerMeta,
     cx: &mut Context<QuorumApp>,
@@ -828,29 +898,158 @@ fn render_mode_popover(
     let theme = &app.theme;
     let prov = meta.provider.clone();
 
-    pop_in(
-        "mode-choice-pop",
-        island_float(theme)
-            .w(em(270.0))
-            .p(em(5.0))
-            .rounded(theme.radius)
-            .flex()
-            .flex_col()
-            .gap(em(2.0))
-            .children(meta.modes.iter().map(|choice| {
-                let selected = choice.id == meta.mode_id;
-                let p = prov.clone();
-                let cid = choice.id;
-                let ico = match cid {
-                    "plan" | "review" => "map",
-                    "full" => "zap",
-                    "ask" => "message-circle-question",
-                    _ => "shield-check",
-                };
+    island_float(theme)
+        .w(em(288.0))
+        .p(em(5.0))
+        .rounded(theme.radius)
+        .flex()
+        .flex_col()
+        .gap(em(1.0))
+        .child(
+            div()
+                .px(em(10.0))
+                .pt(em(6.0))
+                .pb(em(4.0))
+                .text_size(em(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.subtle)
+                .child("BERECHTIGUNGEN FÜR DIESEN CHAT"),
+        )
+        .children(meta.modes.iter().map(|choice| {
+            let selected = choice.id == meta.mode_id;
+            let p = prov.clone();
+            let cid = choice.id;
+            let ico_color = if cid == "full" {
+                theme.bad
+            } else {
+                theme.muted
+            };
+            div()
+                .id(SharedString::from(format!("mode-choice-{cid}")))
+                .w_full()
+                .px(em(10.0))
+                .py(em(6.5))
+                .rounded(theme.radius_sm)
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(em(10.0))
+                .cursor_pointer()
+                .bg(if selected {
+                    theme.active
+                } else {
+                    gpui::transparent_black()
+                })
+                .hover(|s| s.bg(theme.hover))
+                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                    this.store.update_active_options(|opts| {
+                        apply_mode_patch(&p, cid, opts);
+                    });
+                    this.mode_popover_open = false;
+                    cx.notify();
+                }))
+                .child(div().pt(em(2.0)).child(icon(choice.icon, 15.0, ico_color)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(em(12.5))
+                                .text_color(theme.text)
+                                .child(choice.label),
+                        )
+                        .child(
+                            div()
+                                .text_size(em(11.0))
+                                .text_color(theme.subtle)
+                                .child(choice.hint),
+                        ),
+                )
+                .when(selected, |row| {
+                    row.child(div().pt(em(2.0)).child(icon("check", 14.0, theme.accent)))
+                })
+        }))
+        .child(div().my(em(4.0)).child(h_divider(theme)))
+        .child(
+            div()
+                .id("mode-open-cli-options")
+                .w_full()
+                .px(em(10.0))
+                .py(em(6.5))
+                .rounded(theme.radius_sm)
+                .flex()
+                .items_center()
+                .gap(em(8.0))
+                .cursor_pointer()
+                .text_color(theme.muted)
+                .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                .on_click(cx.listener(|this, _ev, _win, cx| {
+                    this.mode_popover_open = false;
+                    this.store.options_open = true;
+                    cx.notify();
+                }))
+                .child(icon("sliders-horizontal", 14.0, theme.muted))
+                .child(div().text_size(em(12.5)).child("Weitere CLI-Optionen …")),
+        )
+        .into_any_element()
+}
+
+fn render_tune_card(
+    app: &QuorumApp,
+    meta: &ComposerMeta,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let has_efforts = !meta.efforts.is_empty();
+    let has_speeds = !meta.speed_tiers.is_empty();
+    let close_on_effort = !has_speeds && !meta.supports_ultracode;
+
+    let mut effort_entries: Vec<Option<String>> = Vec::with_capacity(meta.efforts.len() + 1);
+    effort_entries.push(None);
+    for eff in &meta.efforts {
+        effort_entries.push(Some(eff.clone()));
+    }
+
+    let mut speed_entries: Vec<(Option<String>, String)> =
+        Vec::with_capacity(meta.speed_tiers.len() + 1);
+    speed_entries.push((None, "Standard".to_owned()));
+    for tier in &meta.speed_tiers {
+        speed_entries.push((Some(tier.id.clone()), tier.name.clone()));
+    }
+
+    island_float(theme)
+        .w(em(256.0))
+        .p(em(5.0))
+        .rounded(theme.radius)
+        .flex()
+        .flex_col()
+        .gap(em(1.0))
+        .when(has_efforts, |col| {
+            col.child(
                 div()
-                    .id(SharedString::from(format!("mode-choice-{cid}")))
+                    .px(em(10.0))
+                    .pt(em(6.0))
+                    .pb(em(4.0))
+                    .text_size(em(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.subtle)
+                    .child("DENKTIEFE"),
+            )
+            .children(effort_entries.into_iter().map(|entry| {
+                let selected = meta.current_effort == entry;
+                let key = entry.as_deref().unwrap_or("auto");
+                let label = match entry.as_deref() {
+                    Some(val) => effort_label(&meta.provider, val),
+                    None => "Auto",
+                };
+                let next_val = entry.clone();
+                div()
+                    .id(SharedString::from(format!("eff-choice-{key}")))
                     .w_full()
-                    .px(em(9.0))
+                    .px(em(10.0))
                     .py(em(6.0))
                     .rounded(theme.radius_sm)
                     .flex()
@@ -865,201 +1064,133 @@ fn render_mode_popover(
                     })
                     .hover(|s| s.bg(theme.hover))
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
+                        let next = next_val.clone();
                         this.store.update_active_options(|opts| {
-                            apply_mode_patch(&p, cid, opts);
+                            opts.effort = next;
                         });
-                        this.mode_popover_open = false;
+                        if close_on_effort {
+                            this.effort_popover_open = false;
+                        }
                         cx.notify();
                     }))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(em(8.0))
-                            .child(icon(
-                                ico,
-                                13.5,
-                                if cid == "full" {
-                                    theme.warn
-                                } else if selected {
-                                    theme.accent
-                                } else {
-                                    theme.muted
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(em(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .child(choice.label),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(em(10.5))
-                                            .text_color(theme.subtle)
-                                            .child(choice.hint),
-                                    ),
-                            ),
+                            .text_size(em(12.5))
+                            .text_color(theme.text)
+                            .child(label),
                     )
-                    .when(selected, |row| row.child(icon("check", 13.0, theme.accent)))
+                    .when(selected, |row| row.child(icon("check", 14.0, theme.accent)))
             }))
-            .child(div().my(em(3.0)).child(h_divider(theme)))
+        })
+        .when(has_speeds, |col| {
+            col.when(has_efforts, |d| {
+                d.child(div().my(em(4.0)).child(h_divider(theme)))
+            })
             .child(
                 div()
-                    .id("mode-open-cli-options")
+                    .px(em(10.0))
+                    .pt(em(6.0))
+                    .pb(em(4.0))
+                    .text_size(em(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.subtle)
+                    .child("GESCHWINDIGKEIT"),
+            )
+            .children(speed_entries.into_iter().map(|(tier_id, tier_name)| {
+                let selected = meta.current_speed == tier_id;
+                let key = tier_id.as_deref().unwrap_or("std");
+                let next_val = tier_id.clone();
+                div()
+                    .id(SharedString::from(format!("speed-choice-{key}")))
                     .w_full()
-                    .px(em(9.0))
+                    .px(em(10.0))
                     .py(em(6.0))
                     .rounded(theme.radius_sm)
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap(em(8.0))
                     .cursor_pointer()
+                    .bg(if selected {
+                        theme.active
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .hover(|s| s.bg(theme.hover))
-                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                        this.mode_popover_open = false;
-                        this.store.options_open = true;
+                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                        let next = next_val.clone();
+                        this.store.update_active_options(|opts| {
+                            opts.speed = next;
+                        });
                         cx.notify();
                     }))
-                    .child(icon("sliders-horizontal", 13.0, theme.muted))
                     .child(
                         div()
-                            .text_size(em(12.0))
-                            .text_color(theme.muted)
-                            .child("Weitere CLI-Optionen …"),
-                    ),
-            ),
-    )
-    .into_any_element()
-}
-
-fn render_tune_popover(
-    app: &QuorumApp,
-    meta: &ComposerMeta,
-    cx: &mut Context<QuorumApp>,
-) -> AnyElement {
-    let theme = &app.theme;
-
-    let tune_card = island_float(theme)
-        .w(em(280.0))
-        .p(em(10.0))
-        .rounded(theme.radius)
-        .flex()
-        .flex_col()
-        .gap(em(10.0))
-        .when(!meta.efforts.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(em(6.0))
-                    .child(
-                        div()
-                            .text_size(em(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.subtle)
-                            .child("DENKTIEFE (EFFORT)"),
+                            .text_size(em(12.5))
+                            .text_color(theme.text)
+                            .child(SharedString::from(tier_name)),
                     )
-                    .child(div().flex().flex_wrap().gap(em(4.0)).children(
-                        meta.efforts.iter().map(|eff| {
-                            let selected = eff == &meta.current_effort;
-                            let eff_owned = eff.clone();
-                            div()
-                                .id(SharedString::from(format!("eff-choice-{eff}")))
-                                .px(em(9.0))
-                                .py(em(4.0))
-                                .rounded(theme.radius_sm)
-                                .cursor_pointer()
-                                .bg(if selected {
-                                    theme.accent_soft
-                                } else {
-                                    theme.surface
-                                })
-                                .border_1()
-                                .border_color(if selected { theme.accent } else { theme.border })
-                                .text_size(em(11.5))
-                                .font_weight(if selected {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if selected { theme.accent } else { theme.text })
-                                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                    let next = eff_owned.clone();
-                                    this.store.update_active_options(|opts| {
-                                        opts.effort = Some(next);
-                                    });
-                                    cx.notify();
-                                }))
-                                .child(effort_display_name(eff))
-                        }),
-                    )),
-            )
+                    .when(selected, |row| row.child(icon("check", 14.0, theme.accent)))
+            }))
         })
-        .when(meta.supports_ultracode, |d| {
-            d.child(h_divider(theme)).child(
+        .when(meta.supports_ultracode, |col| {
+            col.when(has_efforts || has_speeds, |d| {
+                d.child(div().my(em(4.0)).child(h_divider(theme)))
+            })
+            .child(
                 div()
                     .id("tune-ultracode-toggle")
                     .w_full()
+                    .px(em(10.0))
+                    .py(em(8.0))
+                    .rounded(theme.radius_sm)
                     .flex()
                     .items_center()
                     .gap(em(10.0))
                     .cursor_pointer()
+                    .hover(|s| s.bg(theme.hover))
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         this.store.update_active_options(|opts| {
                             opts.ultracode = Some(!opts.ultracode.unwrap_or(false));
                         });
                         cx.notify();
                     }))
-                    .child(toggle_pill_animated(
-                        "tune-ultracode-switch",
-                        theme,
-                        meta.ultracode,
+                    .child(icon(
+                        "rocket",
+                        15.0,
+                        if meta.ultracode {
+                            theme.accent
+                        } else {
+                            theme.muted
+                        },
                     ))
                     .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .flex()
                             .flex_col()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(em(5.0))
-                                    .child(icon("rocket", 12.5, theme.accent))
-                                    .child(
-                                        div()
-                                            .text_size(em(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .child("Ultracode"),
-                                    ),
+                                    .text_size(em(12.5))
+                                    .text_color(theme.text)
+                                    .child("Ultracode"),
                             )
                             .child(
                                 div()
-                                    .text_size(em(10.5))
+                                    .text_size(em(11.0))
                                     .text_color(theme.subtle)
-                                    .child("Erweiterte Code-Analyse & Planung"),
+                                    .child("Claude Code orchestriert selbst mehrere Agenten"),
                             ),
-                    ),
+                    )
+                    .child(toggle_pill_animated(
+                        "tune-ultracode-switch",
+                        theme,
+                        meta.ultracode,
+                    )),
             )
-        });
-    pop_in("tune-popover-pop", tune_card).into_any_element()
-}
-
-fn effort_display_name(raw: &str) -> &'static str {
-    match raw {
-        "low" => "Niedrig",
-        "medium" => "Mittel",
-        "high" => "Hoch",
-        "xhigh" => "Extra hoch",
-        "max" => "Maximum",
-        _ => "Auto",
-    }
+        })
+        .into_any_element()
 }
 
 fn render_message(

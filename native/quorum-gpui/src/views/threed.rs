@@ -1,12 +1,18 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
-use crate::state::catalog::{models_for_provider, provider_meta};
+use crate::state::catalog::{
+    all_models_for_provider, canonical_model, default_visible_model, model_display_label,
+    provider_meta,
+};
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
-use crate::ui::motion::{SPRING_SNAPPY, backdrop_in, pop_in, run_beam, spring_phase};
+use crate::ui::motion::{
+    SPRING_SNAPPY, backdrop_in, chevron_indicator, pop_in, run_beam, spring_phase,
+};
 use crate::ui::primitives::{
-    badge, btn, btn_ghost, btn_primary, composer_shell, icon_btn, island_float,
+    anchored_above_popover, badge, btn, btn_ghost, btn_primary, composer_shell, icon_btn,
+    island_float,
 };
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, FontWeight, Hsla, MouseButton, MouseDownEvent,
@@ -173,18 +179,33 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .active_session()
         .map(|s| s.provider.clone())
         .unwrap_or_else(|| app.store.data.settings.default_provider.clone());
-    let models = models_for_provider(
-        &active_provider,
-        &app.store.statuses,
-        &app.store.data.settings.hidden_models,
-        app.store.data.settings.show_older_models.unwrap_or(false),
-    );
-    let model_label = app
+    let custom_models = app
+        .store
+        .data
+        .settings
+        .custom_models
+        .get(&active_provider)
+        .map(Vec::as_slice);
+    let models = all_models_for_provider(&active_provider, &app.store.statuses, custom_models);
+    let active_model_id = app
         .store
         .active_session()
         .and_then(|s| s.options.model.as_deref())
-        .and_then(|mid| models.iter().find(|m| m.id == mid).map(|m| m.label.clone()))
-        .or_else(|| models.first().map(|m| m.label.clone()))
+        .map(|mid| canonical_model(&active_provider, mid))
+        .or_else(|| {
+            default_visible_model(
+                &active_provider,
+                &app.store.statuses,
+                custom_models,
+                &app.store.data.settings.hidden_models,
+                app.store.data.settings.show_older_models.unwrap_or(false),
+            )
+        });
+    let model_label = active_model_id
+        .as_deref()
+        .and_then(|mid| models.iter().find(|m| m.id == mid))
+        .map(model_display_label)
+        .or(active_model_id)
         .unwrap_or_else(|| provider_meta(&active_provider).name.to_owned());
     let can_send = app.threed_prompt_has_text;
 
@@ -364,21 +385,41 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 .items_center()
                                 .justify_between()
                                 .child(
-                                    btn_ghost(theme)
-                                        .id("3d-model-picker-btn")
-                                        .gap(em(6.0))
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.open_model_picker(cx);
-                                        }))
-                                        .child(provider_dot(&active_provider, 7.0))
+                                    div()
+                                        .relative()
                                         .child(
-                                            div()
-                                                .text_size(em(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.text)
-                                                .child(SharedString::from(model_label)),
+                                            btn_ghost(theme)
+                                                .id("3d-model-picker-btn")
+                                                .gap(em(6.0))
+                                                .bg(if app.model_picker_open {
+                                                    theme.hover
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .on_click(cx.listener(|this, _ev, win, cx| {
+                                                    this.open_model_picker(win, cx);
+                                                }))
+                                                .child(provider_dot(&active_provider, 7.0))
+                                                .child(
+                                                    div()
+                                                        .max_w(em(192.0))
+                                                        .text_size(em(12.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(theme.text)
+                                                        .truncate()
+                                                        .child(SharedString::from(model_label)),
+                                                )
+                                                .child(chevron_indicator(
+                                                    app.model_picker_open,
+                                                    theme.subtle,
+                                                )),
                                         )
-                                        .child(icon("chevron-down", 12.0, theme.subtle)),
+                                        .when(app.model_picker_open, |anchor| {
+                                            anchor.child(anchored_above_popover(
+                                                "model-picker-pop",
+                                                app.render_model_picker_card(cx),
+                                            ))
+                                        }),
                                 )
                                 .child(
                                     div()

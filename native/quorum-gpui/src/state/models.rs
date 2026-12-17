@@ -476,13 +476,25 @@ pub enum Block {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SpeedTier {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub id: String,
     pub label: String,
     #[serde(default)]
     pub group: Option<String>,
+    // `None` inherits provider defaults; `Some(vec![])` explicitly means no effort choices.
     #[serde(default)]
-    pub efforts: Vec<String>,
+    pub efforts: Option<Vec<String>>,
+    #[serde(default)]
+    pub effort_models: HashMap<String, String>,
+    #[serde(default)]
+    pub speed_tiers: Vec<SpeedTier>,
     #[serde(default)]
     pub legacy: Option<bool>,
     #[serde(default)]

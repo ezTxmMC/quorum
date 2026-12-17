@@ -1,11 +1,12 @@
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::motion::blinking_caret;
 use gpui::{
-    ClipboardItem, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
+    App, ClipboardItem, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
     Rems, SharedString, Window, div, prelude::*,
 };
+use std::rc::Rc;
 
-type InputCallback = Box<dyn Fn(&str, &mut Window, &mut Context<TextInput>)>;
+type InputCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 pub struct TextInput {
     focus: FocusHandle,
@@ -77,19 +78,13 @@ impl TextInput {
         self.placeholder = placeholder.into();
     }
 
-    pub fn on_submit(
-        mut self,
-        handler: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Self {
-        self.on_submit = Some(Box::new(handler));
+    pub fn on_submit(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_submit = Some(Rc::new(handler));
         self
     }
 
-    pub fn on_change(
-        mut self,
-        handler: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Self {
-        self.on_change = Some(Box::new(handler));
+    pub fn on_change(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
         self
     }
 
@@ -271,10 +266,10 @@ impl TextInput {
                     self.insert_str("\n");
                     changed = true;
                 } else {
-                    let snapshot = self.value.clone();
-                    if let Some(cb) = self.on_submit.take() {
-                        cb(&snapshot, window, cx);
-                        self.on_submit = Some(cb);
+                    if let Some(cb) = self.on_submit.clone() {
+                        let snapshot = self.value.clone();
+                        // Defer callback until TextInput's mutable borrow is released.
+                        window.defer(cx, move |window, cx| cb(&snapshot, window, cx));
                     }
                     return;
                 }
@@ -318,11 +313,30 @@ impl TextInput {
                 }
             }
             _ => {
-                if let Some(ch) = event.keystroke.key_char.as_deref()
-                    && !ch.is_empty()
-                    && !ch.chars().all(char::is_control)
-                {
-                    self.insert_str(ch);
+                let inserted = event
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .filter(|ch| !ch.is_empty() && !ch.chars().all(char::is_control))
+                    .map(ToOwned::to_owned)
+                    .or_else(|| {
+                        if mods.control || mods.alt || mods.platform || mods.function {
+                            return None;
+                        }
+                        if key == "space" {
+                            return Some(" ".to_owned());
+                        }
+                        if key.chars().count() == 1 && !key.chars().all(char::is_control) {
+                            return Some(if mods.shift {
+                                key.to_uppercase()
+                            } else {
+                                key.to_owned()
+                            });
+                        }
+                        None
+                    });
+                if let Some(ch) = inserted {
+                    self.insert_str(&ch);
                     changed = true;
                 }
             }
@@ -335,10 +349,9 @@ impl TextInput {
     }
 
     fn emit_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let snapshot = self.value.clone();
-        if let Some(cb) = self.on_change.take() {
-            cb(&snapshot, window, cx);
-            self.on_change = Some(cb);
+        if let Some(cb) = self.on_change.clone() {
+            let snapshot = self.value.clone();
+            window.defer(cx, move |window, cx| cb(&snapshot, window, cx));
         }
     }
 

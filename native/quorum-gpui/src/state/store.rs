@@ -1,4 +1,6 @@
-use crate::state::catalog::{enabled_providers, models_for_provider};
+use crate::state::catalog::{
+    default_options_for_provider, default_visible_model, enabled_providers,
+};
 use crate::state::models::{
     Block, ChatSession, FsEntry, ImportEntry, Message, MessageUsage, PersistedData,
     ProviderOptions, ProviderStatus, QueuedMessage, RemoteHostStatus, SharedSession,
@@ -208,18 +210,22 @@ impl AppStore {
             .provider_defaults
             .get(&chosen_provider)
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_else(|| default_options_for_provider(&chosen_provider));
         if options.model.is_none() {
-            let models = models_for_provider(
+            options.model = default_visible_model(
                 &chosen_provider,
                 &self.statuses,
+                self.data
+                    .settings
+                    .custom_models
+                    .get(&chosen_provider)
+                    .map(Vec::as_slice),
                 &self.data.settings.hidden_models,
                 self.data.settings.show_older_models.unwrap_or(false),
             );
-            options.model = models.first().map(|m| m.id.clone());
         }
         if options.chat_mode.is_none() {
-            options.chat_mode = Some("agent".to_owned());
+            options.chat_mode = Some("coding".to_owned());
         }
 
         let resolved_cwd = cwd
