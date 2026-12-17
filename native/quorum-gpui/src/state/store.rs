@@ -2,10 +2,11 @@ use crate::state::catalog::{
     default_options_for_provider, default_visible_model, enabled_providers,
 };
 use crate::state::models::{
-    Block, ChatSession, FsEntry, ImportEntry, Message, MessageUsage, PersistedData,
-    ProviderOptions, ProviderStatus, QueuedMessage, RemoteHostStatus, SharedSession,
+    Block, ChatSession, CliUsage, FsEntry, ImportEntry, Message, MessageUsage, PersistedData,
+    ProviderOptions, ProviderStatus, QueuedMessage, RemoteHostStatus, SharedSession, ShellInfo,
     ThreeDProjectInfo, UsageReport, WorkflowDef,
 };
+use crate::ui::ansi::AnsiTerminalBuffer;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -47,12 +48,59 @@ pub struct ActiveRun {
     pub message_id: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct TerminalTab {
+    pub id: String,
+    pub title: String,
+    pub shell: Option<String>,
+    pub buffer: AnsiTerminalBuffer,
+    pub exited: bool,
+    pub exit_code: Option<i32>,
+    pub history: Vec<String>,
+    pub history_index: Option<usize>,
+}
+
+impl TerminalTab {
+    pub fn new(id: String, title: String, shell: Option<String>, scrollback: usize) -> Self {
+        Self {
+            id,
+            title,
+            shell,
+            buffer: AnsiTerminalBuffer::new(110, 24, scrollback),
+            exited: false,
+            exit_code: None,
+            history: Vec::new(),
+            history_index: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TerminalState {
     pub open: bool,
-    pub term_id: Option<String>,
-    pub output: String,
-    pub exited: bool,
+    pub tabs: Vec<TerminalTab>,
+    pub active_tab_id: Option<String>,
+    pub next_seq: usize,
+}
+
+impl TerminalState {
+    pub fn active_tab(&self) -> Option<&TerminalTab> {
+        let id = self.active_tab_id.as_deref()?;
+        self.tabs
+            .iter()
+            .find(|t| t.id == id)
+            .or_else(|| self.tabs.first())
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut TerminalTab> {
+        let id = self.active_tab_id.clone();
+        if let Some(target) = id
+            && let Some(pos) = self.tabs.iter().position(|t| t.id == target)
+        {
+            return self.tabs.get_mut(pos);
+        }
+        self.tabs.first_mut()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -69,6 +117,9 @@ pub struct UpdaterViewState {
     pub current_version: String,
     pub channel: String,
     pub latest_version: Option<String>,
+    pub progress: Option<f32>,
+    pub notes: Option<String>,
+    pub last_checked_at: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -82,6 +133,9 @@ pub struct AppStore {
     pub queued: HashMap<String, Vec<QueuedMessage>>,
     pub remote_host: RemoteHostStatus,
     pub usage_report: Option<UsageReport>,
+    pub codex_limits_at: u64,
+    pub cli_usage: HashMap<String, CliUsage>,
+    pub cli_usage_busy: HashSet<String>,
     pub updater: UpdaterViewState,
     pub threed_projects: Vec<ThreeDProjectInfo>,
     pub active_threed_id: Option<String>,
@@ -93,6 +147,7 @@ pub struct AppStore {
     pub import_modal_open: bool,
     pub import_entries: Vec<ImportEntry>,
     pub terminal_by_chat: HashMap<String, TerminalState>,
+    pub terminal_shells: Vec<ShellInfo>,
     pub files_cache: HashMap<String, Vec<FsEntry>>,
     pub git_changes: GitChangeState,
     pub collapsed_groups: HashSet<String>,
@@ -129,6 +184,9 @@ impl AppStore {
             queued: HashMap::new(),
             remote_host: RemoteHostStatus::default(),
             usage_report: None,
+            codex_limits_at: 0,
+            cli_usage: HashMap::new(),
+            cli_usage_busy: HashSet::new(),
             threed_projects: Vec::new(),
             active_threed_id: None,
             workflows: Vec::new(),
@@ -139,6 +197,7 @@ impl AppStore {
             import_modal_open: false,
             import_entries: Vec::new(),
             terminal_by_chat: HashMap::new(),
+            terminal_shells: Vec::new(),
             files_cache: HashMap::new(),
             git_changes: GitChangeState::default(),
             collapsed_groups: HashSet::new(),

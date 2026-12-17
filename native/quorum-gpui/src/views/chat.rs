@@ -6,18 +6,20 @@ use crate::state::catalog::{
     modes_for_provider, provider_meta,
 };
 use crate::state::models::{Message, SpeedTier};
-use crate::state::store::{format_ago, short_path};
+use crate::state::store::{SettingsTab, format_ago, now_ms, short_path};
+use crate::state::usage::{current_meters, fmt_compact_tokens, format_time_hm};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
 use crate::ui::icons::icon;
 use crate::ui::markdown::{render_block, render_compaction, render_usage_footer};
 use crate::ui::motion::{
     SPRING_SNAPPY, backdrop_in, chevron_indicator, msg_send_in, panel_slide_in, pop_in,
-    pulsing_text, run_beam, spring_phase,
+    pulsing_dot, pulsing_text, run_beam, spinning_icon, spring_phase,
 };
 use crate::ui::primitives::{
-    anchored_above_popover, btn, btn_ghost, btn_primary, composer_shell, h_divider, icon_btn,
-    island_float, toggle_pill_animated,
+    anchored_above_popover, anchored_above_right_popover, animated_progress_bar, btn, btn_ghost,
+    btn_primary, composer_shell, h_divider, icon_btn, island_float, status_dot,
+    toggle_pill_animated,
 };
 use gpui::{
     AnimationExt, AnyElement, BoxShadow, Context, FontWeight, SharedString, div, point, prelude::*,
@@ -44,6 +46,7 @@ struct ComposerMeta {
     text_only: bool,
     cwd_short: String,
     msg_count: usize,
+    chat_tokens: u64,
     running: bool,
     active_run_id: Option<String>,
     can_send: bool,
@@ -155,6 +158,13 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     let text_only = matches!(provider.as_str(), "ollama" | "local" | "api");
     let can_send = app.composer_has_text || !app.attachments.is_empty();
 
+    let chat_tokens: u64 = session
+        .messages
+        .iter()
+        .filter_map(|m| m.usage.as_ref())
+        .map(|u| u.input_tokens.unwrap_or(0) + u.output_tokens.unwrap_or(0))
+        .sum();
+
     let composer_meta = ComposerMeta {
         session_id: session_id.clone(),
         provider: provider.clone(),
@@ -173,6 +183,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         text_only,
         cwd_short: short_path(&session.cwd),
         msg_count: session.messages.len(),
+        chat_tokens,
         running,
         active_run_id,
         can_send,
@@ -555,9 +566,7 @@ fn render_composer_block(
                                             })
                                             .on_click(cx.listener(|this, _ev, _win, cx| {
                                                 let next = !this.chat_mode_popover_open;
-                                                this.model_picker_open = false;
-                                                this.mode_popover_open = false;
-                                                this.effort_popover_open = false;
+                                                this.clear_composer_popover_flags();
                                                 this.chat_mode_popover_open = next;
                                                 cx.notify();
                                             }))
@@ -646,9 +655,7 @@ fn render_composer_block(
                                                 })
                                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                                     let next = !this.mode_popover_open;
-                                                    this.model_picker_open = false;
-                                                    this.chat_mode_popover_open = false;
-                                                    this.effort_popover_open = false;
+                                                    this.clear_composer_popover_flags();
                                                     this.mode_popover_open = next;
                                                     cx.notify();
                                                 }))
@@ -696,9 +703,7 @@ fn render_composer_block(
                                             })
                                             .on_click(cx.listener(|this, _ev, _win, cx| {
                                                 let next = !this.effort_popover_open;
-                                                this.model_picker_open = false;
-                                                this.chat_mode_popover_open = false;
-                                                this.mode_popover_open = false;
+                                                this.clear_composer_popover_flags();
                                                 this.effort_popover_open = next;
                                                 cx.notify();
                                             }))
@@ -736,6 +741,14 @@ fn render_composer_block(
                                     .child(icon("fold-vertical", 14.0, theme.muted)),
                             )
                         })
+                        .when(
+                            app.store
+                                .data
+                                .settings
+                                .show_usage_in_composer
+                                .unwrap_or(true),
+                            |row| row.child(render_composer_usage_control(app, meta, cx)),
+                        )
                         .when_some(meta.active_run_id.clone(), |row, run_id| {
                             row.child(
                                 div()
@@ -794,6 +807,302 @@ fn render_composer_block(
                         ),
                 ),
         )
+        .into_any_element()
+}
+
+fn render_composer_usage_control(
+    app: &QuorumApp,
+    meta: &ComposerMeta,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let now = now_ms();
+    let provider = meta.provider.as_str();
+    let metered = matches!(provider, "claude" | "antigravity" | "codex");
+    let cli = app.store.cli_usage.get(provider);
+    let codex = app
+        .store
+        .usage_report
+        .as_ref()
+        .and_then(|r| r.codex_limits.as_ref());
+    let meters = current_meters(provider, cli, codex, now);
+    let busy = match provider {
+        "claude" | "antigravity" => app.store.cli_usage_busy.contains(provider),
+        "codex" => app.usage_loading,
+        _ => false,
+    };
+
+    let max_used = meters
+        .iter()
+        .filter(|m| !m.expired && m.used.is_finite())
+        .map(|m| m.used)
+        .fold(None, |acc: Option<f64>, val| {
+            Some(acc.map_or(val, |a| a.max(val)))
+        });
+    let show_used = provider == "claude";
+    let display_pct = max_used.map(|u| {
+        if show_used {
+            u.clamp(0.0, 100.0)
+        } else {
+            (100.0 - u).clamp(0.0, 100.0)
+        }
+    });
+    let mini_color = |used: f64| {
+        if used >= 85.0 {
+            theme.bad
+        } else if used >= 60.0 {
+            theme.warn
+        } else {
+            theme.accent
+        }
+    };
+    let pill_label = match display_pct {
+        Some(pct) => format!("{}%", pct.round() as u32),
+        None => format!("{} tok", fmt_compact_tokens(meta.chat_tokens)),
+    };
+    let prov_owned = meta.provider.clone();
+
+    div()
+        .relative()
+        .child(
+            btn_ghost(theme)
+                .id("composer-usage-btn")
+                .px(em(7.5))
+                .py(em(4.0))
+                .gap(em(5.5))
+                .bg(if app.usage_popover_open {
+                    theme.hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(theme.subtle)
+                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                    let next = !this.usage_popover_open;
+                    this.clear_composer_popover_flags();
+                    this.usage_popover_open = next;
+                    if next {
+                        this.refresh_limits_if_stale(&prov_owned, cx);
+                    }
+                    cx.notify();
+                }))
+                .child(icon("chart-no-axes-column", 13.0, theme.subtle))
+                .when_some(display_pct.zip(max_used), |row, (pct, used)| {
+                    row.child(div().w(em(28.0)).child(animated_progress_bar(
+                        "composer-mini-usage",
+                        theme,
+                        pct as f32,
+                        5.0,
+                        mini_color(used),
+                    )))
+                })
+                .child(div().text_size(em(10.5)).child(SharedString::from(pill_label))),
+        )
+        .when(app.usage_popover_open, |anchor| {
+            let prov_refresh = meta.provider.clone();
+            let stamp = if provider == "codex" {
+                (app.store.codex_limits_at > 0).then_some(app.store.codex_limits_at)
+            } else {
+                cli.filter(|c| c.at > 0).map(|c| c.at)
+            };
+
+            let card = island_float(theme)
+                .w(em(272.0))
+                .p(em(12.0))
+                .rounded(theme.radius)
+                .flex()
+                .flex_col()
+                .gap(em(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(em(8.0))
+                        .child(
+                            div()
+                                .text_size(em(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child("Nutzung & Limits"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .when(metered, |r| {
+                                    r.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(5.0))
+                                            .text_size(em(10.5))
+                                            .text_color(theme.subtle)
+                                            .child(if busy {
+                                                pulsing_dot(
+                                                    "comp-usage-live",
+                                                    theme.accent,
+                                                    em(6.0),
+                                                )
+                                                .into_any_element()
+                                            } else {
+                                                status_dot(theme.ok, em(6.0)).into_any_element()
+                                            })
+                                            .child("Live"),
+                                    )
+                                    .child(
+                                        icon_btn(theme, 22.0)
+                                            .id("comp-usage-refresh")
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.refresh_limits_force(&prov_refresh, cx);
+                                            }))
+                                            .child(if busy {
+                                                spinning_icon(
+                                                    "comp-usage-spin",
+                                                    "loader-circle",
+                                                    12.0,
+                                                    theme.accent,
+                                                )
+                                                .into_any_element()
+                                            } else {
+                                                icon("refresh-cw", 12.0, theme.subtle)
+                                            }),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(em(12.0))
+                        .text_color(theme.muted)
+                        .child(SharedString::from(format!(
+                            "Chat-Verbrauch: {} Token",
+                            fmt_compact_tokens(meta.chat_tokens)
+                        ))),
+                )
+                .children(meters.iter().enumerate().map(|(idx, m)| {
+                    let shown = if show_used {
+                        m.used
+                    } else {
+                        (100.0 - m.used).clamp(0.0, 100.0)
+                    };
+                    let pct_text = if m.expired {
+                        "Fenster abgelaufen".to_owned()
+                    } else {
+                        format!(
+                            "{}% {}",
+                            shown.round() as u32,
+                            if show_used { "verbraucht" } else { "übrig" }
+                        )
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(em(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(em(6.0))
+                                .text_size(em(11.5))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(SharedString::from(m.label.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(theme.muted)
+                                        .child(SharedString::from(pct_text)),
+                                ),
+                        )
+                        .when(!m.expired, |d| {
+                            d.child(animated_progress_bar(
+                                SharedString::from(format!("comp-meter-{idx}")),
+                                theme,
+                                shown as f32,
+                                5.5,
+                                mini_color(m.used),
+                            ))
+                        })
+                        .when_some(m.reset.clone(), |d, reset| {
+                            d.child(
+                                div()
+                                    .text_size(em(10.0))
+                                    .text_color(theme.subtle)
+                                    .child(SharedString::from(reset)),
+                            )
+                        })
+                }))
+                .when(meters.is_empty(), |col| {
+                    col.child(div().text_size(em(11.5)).text_color(theme.subtle).child(
+                        if busy {
+                            "Limits werden abgefragt …"
+                        } else {
+                            "Keine Kontingentdaten verfügbar. Token sind der gemessene Chat-Verbrauch."
+                        },
+                    ))
+                })
+                .when_some(cli.filter(|c| c.ok && c.partial), |col, c| {
+                    let suffix = c
+                        .partial_until
+                        .as_deref()
+                        .map(|u| format!(" (gedrosselt bis {u})"))
+                        .unwrap_or_default();
+                    col.child(
+                        div()
+                            .text_size(em(10.5))
+                            .text_color(theme.warn)
+                            .child(SharedString::from(format!(
+                                "Claude liefert Modell-Limits gerade nicht{suffix}."
+                            ))),
+                    )
+                })
+                .child(h_divider(theme))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(em(6.0))
+                        .child(div().text_size(em(10.0)).text_color(theme.subtle).child(
+                            SharedString::from(match stamp {
+                                Some(ts) => format!(
+                                    "Stand {} · {}",
+                                    format_time_hm(ts),
+                                    if provider == "codex" {
+                                        "alle 10 s"
+                                    } else {
+                                        "jede Min."
+                                    }
+                                ),
+                                None => "Verbrauch & Details".to_owned(),
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .id("comp-usage-open-settings")
+                                .cursor_pointer()
+                                .text_size(em(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent)
+                                .hover(|s| s.opacity(0.82))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.usage_popover_open = false;
+                                    this.open_settings(SettingsTab::Usage, cx);
+                                }))
+                                .child("Details →"),
+                        ),
+                )
+                .into_any_element();
+
+            anchor.child(anchored_above_right_popover("composer-usage-pop", card))
+        })
         .into_any_element()
 }
 

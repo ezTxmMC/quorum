@@ -130,6 +130,36 @@ pub fn panel_slide_in<E: Styled + IntoElement + 'static>(
     )
 }
 
+pub fn tab_enter<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> impl IntoElement {
+    element.with_animation(
+        id,
+        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+        |el, t| {
+            let clamped = t.clamp(0.0, 1.0);
+            el.opacity(clamped).pt(em(8.0 * (1.0 - clamped)))
+        },
+    )
+}
+
+pub fn bar_grow<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    target_height: f32,
+    element: E,
+) -> impl IntoElement {
+    element.with_animation(
+        id,
+        Animation::new(Duration::from_millis(360)).with_easing(ease_out_quint()),
+        move |el, t| {
+            let clamped = t.clamp(0.0, 1.0);
+            el.h(em((target_height * clamped).max(2.0)))
+                .opacity(0.35 + 0.65 * clamped)
+        },
+    )
+}
+
 pub fn pulsing_dot(id: impl Into<ElementId>, color: Hsla, size: Rems) -> impl IntoElement {
     div()
         .w(size)

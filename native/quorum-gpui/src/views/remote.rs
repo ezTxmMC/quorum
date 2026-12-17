@@ -5,10 +5,10 @@ use crate::state::store::SettingsTab;
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::motion::pop_in;
+use crate::ui::motion::{pop_in, tab_enter};
 use crate::ui::primitives::{
-    badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, icon_btn_danger, island_float,
-    section_card, status_dot,
+    SegmentedOption, badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, icon_btn_danger,
+    island_float, section_card, segmented_slider, status_dot,
 };
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 use serde_json::Value;
@@ -173,11 +173,23 @@ pub fn render_remote_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         .child("Android-App laden"),
                 ),
         )
-        .child(if sub == RemoteSubTab::Client {
-            render_client_workspace(app, cx)
-        } else {
-            render_host_live_panel(app, cx)
-        })
+        .child(tab_enter(
+            (
+                "remote-sub-body",
+                if sub == RemoteSubTab::Client {
+                    0_usize
+                } else {
+                    1_usize
+                },
+            ),
+            div().flex_1().min_h_0().w_full().flex().flex_col().child(
+                if sub == RemoteSubTab::Client {
+                    render_client_workspace(app, cx)
+                } else {
+                    render_host_live_panel(app, cx)
+                },
+            ),
+        ))
         .into_any_element()
 }
 
@@ -242,68 +254,42 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                         .child("Mit anderem Quorum Desktop verbinden"),
                                 ),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(em(6.0))
-                                .child(
-                                    btn(theme)
-                                        .id("rc-mode-direct")
-                                        .bg(if conn_mode == RemoteConnMode::Direct {
-                                            theme.accent_soft
+                        .child(div().w(em(320.0)).child({
+                            let entity_conn = cx.entity().downgrade();
+                            segmented_slider(
+                                "rc-conn-slider",
+                                theme,
+                                vec![
+                                    SegmentedOption {
+                                        id: "rc-mode-direct",
+                                        label: tr(lang, "Direkt (LAN)").into(),
+                                        icon: Some("wifi"),
+                                        dot: None,
+                                    },
+                                    SegmentedOption {
+                                        id: "rc-mode-relay",
+                                        label: tr(lang, "Relay-Server").into(),
+                                        icon: Some("globe"),
+                                        dot: None,
+                                    },
+                                ],
+                                if conn_mode == RemoteConnMode::Direct {
+                                    0
+                                } else {
+                                    1
+                                },
+                                move |idx, _win, cx| {
+                                    let _ = entity_conn.update(cx, |app, cx| {
+                                        app.remote_ui.conn_mode = if idx == 0 {
+                                            RemoteConnMode::Direct
                                         } else {
-                                            theme.surface
-                                        })
-                                        .text_color(if conn_mode == RemoteConnMode::Direct {
-                                            theme.accent
-                                        } else {
-                                            theme.muted
-                                        })
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.remote_ui.conn_mode = RemoteConnMode::Direct;
-                                            cx.notify();
-                                        }))
-                                        .child(icon(
-                                            "wifi",
-                                            13.0,
-                                            if conn_mode == RemoteConnMode::Direct {
-                                                theme.accent
-                                            } else {
-                                                theme.subtle
-                                            },
-                                        ))
-                                        .child(tr(lang, "Direkt (LAN)")),
-                                )
-                                .child(
-                                    btn(theme)
-                                        .id("rc-mode-relay")
-                                        .bg(if conn_mode == RemoteConnMode::Relay {
-                                            theme.accent_soft
-                                        } else {
-                                            theme.surface
-                                        })
-                                        .text_color(if conn_mode == RemoteConnMode::Relay {
-                                            theme.accent
-                                        } else {
-                                            theme.muted
-                                        })
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.remote_ui.conn_mode = RemoteConnMode::Relay;
-                                            cx.notify();
-                                        }))
-                                        .child(icon(
-                                            "globe",
-                                            13.0,
-                                            if conn_mode == RemoteConnMode::Relay {
-                                                theme.accent
-                                            } else {
-                                                theme.subtle
-                                            },
-                                        ))
-                                        .child(tr(lang, "Relay-Server")),
-                                ),
-                        )
+                                            RemoteConnMode::Relay
+                                        };
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                        }))
                         .when(conn_mode == RemoteConnMode::Direct, |d| {
                             d.child(
                                 div()

@@ -233,12 +233,25 @@ pub struct TerminalSettings {
     pub font_family: Option<String>,
     #[serde(default)]
     pub font_size: Option<f32>,
+    #[serde(default)]
+    pub line_height: Option<f32>,
+    #[serde(default)]
+    pub cursor_style: Option<String>,
+    #[serde(default)]
+    pub cursor_blink: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
     pub scrollback: Option<u64>,
     #[serde(default)]
     pub shell: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ShellInfo {
+    pub id: String,
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -602,12 +615,66 @@ pub struct UsageDay {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RateWindow {
+    #[serde(default)]
+    pub used_percent: f64,
+    #[serde(default)]
+    pub window_minutes: u64,
+    #[serde(default)]
+    pub resets_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CodexLimits {
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub primary: Option<RateWindow>,
+    #[serde(default)]
+    pub secondary: Option<RateWindow>,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageMeter {
+    pub label: String,
+    pub percent: f64,
+    #[serde(default)]
+    pub reset: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliUsage {
+    pub provider: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub meters: Vec<UsageMeter>,
+    #[serde(default)]
+    pub raw: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub at: u64,
+    #[serde(default)]
+    pub partial: bool,
+    #[serde(default)]
+    pub partial_until: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageReport {
     #[serde(default)]
     pub days: Vec<UsageDay>,
     #[serde(default)]
-    pub codex_limits: Option<Value>,
+    pub codex_limits: Option<CodexLimits>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

@@ -1,3 +1,4 @@
+pub mod ansi;
 pub mod brand;
 pub mod icons;
 pub mod markdown;

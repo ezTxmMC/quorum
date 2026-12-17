@@ -2,16 +2,21 @@ use crate::app::QuorumApp;
 use crate::i18n::{Lang, tr};
 use crate::state::catalog::{ordered_providers, provider_meta};
 use crate::state::store::{Route, SettingsTab};
+use crate::state::usage::format_time_hm;
 use crate::theme::{ACCENT_PRESETS, Theme, ThemeMode, em, rgb_u32, with_alpha};
+use crate::ui::ansi::{TERMINAL_THEMES, resolve_terminal_theme};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::markdown::fmt_tokens;
-use crate::ui::motion::{backdrop_in, pop_in, spinning_icon};
-use crate::ui::primitives::{
-    badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, island_float, section_card,
-    toggle_switch_animated,
+use crate::ui::motion::{
+    SPRING_SNAPPY, backdrop_in, blinking_caret, pop_in, spinning_icon, spring_scalar, tab_enter,
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, relative};
+use crate::ui::primitives::{
+    SegmentedOption, animated_progress_bar, badge, btn, btn_danger, btn_ghost, btn_primary,
+    icon_btn, island_float, section_card, segmented_slider, toggle_switch_animated,
+};
+use gpui::{
+    AnimationExt, AnyElement, Context, FontWeight, SharedString, div, prelude::*, relative,
+};
 
 struct SearchEntry {
     tab: SettingsTab,
@@ -101,6 +106,11 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
         ),
         (SettingsTab::Updates, "sparkles", tr(lang, "Updates")),
     ];
+
+    let active_tab_idx = tabs
+        .iter()
+        .position(|(tab, _, _)| *tab == active_tab)
+        .unwrap_or(0);
 
     let search_hits: Vec<&SearchEntry> = if search_query.is_empty() {
         Vec::new()
@@ -237,51 +247,97 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                         )
                                     })
                                     .when(search_query.is_empty(), |nav| {
-                                        nav.children(tabs.into_iter().map(|(tab, ico, label)| {
-                                            let selected = tab == active_tab;
+                                        let active_bg = theme.active;
+                                        let accent = theme.accent;
+                                        let max_idx = tabs.len().saturating_sub(1) as f32;
+                                        nav.child(
                                             div()
-                                                .id(SharedString::from(format!("set-tab-{label}")))
+                                                .relative()
                                                 .w_full()
-                                                .px(em(9.0))
-                                                .py(em(7.0))
-                                                .rounded(theme.radius_sm)
                                                 .flex()
-                                                .items_center()
-                                                .gap(em(8.0))
-                                                .cursor_pointer()
-                                                .bg(if selected {
-                                                    theme.active
-                                                } else {
-                                                    gpui::transparent_black()
-                                                })
-                                                .text_size(em(12.5))
-                                                .font_weight(if selected {
-                                                    FontWeight::MEDIUM
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(if selected {
-                                                    theme.text
-                                                } else {
-                                                    theme.muted
-                                                })
-                                                .hover(|s| s.bg(theme.hover).text_color(theme.text))
-                                                .on_click(cx.listener(
-                                                    move |this, _ev, _win, cx| {
-                                                        this.open_settings(tab, cx);
+                                                .flex_col()
+                                                .gap(em(2.0))
+                                                .child(
+                                                    div()
+                                                        .absolute()
+                                                        .left_0()
+                                                        .right_0()
+                                                        .h(em(32.0))
+                                                        .rounded(theme.radius_sm)
+                                                        .bg(active_bg)
+                                                        .child(
+                                                            div()
+                                                                .absolute()
+                                                                .left(em(0.0))
+                                                                .top(em(7.0))
+                                                                .bottom(em(7.0))
+                                                                .w(em(2.5))
+                                                                .rounded_full()
+                                                                .bg(accent),
+                                                        )
+                                                        .with_spring(
+                                                            "settings-nav-pill",
+                                                            spring_scalar(
+                                                                SPRING_SNAPPY,
+                                                                active_tab_idx as f32,
+                                                            ),
+                                                            move |pill, pos| {
+                                                                let y = pos
+                                                                    .clamp(-0.08, max_idx + 0.08)
+                                                                    * 34.0;
+                                                                pill.top(em(y))
+                                                            },
+                                                        ),
+                                                )
+                                                .children(tabs.into_iter().map(
+                                                    |(tab, ico, label)| {
+                                                        let selected = tab == active_tab;
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "set-tab-{label}"
+                                                            )))
+                                                            .relative()
+                                                            .w_full()
+                                                            .h(em(32.0))
+                                                            .px(em(10.0))
+                                                            .rounded(theme.radius_sm)
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(em(8.0))
+                                                            .cursor_pointer()
+                                                            .text_size(em(12.5))
+                                                            .font_weight(if selected {
+                                                                FontWeight::MEDIUM
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            })
+                                                            .text_color(if selected {
+                                                                theme.text
+                                                            } else {
+                                                                theme.muted
+                                                            })
+                                                            .hover(|s| {
+                                                                s.bg(with_alpha(theme.hover, 0.70))
+                                                                    .text_color(theme.text)
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _ev, _win, cx| {
+                                                                    this.open_settings(tab, cx);
+                                                                },
+                                                            ))
+                                                            .child(icon(
+                                                                ico,
+                                                                14.0,
+                                                                if selected {
+                                                                    theme.accent
+                                                                } else {
+                                                                    theme.subtle
+                                                                },
+                                                            ))
+                                                            .child(label)
                                                     },
-                                                ))
-                                                .child(icon(
-                                                    ico,
-                                                    14.0,
-                                                    if selected {
-                                                        theme.accent
-                                                    } else {
-                                                        theme.subtle
-                                                    },
-                                                ))
-                                                .child(label)
-                                        }))
+                                                )),
+                                        )
                                     }),
                             )
                             .child(
@@ -316,15 +372,22 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                     .flex()
                                     .flex_col()
                                     .gap(em(18.0))
-                                    .child(match active_tab {
-                                        SettingsTab::General => render_general_tab(app, cx),
-                                        SettingsTab::Chat => render_chat_tab(app, cx),
-                                        SettingsTab::Providers => render_providers_tab(app, cx),
-                                        SettingsTab::Terminal => render_terminal_tab(app, cx),
-                                        SettingsTab::Remote => render_remote_settings_tab(app, cx),
-                                        SettingsTab::Usage => render_usage_tab(app, cx),
-                                        SettingsTab::Updates => render_updates_tab(app, cx),
-                                    }),
+                                    .child(tab_enter(
+                                        ("settings-tab-body", active_tab_idx),
+                                        div().w_full().child(match active_tab {
+                                            SettingsTab::General => render_general_tab(app, cx),
+                                            SettingsTab::Chat => render_chat_tab(app, cx),
+                                            SettingsTab::Providers => render_providers_tab(app, cx),
+                                            SettingsTab::Terminal => render_terminal_tab(app, cx),
+                                            SettingsTab::Remote => {
+                                                render_remote_settings_tab(app, cx)
+                                            }
+                                            SettingsTab::Usage => {
+                                                crate::views::usage::render_usage_tab(app, cx)
+                                            }
+                                            SettingsTab::Updates => render_updates_tab(app, cx),
+                                        }),
+                                    )),
                             )
                             .child(
                                 icon_btn(theme, 28.0)
@@ -383,9 +446,12 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
     let shortcuts = [
         ("Strg+B", "Seitenleiste ein-/ausblenden"),
         ("Strg+N", "Neuer Chat"),
+        ("Strg+`", "Terminal des Chats"),
         ("Strg+,", "Einstellungen öffnen"),
         ("Esc", "Dialog oder Menü schließen"),
     ];
+    let entity_theme = cx.entity().downgrade();
+    let entity_lang = cx.entity().downgrade();
 
     div()
         .flex()
@@ -410,87 +476,33 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                 .flex()
                                 .flex_col()
                                 .child(field_caption(theme, "Theme"))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .p(em(2.0))
-                                        .rounded(theme.radius_sm)
-                                        .bg(with_alpha(theme.base, 0.60))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .flex()
-                                        .gap(em(2.0))
-                                        .child(
-                                            div()
-                                                .id("set-theme-dark")
-                                                .flex_1()
-                                                .py(em(6.0))
-                                                .rounded(em(5.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .gap(em(6.0))
-                                                .cursor_pointer()
-                                                .text_size(em(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .bg(if is_dark {
-                                                    theme.overlay
-                                                } else {
-                                                    gpui::transparent_black()
-                                                })
-                                                .text_color(if is_dark {
-                                                    theme.text
-                                                } else {
-                                                    theme.subtle
-                                                })
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.set_theme_mode("dark", cx);
-                                                }))
-                                                .child(icon(
-                                                    "moon",
-                                                    13.0,
-                                                    if is_dark { theme.text } else { theme.subtle },
-                                                ))
-                                                .child(tr(lang, "Dunkel")),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("set-theme-light")
-                                                .flex_1()
-                                                .py(em(6.0))
-                                                .rounded(em(5.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .gap(em(6.0))
-                                                .cursor_pointer()
-                                                .text_size(em(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .bg(if !is_dark {
-                                                    theme.overlay
-                                                } else {
-                                                    gpui::transparent_black()
-                                                })
-                                                .text_color(if !is_dark {
-                                                    theme.text
-                                                } else {
-                                                    theme.subtle
-                                                })
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.set_theme_mode("light", cx);
-                                                }))
-                                                .child(icon(
-                                                    "sun",
-                                                    13.0,
-                                                    if !is_dark {
-                                                        theme.text
-                                                    } else {
-                                                        theme.subtle
-                                                    },
-                                                ))
-                                                .child(tr(lang, "Hell")),
-                                        ),
-                                ),
+                                .child(segmented_slider(
+                                    "set-theme-slider",
+                                    theme,
+                                    vec![
+                                        SegmentedOption {
+                                            id: "theme-dark",
+                                            label: tr(lang, "Dunkel").into(),
+                                            icon: Some("moon"),
+                                            dot: None,
+                                        },
+                                        SegmentedOption {
+                                            id: "theme-light",
+                                            label: tr(lang, "Hell").into(),
+                                            icon: Some("sun"),
+                                            dot: None,
+                                        },
+                                    ],
+                                    if is_dark { 0 } else { 1 },
+                                    move |idx, _win, cx| {
+                                        let _ = entity_theme.update(cx, |app, cx| {
+                                            app.set_theme_mode(
+                                                if idx == 0 { "dark" } else { "light" },
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                )),
                         )
                         .child(
                             div()
@@ -498,71 +510,33 @@ fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                 .flex()
                                 .flex_col()
                                 .child(field_caption(theme, tr(lang, "Sprache")))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .p(em(2.0))
-                                        .rounded(theme.radius_sm)
-                                        .bg(with_alpha(theme.base, 0.60))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .flex()
-                                        .gap(em(2.0))
-                                        .child(
-                                            div()
-                                                .id("set-lang-de")
-                                                .flex_1()
-                                                .py(em(6.0))
-                                                .rounded(em(5.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .text_size(em(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .bg(if lang == Lang::De {
-                                                    theme.overlay
-                                                } else {
-                                                    gpui::transparent_black()
-                                                })
-                                                .text_color(if lang == Lang::De {
-                                                    theme.text
-                                                } else {
-                                                    theme.subtle
-                                                })
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.set_language(Lang::De, cx);
-                                                }))
-                                                .child("Deutsch"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("set-lang-en")
-                                                .flex_1()
-                                                .py(em(6.0))
-                                                .rounded(em(5.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .text_size(em(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .bg(if lang == Lang::En {
-                                                    theme.overlay
-                                                } else {
-                                                    gpui::transparent_black()
-                                                })
-                                                .text_color(if lang == Lang::En {
-                                                    theme.text
-                                                } else {
-                                                    theme.subtle
-                                                })
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.set_language(Lang::En, cx);
-                                                }))
-                                                .child("English"),
-                                        ),
-                                ),
+                                .child(segmented_slider(
+                                    "set-lang-slider",
+                                    theme,
+                                    vec![
+                                        SegmentedOption {
+                                            id: "lang-de",
+                                            label: "Deutsch".into(),
+                                            icon: None,
+                                            dot: None,
+                                        },
+                                        SegmentedOption {
+                                            id: "lang-en",
+                                            label: "English".into(),
+                                            icon: None,
+                                            dot: None,
+                                        },
+                                    ],
+                                    if lang == Lang::De { 0 } else { 1 },
+                                    move |idx, _win, cx| {
+                                        let _ = entity_lang.update(cx, |app, cx| {
+                                            app.set_language(
+                                                if idx == 0 { Lang::De } else { Lang::En },
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                )),
                         ),
                 )
                 .child(
@@ -975,24 +949,166 @@ fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
 
 fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
-    let font_size = app.store.data.settings.terminal.font_size.unwrap_or(13.0);
+    let ts = &app.store.data.settings.terminal;
+    let font_size = ts.font_size.unwrap_or(13.0);
+    let line_height = ts.line_height.unwrap_or(1.35);
+    let active_theme_id = ts.theme.as_deref().unwrap_or("app");
+    let cursor_style = ts.cursor_style.as_deref().unwrap_or("block");
+    let cursor_blink = ts.cursor_blink.unwrap_or(true);
+    let active_shell = ts.shell.as_deref().unwrap_or("");
+    let resolved = resolve_terminal_theme(Some(active_theme_id), theme);
+    let cursor_idx = match cursor_style {
+        "bar" => 1,
+        "underline" => 2,
+        _ => 0,
+    };
+    let shells = app.store.terminal_shells.clone();
+    let shell_display = shells
+        .iter()
+        .find(|s| s.path == active_shell)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| {
+            if active_shell.is_empty() {
+                "System-Standard".to_owned()
+            } else {
+                active_shell
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(active_shell)
+                    .to_owned()
+            }
+        });
+    let entity_cursor = cx.entity().downgrade();
 
     div()
         .flex()
         .flex_col()
         .gap(em(16.0))
-        .child(tab_header(
-            theme,
-            tr(app.lang, "Terminal"),
-            "Shell-Programm und Darstellung des integrierten Chat-Terminals.",
-        ))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(em(12.0))
+                .child(tab_header(
+                    theme,
+                    tr(app.lang, "Terminal"),
+                    "Shell-Auswahl, Farbschema, Schrift und Cursor für alle Chat-Terminals.",
+                ))
+                .child(
+                    btn_ghost(theme)
+                        .id("term-reset-defaults")
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.store.data.settings.terminal =
+                                crate::state::models::TerminalSettings::default();
+                            this.settings_shell_input.update(cx, |i, cx| i.clear(cx));
+                            this.store.mark_dirty();
+                            this.set_toast("Terminal-Einstellungen zurückgesetzt.", cx);
+                        }))
+                        .child(icon("rotate-ccw", 12.5, theme.muted))
+                        .child("Zurücksetzen"),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .p(em(14.0))
+                .rounded(theme.radius_lg)
+                .bg(resolved.bg)
+                .border_1()
+                .border_color(theme.border_strong)
+                .font_family("JetBrains Mono")
+                .text_size(em(font_size))
+                .line_height(em(font_size * line_height))
+                .text_color(resolved.fg)
+                .flex()
+                .flex_col()
+                .gap(em(2.0))
+                .child(
+                    div()
+                        .mb(em(4.0))
+                        .text_size(em(10.5))
+                        .opacity(0.60)
+                        .child(SharedString::from(shell_display)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(div().text_color(resolved.ansi[2]).child("user@quorum"))
+                        .child(":")
+                        .child(div().text_color(resolved.ansi[4]).child("~/projekt"))
+                        .child("$ git status"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(8.0))
+                        .child(div().text_color(resolved.ansi[1]).child("modified:"))
+                        .child("src/shell/terminal.rs"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(6.0))
+                        .child(div().text_color(resolved.ansi[3]).child("warning:"))
+                        .child("2 files changed")
+                        .child(render_preview_cursor(
+                            cursor_style,
+                            cursor_blink,
+                            resolved.cursor,
+                            font_size,
+                        )),
+                ),
+        )
         .child(
             section_card(theme)
                 .child(card_title(
                     theme,
-                    "Shell & Schriftgröße",
-                    Some("Gilt für das integrierte Chat-Terminal."),
+                    "Shell",
+                    Some("Wähle eine erkannte Shell oder gib einen eigenen Pfad an."),
                 ))
+                .when(!shells.is_empty(), |card| {
+                    card.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(em(6.0))
+                            .child(shell_chip(
+                                theme,
+                                "term-shell-sys",
+                                "System-Standard",
+                                active_shell.is_empty(),
+                                cx.listener(|this, _ev, _win, cx| {
+                                    this.store.data.settings.terminal.shell = None;
+                                    this.settings_shell_input.update(cx, |i, cx| i.clear(cx));
+                                    this.store.mark_dirty();
+                                    cx.notify();
+                                }),
+                            ))
+                            .children(shells.into_iter().map(|sh| {
+                                let selected = active_shell == sh.path;
+                                let path_owned = sh.path.clone();
+                                shell_chip(
+                                    theme,
+                                    SharedString::from(format!("term-shell-{}", sh.id)),
+                                    SharedString::from(sh.name),
+                                    selected,
+                                    cx.listener(move |this, _ev, _win, cx| {
+                                        this.store.data.settings.terminal.shell =
+                                            Some(path_owned.clone());
+                                        this.settings_shell_input.update(cx, |i, cx| {
+                                            i.set_text(path_owned.clone(), cx);
+                                        });
+                                        this.store.mark_dirty();
+                                        cx.notify();
+                                    }),
+                                )
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -1007,55 +1123,370 @@ fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         this.settings_shell_input.read(cx).text().trim().to_owned();
                                     this.store.data.settings.terminal.shell =
                                         if val.is_empty() { None } else { Some(val) };
-                                    this.store.dirty_profile = true;
+                                    this.store.mark_dirty();
                                     this.set_toast("Terminal-Shell gespeichert.", cx);
                                 }))
                                 .child("Speichern"),
                         ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(8.0))
-                        .child(div().text_size(em(12.5)).text_color(theme.muted).child(
-                            SharedString::from(format!("Schriftgröße: {font_size:.1} px")),
-                        ))
-                        .child(
-                            icon_btn(theme, 28.0)
-                                .id("term-font-minus")
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.surface)
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    let cur =
-                                        this.store.data.settings.terminal.font_size.unwrap_or(13.0);
-                                    this.store.data.settings.terminal.font_size =
-                                        Some((cur - 0.5).max(10.0));
-                                    this.store.dirty_profile = true;
-                                    cx.notify();
-                                }))
-                                .child(icon("minus", 13.0, theme.text)),
-                        )
-                        .child(
-                            icon_btn(theme, 28.0)
-                                .id("term-font-plus")
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.surface)
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    let cur =
-                                        this.store.data.settings.terminal.font_size.unwrap_or(13.0);
-                                    this.store.data.settings.terminal.font_size =
-                                        Some((cur + 0.5).min(22.0));
-                                    this.store.dirty_profile = true;
-                                    cx.notify();
-                                }))
-                                .child(icon("plus", 13.0, theme.text)),
-                        ),
                 ),
         )
+        .child(
+            section_card(theme)
+                .child(card_title(
+                    theme,
+                    "Farbschema",
+                    Some("Wird live im Terminal-Drawer übernommen."),
+                ))
+                .child({
+                    let mut entries: Vec<(&'static str, &'static str, gpui::Hsla, gpui::Hsla)> =
+                        vec![("app", "App", theme.base, theme.text)];
+                    for pal in TERMINAL_THEMES {
+                        entries.push((
+                            pal.id,
+                            pal.label,
+                            rgb_u32(pal.background).into(),
+                            rgb_u32(pal.foreground).into(),
+                        ));
+                    }
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(em(8.0))
+                        .children(entries.chunks(4).map(|row| {
+                            div().w_full().flex().gap(em(8.0)).children(row.iter().map(
+                                |&(id, label, bg, fg)| {
+                                    let selected = active_theme_id == id;
+                                    div()
+                                        .id(SharedString::from(format!("term-theme-{id}")))
+                                        .flex_1()
+                                        .px(em(10.0))
+                                        .py(em(8.0))
+                                        .rounded(theme.radius_sm)
+                                        .bg(bg)
+                                        .border_1()
+                                        .border_color(if selected {
+                                            theme.accent
+                                        } else {
+                                            theme.border
+                                        })
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(11.5))
+                                        .text_color(fg)
+                                        .cursor_pointer()
+                                        .hover(|s| s.border_color(theme.accent))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.store.data.settings.terminal.theme =
+                                                Some(id.to_owned());
+                                            this.store.mark_dirty();
+                                            cx.notify();
+                                        }))
+                                        .child(label)
+                                },
+                            ))
+                        }))
+                }),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title(theme, "Schrift & Cursor", None))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .gap(em(16.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(em(6.0))
+                                .child(field_caption(theme, "Cursor-Stil"))
+                                .child(segmented_slider(
+                                    "term-cursor-slider",
+                                    theme,
+                                    vec![
+                                        SegmentedOption {
+                                            id: "cur-block",
+                                            label: "Block".into(),
+                                            icon: None,
+                                            dot: None,
+                                        },
+                                        SegmentedOption {
+                                            id: "cur-bar",
+                                            label: "Strich".into(),
+                                            icon: None,
+                                            dot: None,
+                                        },
+                                        SegmentedOption {
+                                            id: "cur-under",
+                                            label: "Unterstrich".into(),
+                                            icon: None,
+                                            dot: None,
+                                        },
+                                    ],
+                                    cursor_idx,
+                                    move |idx, _win, cx| {
+                                        let _ = entity_cursor.update(cx, |app, cx| {
+                                            let style = match idx {
+                                                1 => "bar",
+                                                2 => "underline",
+                                                _ => "block",
+                                            };
+                                            app.store.data.settings.terminal.cursor_style =
+                                                Some(style.to_owned());
+                                            app.store.mark_dirty();
+                                            cx.notify();
+                                        });
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(em(8.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(em(12.0))
+                                                .text_color(theme.muted)
+                                                .child(SharedString::from(format!(
+                                                    "Schriftgröße: {font_size:.1} px"
+                                                ))),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap(em(4.0))
+                                                .child(
+                                                    icon_btn(theme, 26.0)
+                                                        .id("term-font-minus")
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .bg(theme.surface)
+                                                        .on_click(cx.listener(
+                                                            |this, _ev, _win, cx| {
+                                                                let cur = this
+                                                                    .store
+                                                                    .data
+                                                                    .settings
+                                                                    .terminal
+                                                                    .font_size
+                                                                    .unwrap_or(13.0);
+                                                                this.store
+                                                                    .data
+                                                                    .settings
+                                                                    .terminal
+                                                                    .font_size =
+                                                                    Some((cur - 0.5).max(9.0));
+                                                                this.store.mark_dirty();
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(icon("minus", 12.0, theme.text)),
+                                                )
+                                                .child(
+                                                    icon_btn(theme, 26.0)
+                                                        .id("term-font-plus")
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .bg(theme.surface)
+                                                        .on_click(cx.listener(
+                                                            |this, _ev, _win, cx| {
+                                                                let cur = this
+                                                                    .store
+                                                                    .data
+                                                                    .settings
+                                                                    .terminal
+                                                                    .font_size
+                                                                    .unwrap_or(13.0);
+                                                                this.store
+                                                                    .data
+                                                                    .settings
+                                                                    .terminal
+                                                                    .font_size =
+                                                                    Some((cur + 0.5).min(22.0));
+                                                                this.store.mark_dirty();
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(icon("plus", 12.0, theme.text)),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(em(12.0))
+                                                .text_color(theme.muted)
+                                                .child(SharedString::from(format!(
+                                                    "Zeilenhöhe: {line_height:.2}"
+                                                ))),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap(em(4.0))
+                                                .child(
+                                                    icon_btn(theme, 26.0)
+                                                        .id("term-lh-minus")
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .bg(theme.surface)
+                                                        .on_click(cx.listener(
+                                                            |this, _ev, _win, cx| {
+                                                                let cur = this
+                                                                    .store
+                                                                    .data
+                                                                    .settings
+                                                                    .terminal
+                                                                    .line_height
+                                                                    .unwrap_or(1.35);
+                                                                this.store
+                                                                    .data
+                                                                    .settings
+                                                                    .terminal
+                                                                    .line_height =
+                                                                    Some((cur - 0.05).max(1.0));
+                                                                this.store.mark_dirty();
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(icon("minus", 12.0, theme.text)),
+                                                )
+                                                .child(
+                                                    icon_btn(theme, 26.0)
+                                                        .id("term-lh-plus")
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .bg(theme.surface)
+                                                        .on_click(cx.listener(
+                                                            |this, _ev, _win, cx| {
+                                                                let cur = this
+                                                                    .store
+                                                                    .data
+                                                                    .settings
+                                                                    .terminal
+                                                                    .line_height
+                                                                    .unwrap_or(1.35);
+                                                                this.store
+                                                                    .data
+                                                                    .settings
+                                                                    .terminal
+                                                                    .line_height =
+                                                                    Some((cur + 0.05).min(1.8));
+                                                                this.store.mark_dirty();
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(icon("plus", 12.0, theme.text)),
+                                                ),
+                                        ),
+                                ),
+                        ),
+                )
+                .child(inline_toggle(
+                    theme,
+                    "set-term-blink",
+                    "Blinkender Cursor",
+                    "Lässt den Eingabe-Cursor im Terminal sanft pulsieren.",
+                    cursor_blink,
+                    false,
+                    cx.listener(|this, _ev, _win, cx| {
+                        let next = !this
+                            .store
+                            .data
+                            .settings
+                            .terminal
+                            .cursor_blink
+                            .unwrap_or(true);
+                        this.store.data.settings.terminal.cursor_blink = Some(next);
+                        this.store.mark_dirty();
+                        cx.notify();
+                    }),
+                )),
+        )
         .into_any_element()
+}
+
+fn shell_chip(
+    theme: &Theme,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .px(em(10.0))
+        .py(em(5.0))
+        .rounded_full()
+        .border_1()
+        .border_color(if selected { theme.accent } else { theme.border })
+        .bg(if selected {
+            theme.accent_soft
+        } else {
+            with_alpha(theme.base, 0.55)
+        })
+        .text_size(em(11.5))
+        .font_weight(if selected {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(if selected { theme.text } else { theme.muted })
+        .cursor_pointer()
+        .hover(|s| s.border_color(theme.border_strong).text_color(theme.text))
+        .on_click(on_click)
+        .child(label.into())
+        .into_any_element()
+}
+
+fn render_preview_cursor(
+    style: &str,
+    blink: bool,
+    color: gpui::Hsla,
+    font_size: f32,
+) -> AnyElement {
+    if style == "bar" {
+        if blink {
+            return blinking_caret("term-prev-caret-bar", color).into_any_element();
+        }
+        return div()
+            .w(em(2.0))
+            .h(em(font_size * 1.1))
+            .bg(color)
+            .into_any_element();
+    }
+    let (w, h) = if style == "underline" {
+        (font_size * 0.6, 2.0)
+    } else {
+        (font_size * 0.55, font_size * 1.08)
+    };
+    let block = div().w(em(w)).h(em(h)).rounded(em(1.5)).bg(color);
+    if blink {
+        return block
+            .with_animation(
+                "term-prev-caret-block",
+                gpui::Animation::new(std::time::Duration::from_millis(1060))
+                    .repeat()
+                    .with_easing(gpui::pulsating_between(0.2, 1.0))
+                    .with_max_fps(20.0),
+                |el, alpha| el.opacity(alpha.clamp(0.2, 1.0)),
+            )
+            .into_any_element();
+    }
+    block.into_any_element()
 }
 
 fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -1268,31 +1699,36 @@ fn render_remote_settings_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
         .into_any_element()
 }
 
-fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
-    let report = app.store.usage_report.as_ref();
-    let days = report.map(|r| r.days.as_slice()).unwrap_or(&[]);
-
-    let (claude_14, codex_14, kimi_14): (u64, u64, u64) = days.iter().fold((0, 0, 0), |acc, d| {
-        (
-            acc.0 + d.claude.input + d.claude.output,
-            acc.1 + d.codex.input + d.codex.output,
-            acc.2 + d.kimi.input + d.kimi.output,
-        )
-    });
-    let max_day = days
-        .iter()
-        .map(|d| {
-            d.claude.input
-                + d.claude.output
-                + d.codex.input
-                + d.codex.output
-                + d.kimi.input
-                + d.kimi.output
-        })
-        .max()
-        .unwrap_or(1)
-        .max(1);
+    let upd = &app.store.updater;
+    let channel = app.store.data.settings.update_channel.as_str();
+    let auto_check = app.store.data.settings.auto_check_update;
+    let channel_idx = match channel {
+        "beta" => 1,
+        "dev" => 2,
+        _ => 0,
+    };
+    let (ch_tone, ch_bg, ch_desc) = match channel {
+        "beta" => (
+            theme.accent,
+            theme.accent_soft,
+            "Vorabversionen mit neuen Features vor dem stabilen Release.",
+        ),
+        "dev" => (
+            theme.warn,
+            theme.warn_soft,
+            "Bleeding Edge – direkt aus den neuesten Commits gebaut.",
+        ),
+        _ => (
+            theme.ok,
+            theme.ok_soft,
+            "Geprüfte stabile Releases mit maximaler Zuverlässigkeit.",
+        ),
+    };
+    let checking = upd.status == "checking";
+    let downloading = upd.status == "downloading";
+    let entity_ch = cx.entity().downgrade();
 
     div()
         .flex()
@@ -1306,218 +1742,89 @@ fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
                 .gap(em(12.0))
                 .child(tab_header(
                     theme,
-                    tr(app.lang, "Nutzung"),
-                    "14-Tage-Token-Verbrauch über Claude Code, GPT Codex und Kimi Code.",
+                    "Software-Updates",
+                    "Aktualisierungen über GitHub Releases mit SHA-256-Prüfung.",
                 ))
-                .child(
-                    btn(theme)
-                        .id("usage-refresh-btn")
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            this.refresh_usage(cx);
-                        }))
-                        .child(if app.usage_loading {
-                            spinning_icon("usage-refresh-spin", "refresh-cw", 13.0, theme.muted)
-                                .into_any_element()
-                        } else {
-                            icon("refresh-cw", 13.0, theme.muted)
-                        })
-                        .child(if app.usage_loading {
-                            "Lädt …"
-                        } else {
-                            "Aktualisieren"
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .gap(em(10.0))
-                .child(usage_kpi_card(
-                    theme,
-                    "claude",
-                    "Claude Code",
-                    fmt_tokens(claude_14),
-                ))
-                .child(usage_kpi_card(
-                    theme,
-                    "codex",
-                    "GPT Codex",
-                    fmt_tokens(codex_14),
-                ))
-                .child(usage_kpi_card(
-                    theme,
-                    "kimi",
-                    "Kimi Code",
-                    fmt_tokens(kimi_14),
-                )),
-        )
-        .child(
-            section_card(theme)
-                .child(card_title(theme, "Tagesverlauf (letzte 14 Tage)", None))
-                .child(
-                    div()
-                        .w_full()
-                        .h(em(136.0))
-                        .flex()
-                        .items_end()
-                        .gap(em(6.0))
-                        .pt(em(8.0))
-                        .when(days.is_empty(), |d| {
-                            d.items_center().justify_center().child(
-                                div().text_size(em(12.0)).text_color(theme.subtle).child(
-                                    if app.usage_loading {
-                                        "Lade Verbrauchsdaten …"
-                                    } else {
-                                        "Noch keine Verbrauchsdaten für die letzten 14 Tage."
-                                    },
-                                ),
-                            )
-                        })
-                        .children(days.iter().map(|day| {
-                            let total = day.claude.input
-                                + day.claude.output
-                                + day.codex.input
-                                + day.codex.output
-                                + day.kimi.input
-                                + day.kimi.output;
-                            let h = ((total as f32 / max_day as f32) * 96.0).max(4.0);
-                            let short_date = day.date.get(5..).unwrap_or(&day.date).to_owned();
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_end()
-                                .gap(em(4.0))
-                                .child(div().w_full().h(em(h)).rounded(em(4.0)).bg(theme.accent))
-                                .child(
-                                    div()
-                                        .text_size(em(9.5))
-                                        .text_color(theme.subtle)
-                                        .child(SharedString::from(short_date)),
-                                )
-                        })),
-                ),
-        )
-        .into_any_element()
-}
-
-fn usage_kpi_card(
-    theme: &Theme,
-    provider_id: &'static str,
-    title: &'static str,
-    value: String,
-) -> AnyElement {
-    div()
-        .flex_1()
-        .p(em(14.0))
-        .rounded(theme.radius_lg)
-        .bg(with_alpha(theme.surface, 0.55))
-        .border_1()
-        .border_color(theme.border)
-        .flex()
-        .flex_col()
-        .gap(em(8.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(em(7.0))
-                .child(provider_mark(provider_id, 13.0))
-                .child(
-                    div()
-                        .text_size(em(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.muted)
-                        .child(title),
-                ),
-        )
-        .child(
-            div()
-                .text_size(em(21.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme.text)
-                .child(SharedString::from(value)),
-        )
-        .into_any_element()
-}
-
-fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
-    let theme = &app.theme;
-    let upd = &app.store.updater;
-    let channel = app.store.data.settings.update_channel.as_str();
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(em(16.0))
-        .child(tab_header(
-            theme,
-            "Software-Updates",
-            "Release-Kanal wählen und Updates mit SHA-256-Prüfung installieren.",
-        ))
-        .child(
-            section_card(theme)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .child(card_title(
-                            theme,
-                            "Quorum-Updates",
-                            Some("Schnelles natives Update mit SHA-256-Verifikation."),
-                        ))
+                        .gap(em(6.0))
                         .child(badge(
                             theme,
                             format!("v{}", upd.current_version),
-                            theme.accent,
-                            theme.accent_soft,
+                            theme.muted,
+                            theme.surface,
+                        ))
+                        .child(tab_enter(
+                            ("upd-ch-badge", channel_idx),
+                            badge(theme, channel.to_uppercase(), ch_tone, ch_bg),
                         )),
-                )
-                .child(
+                ),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title(
+                    theme,
+                    "Update-Kanal",
+                    Some("Bestimmt, welche Releases bezogen werden."),
+                ))
+                .child(segmented_slider(
+                    "upd-channel-slider",
+                    theme,
+                    vec![
+                        SegmentedOption {
+                            id: "upd-ch-release",
+                            label: "Stabil".into(),
+                            icon: None,
+                            dot: Some(theme.ok),
+                        },
+                        SegmentedOption {
+                            id: "upd-ch-beta",
+                            label: "Beta".into(),
+                            icon: None,
+                            dot: Some(theme.accent),
+                        },
+                        SegmentedOption {
+                            id: "upd-ch-dev",
+                            label: "Dev".into(),
+                            icon: None,
+                            dot: Some(theme.warn),
+                        },
+                    ],
+                    channel_idx,
+                    move |idx, _win, cx| {
+                        let next = match idx {
+                            1 => "beta",
+                            2 => "dev",
+                            _ => "release",
+                        };
+                        let _ = entity_ch.update(cx, |app, cx| {
+                            app.set_update_channel(next, cx);
+                        });
+                    },
+                ))
+                .child(tab_enter(
+                    ("upd-ch-desc", channel_idx),
                     div()
-                        .p(em(2.0))
+                        .w_full()
+                        .px(em(12.0))
+                        .py(em(8.0))
                         .rounded(theme.radius_sm)
-                        .bg(with_alpha(theme.base, 0.60))
+                        .bg(with_alpha(ch_bg, 0.55))
                         .border_1()
-                        .border_color(theme.border)
+                        .border_color(with_alpha(ch_tone, 0.25))
                         .flex()
-                        .gap(em(2.0))
-                        .children(
-                            [("release", "Stabil"), ("beta", "Beta"), ("dev", "Dev")]
-                                .into_iter()
-                                .map(|(id, label)| {
-                                    let selected = channel == id;
-                                    div()
-                                        .id(SharedString::from(format!("upd-ch-{id}")))
-                                        .flex_1()
-                                        .py(em(6.0))
-                                        .rounded(em(5.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .text_size(em(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .bg(if selected {
-                                            theme.overlay
-                                        } else {
-                                            gpui::transparent_black()
-                                        })
-                                        .text_color(if selected {
-                                            theme.text
-                                        } else {
-                                            theme.subtle
-                                        })
-                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                            this.set_update_channel(id, cx);
-                                        }))
-                                        .child(label)
-                                }),
+                        .items_center()
+                        .gap(em(8.0))
+                        .child(icon("sparkles", 13.5, ch_tone))
+                        .child(
+                            div()
+                                .text_size(em(12.0))
+                                .text_color(theme.text)
+                                .child(ch_desc),
                         ),
-                )
+                ))
                 .child(
                     div()
                         .flex()
@@ -1529,8 +1836,22 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.check_updates(cx);
                                 }))
-                                .child(icon("refresh-cw", 13.0, theme.accent_fg))
-                                .child("Auf Updates prüfen"),
+                                .child(if checking {
+                                    spinning_icon(
+                                        "upd-check-spin",
+                                        "loader-circle",
+                                        13.5,
+                                        theme.accent_fg,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    icon("refresh-cw", 13.5, theme.accent_fg)
+                                })
+                                .child(if checking {
+                                    "Suche nach Updates …"
+                                } else {
+                                    "Auf Updates prüfen"
+                                }),
                         )
                         .when(upd.status == "available", |d| {
                             d.child(
@@ -1539,7 +1860,7 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                     .on_click(cx.listener(|this, _ev, _win, cx| {
                                         this.download_update(cx);
                                     }))
-                                    .child(icon("download", 13.0, theme.muted))
+                                    .child(icon("download", 13.5, theme.accent))
                                     .child("Herunterladen"),
                             )
                         })
@@ -1550,34 +1871,282 @@ fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                                     .on_click(cx.listener(|this, _ev, _win, cx| {
                                         this.install_update(cx);
                                     }))
-                                    .child(icon("sparkles", 13.0, theme.accent_fg))
+                                    .child(icon("sparkles", 13.5, theme.accent_fg))
                                     .child("Jetzt neu starten"),
                             )
                         }),
                 )
+                .child(inline_toggle(
+                    theme,
+                    "set-upd-auto",
+                    "Automatisch nach Updates suchen",
+                    "Prüft beim Starten der App im Hintergrund auf neue Releases.",
+                    auto_check,
+                    false,
+                    cx.listener(|this, _ev, _win, cx| {
+                        this.store.data.settings.auto_check_update =
+                            !this.store.data.settings.auto_check_update;
+                        this.store.mark_dirty();
+                        cx.notify();
+                    }),
+                )),
+        )
+        .child(render_update_status_card(app, cx))
+        .when(downloading, |d| {
+            let pct = upd.progress.unwrap_or(35.0);
+            d.child(tab_enter(
+                "upd-dl-progress-card",
+                section_card(theme)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(em(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child("Update wird heruntergeladen …"),
+                            )
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(em(11.5))
+                                    .text_color(theme.accent)
+                                    .child(SharedString::from(format!("{} %", pct.round() as u32))),
+                            ),
+                    )
+                    .child(animated_progress_bar(
+                        "upd-dl-progress-bar",
+                        theme,
+                        pct,
+                        8.0,
+                        theme.accent,
+                    )),
+            ))
+        })
+        .into_any_element()
+}
+
+fn render_update_status_card(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let upd = &app.store.updater;
+    let channel = app.store.data.settings.update_channel.as_str();
+    let status = upd.status.as_str();
+
+    let card = match status {
+        "checking" => div()
+            .w_full()
+            .p(em(14.0))
+            .rounded(theme.radius_lg)
+            .bg(with_alpha(theme.surface, 0.70))
+            .border_1()
+            .border_color(theme.border)
+            .flex()
+            .items_center()
+            .gap(em(12.0))
+            .child(spinning_icon(
+                "upd-card-spin",
+                "loader-circle",
+                18.0,
+                theme.accent,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(em(2.0))
+                    .child(
+                        div()
+                            .text_size(em(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child("Prüfe auf GitHub Releases …"),
+                    )
+                    .child(div().text_size(em(11.5)).text_color(theme.subtle).child(
+                        SharedString::from(format!("github.com/ezTxmMC/quorum · Kanal {channel}")),
+                    )),
+            )
+            .into_any_element(),
+        "up-to-date" => div()
+            .w_full()
+            .p(em(14.0))
+            .rounded(theme.radius_lg)
+            .bg(with_alpha(theme.ok_soft, 0.55))
+            .border_1()
+            .border_color(with_alpha(theme.ok, 0.30))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(em(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(em(12.0))
+                    .child(icon("check-circle-2", 19.0, theme.ok))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(em(2.0))
+                            .child(
+                                div()
+                                    .text_size(em(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.ok)
+                                    .child("Quorum ist auf dem neuesten Stand"),
+                            )
+                            .child(div().text_size(em(11.5)).text_color(theme.muted).child(
+                                SharedString::from(format!(
+                                    "Installierte Version: v{} ({channel})",
+                                    upd.current_version
+                                )),
+                            )),
+                    ),
+            )
+            .when_some(upd.last_checked_at, |row, ts| {
+                row.child(div().text_size(em(11.0)).text_color(theme.subtle).child(
+                    SharedString::from(format!("Geprüft {}", format_time_hm(ts))),
+                ))
+            })
+            .into_any_element(),
+        "available" | "ready" => {
+            let is_ready = status == "ready";
+            let tone = if is_ready { theme.ok } else { theme.accent };
+            let soft = if is_ready {
+                theme.ok_soft
+            } else {
+                theme.accent_soft
+            };
+            let ver = upd.latest_version.as_deref().unwrap_or("Neu");
+            div()
+                .w_full()
+                .p(em(14.0))
+                .rounded(theme.radius_lg)
+                .bg(with_alpha(soft, 0.55))
+                .border_1()
+                .border_color(with_alpha(tone, 0.35))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(em(12.0))
                 .child(
                     div()
-                        .text_size(em(12.0))
-                        .text_color(theme.muted)
-                        .child(SharedString::from(format!(
-                            "Status: {}{}",
-                            upd.status,
-                            upd.latest_version
-                                .as_deref()
-                                .map(|v| format!(" · Neu: {v}"))
-                                .unwrap_or_default()
-                        ))),
+                        .flex()
+                        .items_center()
+                        .gap(em(12.0))
+                        .child(icon("sparkles", 18.0, tone))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(em(2.0))
+                                .child(
+                                    div()
+                                        .text_size(em(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tone)
+                                        .child(SharedString::from(if is_ready {
+                                            format!("Version {ver} bereit zum Neustart")
+                                        } else {
+                                            format!("Update verfügbar: {ver}")
+                                        })),
+                                )
+                                .child(
+                                    div().text_size(em(11.5)).text_color(theme.muted).child(
+                                        SharedString::from(
+                                            upd.notes
+                                                .clone()
+                                                .unwrap_or_else(|| format!("Kanal: {channel}")),
+                                        ),
+                                    ),
+                                ),
+                        ),
                 )
-                .when_some(upd.error.clone(), |d, err| {
-                    d.child(
-                        div()
-                            .text_size(em(12.0))
-                            .text_color(theme.bad)
-                            .child(SharedString::from(err)),
-                    )
-                }),
-        )
-        .into_any_element()
+                .into_any_element()
+        }
+        "error" => {
+            div()
+                .w_full()
+                .p(em(14.0))
+                .rounded(theme.radius_lg)
+                .bg(with_alpha(theme.bad_soft, 0.60))
+                .border_1()
+                .border_color(with_alpha(theme.bad, 0.35))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(em(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(em(10.0))
+                        .flex_1()
+                        .min_w_0()
+                        .child(icon("alert-circle", 17.0, theme.bad))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(em(2.0))
+                                .child(
+                                    div()
+                                        .text_size(em(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.bad)
+                                        .child("Update-Fehler"),
+                                )
+                                .child(div().text_size(em(11.5)).text_color(theme.muted).child(
+                                    SharedString::from(upd.error.clone().unwrap_or_default()),
+                                )),
+                        ),
+                )
+                .child(
+                    btn_ghost(theme)
+                        .id("upd-retry-btn")
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.check_updates(cx);
+                        }))
+                        .child("Erneut versuchen"),
+                )
+                .into_any_element()
+        }
+        _ => div()
+            .w_full()
+            .p(em(12.0))
+            .rounded(theme.radius_lg)
+            .bg(with_alpha(theme.surface, 0.45))
+            .border_1()
+            .border_color(theme.border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(em(12.0))
+                    .text_color(theme.muted)
+                    .child(SharedString::from(format!(
+                        "Installiert: v{} · Kanal: {channel}",
+                        upd.current_version
+                    ))),
+            )
+            .child(
+                div()
+                    .text_size(em(11.0))
+                    .text_color(theme.subtle)
+                    .child("Bereit zur Prüfung"),
+            )
+            .into_any_element(),
+    };
+
+    tab_enter(
+        SharedString::from(format!("upd-status-{status}")),
+        div().w_full().child(card),
+    )
+    .into_any_element()
 }
 
 fn card_title(theme: &Theme, title: &'static str, hint: Option<&'static str>) -> AnyElement {

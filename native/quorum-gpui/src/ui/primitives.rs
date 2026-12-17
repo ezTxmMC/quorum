@@ -1,8 +1,11 @@
 use crate::theme::{Theme, em, with_alpha};
-use crate::ui::motion::{SPRING_BOUNCY, pop_anchored, spring_phase};
+use crate::ui::icons::icon;
+use crate::ui::motion::{
+    SPRING_BOUNCY, SPRING_SMOOTH, SPRING_SNAPPY, pop_anchored, spring_phase, spring_scalar,
+};
 use gpui::{
-    Anchor, AnimationExt, AnyElement, BoxShadow, Div, ElementId, Hsla, Rems, anchored, deferred,
-    div, point, prelude::*, px,
+    Anchor, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FontWeight, Hsla, Rems,
+    SharedString, Window, anchored, deferred, div, point, prelude::*, px, relative,
 };
 
 pub fn island(theme: &Theme) -> Div {
@@ -269,5 +272,152 @@ pub fn anchored_above_popover(id: impl Into<ElementId>, card: AnyElement) -> Any
             )
             .with_priority(2),
         )
+        .into_any_element()
+}
+
+pub fn anchored_above_right_popover(id: impl Into<ElementId>, card: AnyElement) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .child(
+            deferred(
+                anchored()
+                    .anchor(Anchor::BottomRight)
+                    .snap_to_window_with_margin(px(16.0))
+                    .offset(point(px(0.0), px(-8.0)))
+                    .child(pop_anchored(id, div().occlude().child(card))),
+            )
+            .with_priority(2),
+        )
+        .into_any_element()
+}
+
+pub struct SegmentedOption {
+    pub id: &'static str,
+    pub label: SharedString,
+    pub icon: Option<&'static str>,
+    pub dot: Option<Hsla>,
+}
+
+// Fluid full-width segmented control with a spring-gliding thumb indicator.
+pub fn segmented_slider(
+    thumb_id: impl Into<ElementId>,
+    theme: &Theme,
+    options: Vec<SegmentedOption>,
+    active_index: usize,
+    on_select: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+) -> AnyElement {
+    let count = options.len().max(1);
+    let count_f = count as f32;
+    let clamped_idx = active_index.min(count - 1);
+    let thumb_bg = theme.overlay;
+    let thumb_border = with_alpha(theme.border_strong, 0.75);
+    let sheen = theme.sheen;
+    let shadow = with_alpha(theme.shadow_color, 0.35);
+
+    div()
+        .w_full()
+        .p(em(2.5))
+        .rounded(theme.radius_sm)
+        .bg(with_alpha(theme.base, 0.65))
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(relative(1.0 / count_f))
+                        .rounded(em(5.5))
+                        .bg(thumb_bg)
+                        .border_1()
+                        .border_color(thumb_border)
+                        .shadow(vec![
+                            BoxShadow {
+                                color: sheen,
+                                offset: point(px(0.0), px(1.0)),
+                                blur_radius: px(0.0),
+                                spread_radius: px(0.0),
+                                inset: true,
+                            },
+                            BoxShadow {
+                                color: shadow,
+                                offset: point(px(0.0), px(2.0)),
+                                blur_radius: px(6.0),
+                                spread_radius: px(-2.0),
+                                inset: false,
+                            },
+                        ])
+                        .with_spring(
+                            thumb_id,
+                            spring_scalar(SPRING_SNAPPY, clamped_idx as f32),
+                            move |thumb, pos| {
+                                let max_slot = (count_f - 1.0).max(0.0);
+                                let frac = pos.clamp(-0.06, max_slot + 0.06) / count_f;
+                                thumb.left(relative(frac))
+                            },
+                        ),
+                )
+                .children(options.into_iter().enumerate().map(|(idx, opt)| {
+                    let selected = idx == clamped_idx;
+                    let cb = on_select.clone();
+                    div()
+                        .id(SharedString::from(format!("seg-{}", opt.id)))
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .py(em(6.0))
+                        .px(em(8.0))
+                        .rounded(em(5.5))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(em(6.0))
+                        .cursor_pointer()
+                        .text_size(em(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if selected { theme.text } else { theme.subtle })
+                        .hover(|s| s.text_color(theme.text))
+                        .on_click(move |_ev, win, cx| cb(idx, win, cx))
+                        .when_some(opt.dot, |d, color| d.child(status_dot(color, em(6.0))))
+                        .when_some(opt.icon, |d, ico| {
+                            d.child(icon(
+                                ico,
+                                13.0,
+                                if selected { theme.text } else { theme.subtle },
+                            ))
+                        })
+                        .child(div().truncate().child(opt.label))
+                })),
+        )
+        .into_any_element()
+}
+
+pub fn animated_progress_bar(
+    id: impl Into<ElementId>,
+    theme: &Theme,
+    percent: f32,
+    height_em: f32,
+    fill_color: Hsla,
+) -> AnyElement {
+    let clamped = percent.clamp(0.0, 100.0);
+    div()
+        .w_full()
+        .h(em(height_em))
+        .rounded_full()
+        .bg(theme.active)
+        .overflow_hidden()
+        .child(div().h_full().rounded_full().bg(fill_color).with_spring(
+            id,
+            spring_scalar(SPRING_SMOOTH, clamped),
+            |bar, val| bar.w(relative((val / 100.0).clamp(0.0, 1.0))),
+        ))
         .into_any_element()
 }

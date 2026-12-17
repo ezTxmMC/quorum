@@ -1,5 +1,5 @@
 use crate::i18n::Lang;
-use crate::shell::{dock, frame, sidebar, tabs, topbar};
+use crate::shell::{dock, frame, sidebar, tabs, terminal, topbar};
 use crate::state::{
     backend::{Backend, BackendEvent},
     catalog::{
@@ -8,17 +8,19 @@ use crate::state::{
     },
     models::{
         ChatSession, FsEntry, ImportEntry, ProviderStatus, QueuedMessage, RemoteHostStatus,
-        SharedSession, ThreeDProjectInfo, UsageReport, WorkflowDef, WorkflowNode,
+        SharedSession, ShellInfo, ThreeDProjectInfo, UsageReport, WorkflowDef, WorkflowNode,
     },
     queue::{EventReceiver, EventSender, event_channel},
     remote_client::{
         RemoteClientController, RemoteClientEvent, RemoteClientMode, RemoteClientStatus,
         RemoteConnectRequest, SavedRemoteHost,
     },
-    store::{AppStore, DockPanel, Route, SettingsTab, now_ms},
+    store::{AppStore, DockPanel, Route, SettingsTab, TerminalTab, now_ms},
+    usage::{UsageRange, merge_known_meters, run_cli_usage_probe_blocking},
 };
 use crate::theme::{Theme, ThemeMode, em, rem_size_for_scale};
 use crate::ui::{
+    ansi::AnsiTerminalBuffer,
     motion::{pop_in, route_enter},
     picker::{
         ModelPickerCallbacks, ModelPickerFilter, ModelPickerProps, first_matching_model,
@@ -39,16 +41,16 @@ use crate::views::{
     workflows::render_workflows_view,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, DragMoveEvent, Entity, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, Window, div,
-    prelude::*,
+    AnyElement, ClipboardItem, Context, CursorStyle, DragMoveEvent, Entity, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, Window,
+    div, prelude::*,
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -93,9 +95,15 @@ pub struct QuorumApp {
     pub chat_mode_popover_open: bool,
     pub mode_popover_open: bool,
     pub effort_popover_open: bool,
+    pub usage_popover_open: bool,
     pub system_prompt_input: Entity<TextInput>,
     pub extra_args_input: Entity<TextInput>,
     pub terminal_input: Entity<TextInput>,
+    pub terminal_height: f32,
+    pub terminal_resizing: bool,
+    pub terminal_focus: FocusHandle,
+    pub terminal_scroll: ScrollHandle,
+    pub terminal_shell_menu_open: bool,
 
     pub threed: ThreeDState,
     pub threed_prompt: Entity<TextInput>,
@@ -133,6 +141,12 @@ pub struct QuorumApp {
     pub settings_shell_input: Entity<TextInput>,
     pub settings_search: Entity<TextInput>,
     pub usage_loading: bool,
+    pub usage_range: UsageRange,
+    pub usage_month: Option<String>,
+    pub usage_table_open: bool,
+    pub usage_raw_open: HashSet<String>,
+    pub usage_probes: Arc<Mutex<HashMap<String, Arc<Mutex<AnsiTerminalBuffer>>>>>,
+    pub limits_last_tried: HashMap<String, Instant>,
 
     pub save_in_flight: Arc<AtomicBool>,
     pub remote_push_in_flight: Arc<AtomicBool>,
@@ -351,9 +365,15 @@ impl QuorumApp {
             chat_mode_popover_open: false,
             mode_popover_open: false,
             effort_popover_open: false,
+            usage_popover_open: false,
             system_prompt_input,
             extra_args_input,
             terminal_input,
+            terminal_height: 260.0,
+            terminal_resizing: false,
+            terminal_focus: cx.focus_handle(),
+            terminal_scroll: ScrollHandle::new(),
+            terminal_shell_menu_open: false,
             threed: ThreeDState::new(),
             threed_prompt,
             threed_prompt_has_text: false,
@@ -385,6 +405,12 @@ impl QuorumApp {
             settings_shell_input,
             settings_search,
             usage_loading: false,
+            usage_range: UsageRange::Month,
+            usage_month: None,
+            usage_table_open: false,
+            usage_raw_open: HashSet::new(),
+            usage_probes: Arc::new(Mutex::new(HashMap::new())),
+            limits_last_tried: HashMap::new(),
             save_in_flight: Arc::new(AtomicBool::new(false)),
             remote_push_in_flight: Arc::new(AtomicBool::new(false)),
             last_remote_push_at: Instant::now(),
@@ -578,9 +604,15 @@ impl QuorumApp {
             }
             "settings:general" => self.open_settings(SettingsTab::General, cx),
             "settings:providers" => self.open_settings(SettingsTab::Providers, cx),
+            "settings:terminal" => self.open_settings(SettingsTab::Terminal, cx),
             "settings:remote" => self.open_settings(SettingsTab::Remote, cx),
             "settings:usage" => self.open_settings(SettingsTab::Usage, cx),
             "settings:updates" => self.open_settings(SettingsTab::Updates, cx),
+            "usage-pop" => {
+                self.clear_composer_popover_flags();
+                self.usage_popover_open = true;
+                cx.notify();
+            }
             "dock:changes" => {
                 if self.store.active_dock != Some(DockPanel::Changes) {
                     self.toggle_dock(DockPanel::Changes, cx);
@@ -721,6 +753,18 @@ impl QuorumApp {
             });
         }
 
+        if self
+            .store
+            .data
+            .settings
+            .show_usage_in_composer
+            .unwrap_or(true)
+            && self.store.route == Route::Chat
+            && let Some(prov) = self.store.active_session().map(|s| s.provider.clone())
+        {
+            self.refresh_limits_if_stale(&prov, cx);
+        }
+
         if dirty {
             cx.notify();
         }
@@ -744,6 +788,8 @@ impl QuorumApp {
             let _ = backend.call("chat:attach", &[json!({})]);
         });
         self.detect_providers(cx);
+        self.refresh_terminal_shells(cx);
+        self.refresh_usage(cx);
         self.refresh_remote_host(cx);
         self.refresh_threed_projects(cx);
         self.refresh_workflows(cx);
@@ -797,23 +843,43 @@ impl QuorumApp {
             "term:data" => {
                 let tid = ev.payload["id"].as_str().unwrap_or_default();
                 let data = ev.payload["data"].as_str().unwrap_or_default();
-                let cleaned = strip_ansi(data);
-                for term in self.store.terminal_by_chat.values_mut() {
-                    if term.term_id.as_deref() == Some(tid) {
-                        term.output.push_str(&cleaned);
-                        if term.output.len() > 24_000 {
-                            let trim = term.output.len() - 16_000;
-                            let safe = term.output.ceil_char_boundary(trim);
-                            term.output.drain(..safe);
+                if let Ok(probes) = self.usage_probes.lock()
+                    && let Some(buf) = probes.get(tid)
+                {
+                    if let Ok(mut guard) = buf.lock() {
+                        guard.push_str(data);
+                    }
+                    return;
+                }
+                let mut touched_active = false;
+                for (sid, term) in self.store.terminal_by_chat.iter_mut() {
+                    if let Some(tab) = term.tabs.iter_mut().find(|t| t.id == tid) {
+                        tab.buffer.push_str(data);
+                        if self.store.active_session_id.as_deref() == Some(sid.as_str())
+                            && term.active_tab_id.as_deref() == Some(tid)
+                        {
+                            touched_active = true;
                         }
                     }
+                }
+                if touched_active {
+                    self.terminal_scroll.scroll_to_bottom();
                 }
             }
             "term:exit" => {
                 let tid = ev.payload["id"].as_str().unwrap_or_default();
+                if let Ok(probes) = self.usage_probes.lock()
+                    && probes.contains_key(tid)
+                {
+                    return;
+                }
+                let code = ev.payload["code"].as_i64().map(|c| c as i32);
                 for term in self.store.terminal_by_chat.values_mut() {
-                    if term.term_id.as_deref() == Some(tid) {
-                        term.exited = true;
+                    if let Some(tab) = term.tabs.iter_mut().find(|t| t.id == tid) {
+                        tab.exited = true;
+                        tab.exit_code = code;
+                        tab.buffer
+                            .push_str("\r\n\x1b[2m[Prozess beendet]\x1b[0m\r\n");
                     }
                 }
             }
@@ -841,12 +907,33 @@ impl QuorumApp {
             "update:status" => {
                 if let Some(s) = ev.payload["status"].as_str() {
                     self.store.updater.status = s.to_owned();
+                    if s != "error" {
+                        self.store.updater.error = None;
+                    }
+                    if matches!(s, "up-to-date" | "available" | "ready") {
+                        self.store.updater.last_checked_at = Some(now_ms());
+                    }
                 }
                 if let Some(v) = ev.payload["latestVersion"].as_str() {
                     self.store.updater.latest_version = Some(v.to_owned());
                 }
+                if let Some(p) = ev.payload["progress"]["percent"]
+                    .as_f64()
+                    .or_else(|| ev.payload["percent"].as_f64())
+                {
+                    self.store.updater.progress = Some(p as f32);
+                }
+                if let Some(notes) = ev.payload["notes"].as_str() {
+                    self.store.updater.notes = Some(notes.to_owned());
+                }
                 if let Some(err) = ev.payload["error"].as_str() {
                     self.store.updater.error = Some(err.to_owned());
+                }
+            }
+            "updater:progress" => {
+                if let Some(p) = ev.payload["percent"].as_f64() {
+                    self.store.updater.status = "downloading".to_owned();
+                    self.store.updater.progress = Some(p as f32);
                 }
             }
             _ => {}
@@ -1097,11 +1184,13 @@ impl QuorumApp {
         .detach();
     }
 
-    fn clear_composer_popover_flags(&mut self) {
+    pub fn clear_composer_popover_flags(&mut self) {
         self.model_picker_open = false;
         self.chat_mode_popover_open = false;
         self.mode_popover_open = false;
         self.effort_popover_open = false;
+        self.usage_popover_open = false;
+        self.terminal_shell_menu_open = false;
     }
 
     pub fn close_composer_popovers(&mut self, cx: &mut Context<Self>) {
@@ -1109,6 +1198,8 @@ impl QuorumApp {
             && !self.chat_mode_popover_open
             && !self.mode_popover_open
             && !self.effort_popover_open
+            && !self.usage_popover_open
+            && !self.terminal_shell_menu_open
         {
             return;
         }
@@ -1555,7 +1646,43 @@ impl QuorumApp {
         }
     }
 
+    pub fn refresh_terminal_shells(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("term:shells", &[]) })
+                .await;
+            if let Ok(val) = res
+                && let Ok(shells) = serde_json::from_value::<Vec<ShellInfo>>(val)
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.store.terminal_shells = shells;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn toggle_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let state = self.store.terminal_by_chat.entry(sid).or_default();
+        state.open = !state.open;
+        let opening = state.open;
+        let has_tabs = !state.tabs.is_empty();
+        self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
+        self.terminal_shell_menu_open = false;
+        if opening && !has_tabs {
+            self.add_terminal_tab(None, cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    pub fn add_terminal_tab(&mut self, shell_override: Option<String>, cx: &mut Context<Self>) {
         let Some(sid) = self.store.active_session_id.clone() else {
             return;
         };
@@ -1564,50 +1691,171 @@ impl QuorumApp {
             .active_session()
             .map(|s| s.cwd.clone())
             .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let shell = shell_override.or_else(|| self.store.data.settings.terminal.shell.clone());
+        let scrollback = self
+            .store
+            .data
+            .settings
+            .terminal
+            .scrollback
+            .unwrap_or(2000)
+            .clamp(200, 10_000) as usize;
+        let shell_label = shell.as_deref().and_then(|path| {
+            self.store
+                .terminal_shells
+                .iter()
+                .find(|s| s.path == path)
+                .map(|s| s.name.clone())
+        });
 
-        let state = self.store.terminal_by_chat.entry(sid.clone()).or_default();
-        state.open = !state.open;
-        self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
-        let needs_spawn = state.open && (state.term_id.is_none() || state.exited);
-        if needs_spawn {
-            state.exited = false;
-            let term_id = Uuid::new_v4().to_string();
-            state.term_id = Some(term_id.clone());
-            let shell = self
-                .store
-                .data
-                .settings
-                .terminal
-                .shell
-                .clone()
-                .map(Value::String)
-                .unwrap_or(Value::Null);
-            let backend = Arc::clone(&self.backend);
-            cx.spawn(async move |this, cx| {
-                let res = cx
-                    .background_executor()
-                    .spawn(async move {
-                        backend.call(
-                            "term:create",
-                            &[
-                                Value::String(term_id),
-                                Value::String(cwd),
-                                json!(100),
-                                json!(24),
-                                Value::Null,
-                                shell,
-                            ],
-                        )
-                    })
-                    .await;
-                if let Err(err) = res {
-                    let _ = this.update(cx, |app, cx| {
-                        app.set_toast(format!("Terminal: {err}"), cx);
-                    });
-                }
-            })
-            .detach();
+        let rows = self.terminal_rows_estimate();
+        let state = self.store.terminal_by_chat.entry(sid).or_default();
+        state.open = true;
+        state.next_seq += 1;
+        let seq = state.next_seq;
+        let title = match shell_label {
+            Some(name) => format!("{name} {seq}"),
+            None => format!("Terminal {seq}"),
+        };
+        let term_id = Uuid::new_v4().to_string();
+        let mut tab = TerminalTab::new(term_id.clone(), title, shell.clone(), scrollback);
+        tab.buffer.resize(110, rows);
+        state.tabs.push(tab);
+        state.active_tab_id = Some(term_id.clone());
+
+        self.spawn_pty(term_id, cwd, 110, rows, shell, cx);
+        cx.notify();
+    }
+
+    fn spawn_pty(
+        &self,
+        term_id: String,
+        cwd: String,
+        cols: usize,
+        rows: usize,
+        shell: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let shell_val = shell.map(Value::String).unwrap_or(Value::Null);
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    backend.call(
+                        "term:create",
+                        &[
+                            Value::String(term_id),
+                            Value::String(cwd),
+                            json!(cols),
+                            json!(rows),
+                            Value::Null,
+                            shell_val,
+                        ],
+                    )
+                })
+                .await;
+            if let Err(err) = res {
+                let _ = this.update(cx, |app, cx| {
+                    app.set_toast(format!("Terminal: {err}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn select_terminal_tab(
+        &mut self,
+        tab_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sid) = self.store.active_session_id.as_ref() else {
+            return;
+        };
+        if let Some(state) = self.store.terminal_by_chat.get_mut(sid)
+            && state.tabs.iter().any(|t| t.id == tab_id)
+        {
+            state.active_tab_id = Some(tab_id.to_owned());
+            self.terminal_scroll.scroll_to_bottom();
+            window.focus(&self.terminal_focus, cx);
+            cx.notify();
         }
+    }
+
+    pub fn close_terminal_tab(&mut self, tab_id: &str, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let kill_id = tab_id.to_owned();
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("term:kill", &[Value::String(kill_id)]);
+        });
+
+        let Some(state) = self.store.terminal_by_chat.get_mut(&sid) else {
+            return;
+        };
+        let prev_idx = state.tabs.iter().position(|t| t.id == tab_id);
+        state.tabs.retain(|t| t.id != tab_id);
+        if state.tabs.is_empty() {
+            state.open = false;
+            state.active_tab_id = None;
+            self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
+            cx.notify();
+            return;
+        }
+        if state.active_tab_id.as_deref() == Some(tab_id) {
+            let next_idx = prev_idx
+                .unwrap_or(0)
+                .saturating_sub(1)
+                .min(state.tabs.len() - 1);
+            state.active_tab_id = state.tabs.get(next_idx).map(|t| t.id.clone());
+        }
+        cx.notify();
+    }
+
+    pub fn restart_active_terminal_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let cwd = self
+            .store
+            .active_session()
+            .map(|s| s.cwd.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let scrollback = self
+            .store
+            .data
+            .settings
+            .terminal
+            .scrollback
+            .unwrap_or(2000)
+            .clamp(200, 10_000) as usize;
+        let rows = self.terminal_rows_estimate();
+
+        let Some(state) = self.store.terminal_by_chat.get_mut(&sid) else {
+            self.add_terminal_tab(None, cx);
+            return;
+        };
+        let Some(tab) = state.active_tab_mut() else {
+            self.add_terminal_tab(None, cx);
+            return;
+        };
+        let old_id = tab.id.clone();
+        let title = tab.title.clone();
+        let shell = tab.shell.clone();
+        let new_id = Uuid::new_v4().to_string();
+        let mut fresh = TerminalTab::new(new_id.clone(), title, shell.clone(), scrollback);
+        fresh.buffer.resize(110, rows);
+        *tab = fresh;
+        state.active_tab_id = Some(new_id.clone());
+
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("term:kill", &[Value::String(old_id)]);
+        });
+        self.spawn_pty(new_id, cwd, 110, rows, shell, cx);
         cx.notify();
     }
 
@@ -1617,6 +1865,77 @@ impl QuorumApp {
             return;
         }
         self.terminal_input.update(cx, |i, cx| i.clear(cx));
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let Some(tab) = self
+            .store
+            .terminal_by_chat
+            .get_mut(&sid)
+            .and_then(|t| t.active_tab_mut())
+        else {
+            return;
+        };
+        if tab.history.last().map(String::as_str) != Some(cmd.as_str()) {
+            tab.history.push(cmd.clone());
+            if tab.history.len() > 200 {
+                tab.history.remove(0);
+            }
+        }
+        tab.history_index = None;
+        let tid = tab.id.clone();
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call(
+                "term:write",
+                &[Value::String(tid), Value::String(format!("{cmd}\r"))],
+            );
+        });
+        self.terminal_scroll.scroll_to_bottom();
+    }
+
+    pub fn recall_terminal_history(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let Some(tab) = self
+            .store
+            .terminal_by_chat
+            .get_mut(&sid)
+            .and_then(|t| t.active_tab_mut())
+        else {
+            return;
+        };
+        if tab.history.is_empty() {
+            return;
+        }
+        let len = tab.history.len();
+        let next_text = if delta < 0 {
+            let next_idx = match tab.history_index {
+                None => len - 1,
+                Some(idx) => idx.saturating_sub(1),
+            };
+            tab.history_index = Some(next_idx);
+            tab.history[next_idx].clone()
+        } else {
+            match tab.history_index {
+                None => return,
+                Some(idx) if idx + 1 >= len => {
+                    tab.history_index = None;
+                    String::new()
+                }
+                Some(idx) => {
+                    let next_idx = idx + 1;
+                    tab.history_index = Some(next_idx);
+                    tab.history[next_idx].clone()
+                }
+            }
+        };
+        self.terminal_input
+            .update(cx, |i, cx| i.set_text(next_text, cx));
+    }
+
+    pub fn send_terminal_raw(&mut self, raw: &str, _cx: &mut Context<Self>) {
         let Some(sid) = self.store.active_session_id.as_ref() else {
             return;
         };
@@ -1624,15 +1943,117 @@ impl QuorumApp {
             .store
             .terminal_by_chat
             .get(sid)
-            .and_then(|t| t.term_id.clone())
+            .and_then(|t| t.active_tab())
+            .map(|tab| tab.id.clone())
         else {
             return;
         };
+        let payload = raw.to_owned();
+        let backend = Arc::clone(&self.backend);
+        std::thread::spawn(move || {
+            let _ = backend.call("term:write", &[Value::String(tid), Value::String(payload)]);
+        });
+    }
+
+    pub fn handle_terminal_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        let mods = ev.keystroke.modifiers;
+        if (mods.control || mods.platform) && mods.shift {
+            if key == "c" {
+                self.copy_active_terminal_output(cx);
+                return;
+            }
+            if key == "v" {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    self.send_terminal_raw(&text, cx);
+                }
+                return;
+            }
+        }
+        if let Some(encoded) = terminal::encode_terminal_key(ev) {
+            self.send_terminal_raw(&encoded, cx);
+        }
+    }
+
+    pub fn clear_active_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        if let Some(tab) = self
+            .store
+            .terminal_by_chat
+            .get_mut(&sid)
+            .and_then(|t| t.active_tab_mut())
+        {
+            tab.buffer.clear();
+            let tid = tab.id.clone();
+            let backend = Arc::clone(&self.backend);
+            std::thread::spawn(move || {
+                let _ = backend.call(
+                    "term:write",
+                    &[Value::String(tid), Value::String("\x0c".to_owned())],
+                );
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn copy_active_terminal_output(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.as_ref() else {
+            return;
+        };
+        let Some(text) = self
+            .store
+            .terminal_by_chat
+            .get(sid)
+            .and_then(|t| t.active_tab())
+            .map(|tab| tab.buffer.plain_text())
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.set_toast("Terminal-Ausgabe kopiert.", cx);
+    }
+
+    fn terminal_rows_estimate(&self) -> usize {
+        let font = self.store.data.settings.terminal.font_size.unwrap_or(12.5);
+        let lh = self
+            .store
+            .data
+            .settings
+            .terminal
+            .line_height
+            .unwrap_or(1.38);
+        let usable = (self.terminal_height - 82.0).max(60.0);
+        ((usable / (font * lh)).floor() as usize).clamp(6, 60)
+    }
+
+    fn sync_active_terminal_size(&mut self) {
+        let rows = self.terminal_rows_estimate();
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let Some(tab) = self
+            .store
+            .terminal_by_chat
+            .get_mut(&sid)
+            .and_then(|t| t.active_tab_mut())
+        else {
+            return;
+        };
+        if tab.buffer.rows() == rows {
+            return;
+        }
+        let cols = tab.buffer.cols();
+        tab.buffer.resize(cols, rows);
+        let tid = tab.id.clone();
         let backend = Arc::clone(&self.backend);
         std::thread::spawn(move || {
             let _ = backend.call(
-                "term:write",
-                &[Value::String(tid), Value::String(format!("{cmd}\n"))],
+                "term:resize",
+                &[Value::String(tid), json!(cols), json!(rows)],
             );
         });
     }
@@ -2438,8 +2859,15 @@ impl QuorumApp {
     pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.clear_composer_popover_flags();
         self.store.settings_tab = Some(tab);
-        if tab == SettingsTab::Usage && self.store.usage_report.is_none() {
-            self.refresh_usage(cx);
+        if tab == SettingsTab::Usage {
+            if self.store.usage_report.is_none() {
+                self.refresh_usage(cx);
+            }
+            self.refresh_limits_if_stale("claude", cx);
+            self.refresh_limits_if_stale("antigravity", cx);
+        }
+        if tab == SettingsTab::Terminal && self.store.terminal_shells.is_empty() {
+            self.refresh_terminal_shells(cx);
         }
         if tab == SettingsTab::Remote {
             self.refresh_remote_host(cx);
@@ -2504,7 +2932,12 @@ impl QuorumApp {
     }
 
     pub fn refresh_usage(&mut self, cx: &mut Context<Self>) {
+        if self.usage_loading {
+            return;
+        }
         self.usage_loading = true;
+        self.limits_last_tried
+            .insert("codex".to_owned(), Instant::now());
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -2516,6 +2949,9 @@ impl QuorumApp {
                 if let Ok(val) = res
                     && let Ok(report) = serde_json::from_value::<UsageReport>(val)
                 {
+                    if report.codex_limits.is_some() {
+                        app.store.codex_limits_at = now_ms();
+                    }
                     app.store.usage_report = Some(report);
                 }
                 cx.notify();
@@ -2525,10 +2961,100 @@ impl QuorumApp {
         cx.notify();
     }
 
+    pub fn refresh_cli_usage(&mut self, provider: &str, cx: &mut Context<Self>) {
+        if provider != "claude" && provider != "antigravity" {
+            return;
+        }
+        if self.store.cli_usage_busy.contains(provider) {
+            return;
+        }
+        let installed = self
+            .store
+            .statuses
+            .get(provider)
+            .is_some_and(|st| st.installed);
+        if !installed {
+            self.limits_last_tried
+                .insert(provider.to_owned(), Instant::now());
+            return;
+        }
+        self.store.cli_usage_busy.insert(provider.to_owned());
+        self.limits_last_tried
+            .insert(provider.to_owned(), Instant::now());
+
+        let probe_id = format!("usage-probe-{}", Uuid::new_v4());
+        let buf = Arc::new(Mutex::new(AnsiTerminalBuffer::new(120, 45, 0)));
+        if let Ok(mut probes) = self.usage_probes.lock() {
+            probes.insert(probe_id.clone(), Arc::clone(&buf));
+        }
+
+        let cwd = self.store.data.settings.default_cwd.clone();
+        let prov = provider.to_owned();
+        let backend = Arc::clone(&self.backend);
+        let probes_ref = Arc::clone(&self.usage_probes);
+        let probe_id_cleanup = probe_id.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    run_cli_usage_probe_blocking(backend, probe_id, prov.clone(), cwd, buf)
+                })
+                .await;
+            if let Ok(mut probes) = probes_ref.lock() {
+                probes.remove(&probe_id_cleanup);
+            }
+            let _ = this.update(cx, |app, cx| {
+                let prov_key = result.provider.clone();
+                app.store.cli_usage_busy.remove(&prov_key);
+                app.limits_last_tried
+                    .insert(prov_key.clone(), Instant::now());
+                let merged = merge_known_meters(result, app.store.cli_usage.get(&prov_key));
+                let had_ok = app.store.cli_usage.get(&prov_key).is_some_and(|c| c.ok);
+                if merged.ok || !had_ok {
+                    app.store.cli_usage.insert(prov_key, merged);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn refresh_limits_if_stale(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let interval = match provider {
+            "codex" => Duration::from_secs(10),
+            "claude" | "antigravity" => Duration::from_secs(60),
+            _ => return,
+        };
+        let stale = self
+            .limits_last_tried
+            .get(provider)
+            .is_none_or(|t| t.elapsed() >= interval);
+        if !stale {
+            return;
+        }
+        self.refresh_limits_force(provider, cx);
+    }
+
+    pub fn refresh_limits_force(&mut self, provider: &str, cx: &mut Context<Self>) {
+        match provider {
+            "codex" => self.refresh_usage(cx),
+            "claude" | "antigravity" => self.refresh_cli_usage(provider, cx),
+            _ => {}
+        }
+    }
+
     pub fn set_update_channel(&mut self, channel: &str, cx: &mut Context<Self>) {
+        if self.store.data.settings.update_channel == channel {
+            return;
+        }
         self.store.data.settings.update_channel = channel.to_owned();
         self.store.updater.channel = channel.to_owned();
-        self.store.dirty_profile = true;
+        self.store.updater.status = "idle".to_owned();
+        self.store.updater.error = None;
+        self.store.updater.progress = None;
+        self.store.mark_dirty();
         let ch = channel.to_owned();
         let backend = Arc::clone(&self.backend);
         std::thread::spawn(move || {
@@ -2539,6 +3065,7 @@ impl QuorumApp {
 
     pub fn check_updates(&mut self, cx: &mut Context<Self>) {
         self.store.updater.status = "checking".to_owned();
+        self.store.updater.error = None;
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -2546,9 +3073,22 @@ impl QuorumApp {
                 .spawn(async move { backend.call("update:check", &[]) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if let Err(err) = res {
-                    app.store.updater.error = Some(err);
-                    app.store.updater.status = "error".to_owned();
+                match res {
+                    Ok(val) => {
+                        app.store.updater.last_checked_at = Some(now_ms());
+                        if let Some(status) = val["status"].as_str() {
+                            app.store.updater.status = status.to_owned();
+                        } else if app.store.updater.status == "checking" {
+                            app.store.updater.status = "up-to-date".to_owned();
+                        }
+                        if let Some(ver) = val["latestVersion"].as_str() {
+                            app.store.updater.latest_version = Some(ver.to_owned());
+                        }
+                    }
+                    Err(err) => {
+                        app.store.updater.error = Some(err);
+                        app.store.updater.status = "error".to_owned();
+                    }
                 }
                 cx.notify();
             });
@@ -2642,10 +3182,7 @@ impl QuorumApp {
         let primary = mods.control || mods.platform;
         match event.keystroke.key.as_str() {
             "escape" => {
-                self.model_picker_open = false;
-                self.chat_mode_popover_open = false;
-                self.mode_popover_open = false;
-                self.effort_popover_open = false;
+                self.clear_composer_popover_flags();
                 self.panels_menu_open = false;
                 self.sidebar_view_menu_open = false;
                 self.tools_menu_open = false;
@@ -2657,6 +3194,7 @@ impl QuorumApp {
             }
             "n" if primary => self.new_chat(None, None, cx),
             "b" if primary => self.toggle_sidebar(cx),
+            "`" if primary => self.toggle_terminal(cx),
             "," if primary => self.open_settings(SettingsTab::General, cx),
             _ => {}
         }
@@ -2686,6 +3224,8 @@ impl Render for QuorumApp {
                     || self.chat_mode_popover_open
                     || self.mode_popover_open
                     || self.effort_popover_open
+                    || self.usage_popover_open
+                    || self.terminal_shell_menu_open
             }
             Route::ThreeD if self.threed.active.is_some() || self.threed.show_demo_viewport => {
                 self.model_picker_open
@@ -2708,13 +3248,15 @@ impl Render for QuorumApp {
             .text_color(theme.text)
             .font_family(".SystemUIFont")
             .when(self.sidebar_resizing, |d| d.cursor_col_resize())
+            .when(self.terminal_resizing, |d| d.cursor_row_resize())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_global_keys))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
-                    if this.sidebar_resizing {
+                    if this.sidebar_resizing || this.terminal_resizing {
                         this.sidebar_resizing = false;
+                        this.terminal_resizing = false;
                         cx.notify();
                     }
                     this.threed.drag = None;
@@ -2723,8 +3265,9 @@ impl Render for QuorumApp {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
-                    if this.sidebar_resizing {
+                    if this.sidebar_resizing || this.terminal_resizing {
                         this.sidebar_resizing = false;
+                        this.terminal_resizing = false;
                         cx.notify();
                     }
                     this.threed.drag = None;
@@ -2770,6 +3313,31 @@ impl Render for QuorumApp {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
+                            .on_drag_move(cx.listener(
+                                |this,
+                                 ev: &DragMoveEvent<terminal::TerminalResizeDrag>,
+                                 window,
+                                 cx| {
+                                    cx.set_active_drag_cursor_style(
+                                        CursorStyle::ResizeUpDown,
+                                        window,
+                                    );
+                                    let scale = this
+                                        .cli_scale_override
+                                        .unwrap_or_else(|| cx.text_scale_factor())
+                                        .clamp(0.75, 3.0);
+                                    let bottom: f32 =
+                                        (ev.bounds.origin.y + ev.bounds.size.height).into();
+                                    let body_h: f32 = ev.bounds.size.height.into();
+                                    let mouse_y: f32 = ev.event.position.y.into();
+                                    let max_h = ((body_h / scale) * 0.65).clamp(220.0, 560.0);
+                                    this.terminal_height =
+                                        ((bottom - mouse_y) / scale).clamp(160.0, max_h);
+                                    this.terminal_resizing = true;
+                                    this.sync_active_terminal_size();
+                                    cx.notify();
+                                },
+                            ))
                             .child(tabs::render_chat_tabs(self, cx))
                             .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(
                                 route_enter(
@@ -2778,7 +3346,7 @@ impl Render for QuorumApp {
                                     div().size_full().child(main_view),
                                 ),
                             ))
-                            .child(dock::render_terminal_drawer(self, cx))
+                            .child(terminal::render_terminal_drawer(self, window, cx))
                             .child(tabs::render_process_bar(self, cx)),
                     )
                     .child(dock::render_dock(self, cx)),
@@ -2855,26 +3423,4 @@ fn json_string_vec(val: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn strip_ansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
-            }
-            continue;
-        }
-        if c != '\r' {
-            out.push(c);
-        }
-    }
-    out
 }
