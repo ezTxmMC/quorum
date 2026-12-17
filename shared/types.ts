@@ -429,9 +429,12 @@ export interface RateWindow { used_percent: number; window_minutes: number; rese
 /** Ein Limit-Balken aus `/usage`. kind: "remaining" = Prozent sind noch verfügbar, "used" = bereits verbraucht. */
 export interface UsageMeter { label: string; percent: number; reset?: string; group?: string; kind: 'used' | 'remaining' }
 
-/** Ergebnis von `/usage` aus der interaktiven CLI (Claude Code, Antigravity). */
+/** Anbieter, deren Plan-Limits über `/usage` in einer interaktiven CLI abgefragt werden. */
+export type CliUsageProvider = 'claude' | 'antigravity' | 'kimi';
+
+/** Ergebnis von `/usage` aus der interaktiven CLI (Claude Code, Antigravity, Kimi Code). */
 export interface CliUsage {
-  provider: 'claude' | 'antigravity'; ok: boolean; meters: UsageMeter[]; raw: string; error?: string; at: number;
+  provider: CliUsageProvider; ok: boolean; meters: UsageMeter[]; raw: string; error?: string; at: number;
   /** Die CLI hat nur einen Teil der Limits geliefert (z. B. Aufschlüsselung pro Modell wegen Rate-Limit nicht verfügbar). */
   partial?: boolean;
   /** Uhrzeit laut CLI, ab der die fehlenden Werte wieder abrufbar sind. */

@@ -7,7 +7,7 @@ import { useRef } from 'react';
 import { create } from 'zustand';
 import { DEFAULT_OPTIONS, DIRECT_MESSAGES, PROVIDERS, canonicalModel, defaultDock, defaultTerminal, isTextOnly, modelChoices, selectModelOptions } from '@shared/catalog';
 import type {
-  Attachment, ChatListSettings, CliUsage, DockPos, ImportedSession, ChatSession, HubEvent, PanelId, Message, Persisted, ProviderId, ProviderOptions, ProviderStatus, RunRequest, UpdateChannel, UpdateState, UsageReport,
+  Attachment, ChatListSettings, CliUsage, CliUsageProvider, DockPos, ImportedSession, ChatSession, HubEvent, PanelId, Message, Persisted, ProviderId, ProviderOptions, ProviderStatus, RunRequest, UpdateChannel, UpdateState, UsageReport,
 } from '@shared/types';
 import { hub, uid } from './api';
 import { queryCliUsage } from './cliUsage';
@@ -58,10 +58,10 @@ interface State {
   deleteSession: (id: string) => void;
   importSessions: (items: ImportedSession[]) => void;
   autoImport: () => Promise<void>;
-  /** Zuletzt gelesene Limits aus /usage (Claude Code, Antigravity) – wird im Hintergrund aktualisiert. */
-  cliUsage: Partial<Record<'claude' | 'antigravity', CliUsage>>;
-  cliUsageBusy: Partial<Record<'claude' | 'antigravity', boolean>>;
-  refreshCliUsage: (p?: 'claude' | 'antigravity') => Promise<void>;
+  /** Zuletzt gelesene Limits aus /usage (Claude Code, Antigravity, Kimi Code) – wird im Hintergrund aktualisiert. */
+  cliUsage: Partial<Record<CliUsageProvider, CliUsage>>;
+  cliUsageBusy: Partial<Record<CliUsageProvider, boolean>>;
+  refreshCliUsage: (p?: CliUsageProvider) => Promise<void>;
   send: (sessionId: string, text: string, opts?: { images?: string[]; attachments?: Attachment[]; files?: import('@shared/types').MessageFile[]; review?: RunRequest['review']; continueLast?: boolean; fork?: boolean }) => void;
   cancel: (sessionId: string) => void;
   isRunning: (sessionId: string) => boolean;
@@ -391,7 +391,7 @@ export const useHub = create<State>((set, get) => {
     cliUsage: {},
     cliUsageBusy: {},
     async refreshCliUsage(only) {
-      const targets = only ? [only] : (['claude', 'antigravity'] as const);
+      const targets = only ? [only] : (['claude', 'antigravity', 'kimi'] as const);
       for (const p of targets) {
         const st = get().statuses[p];
         if (!st?.installed) { limitsTriedAt.set(p, Date.now()); continue; }
@@ -669,13 +669,13 @@ export const useHub = create<State>((set, get) => {
       if (retry) get().send(sessionId, text, { images, attachments, files });
       return true;
     },
-    /** Liest die Limit-Werte des Anbieters im Hintergrund neu ein (Claude/Antigravity: /usage im PTY – dauert Sekunden, Codex: Rate-Limits). */
+    /** Liest die Limit-Werte des Anbieters im Hintergrund neu ein (Claude/Antigravity/Kimi: /usage im PTY – dauert Sekunden, Codex: Rate-Limits). */
     async refreshLimits(provider) {
       if (provider === 'codex') {
         const r = await hub.usage().catch(() => null);
         limitsTriedAt.set('codex', Date.now());
         if (r) set({ codexLimits: r.codexLimits, codexLimitsAt: Date.now() });
-      } else if (provider === 'claude' || provider === 'antigravity') {
+      } else if (provider === 'claude' || provider === 'antigravity' || provider === 'kimi') {
         // Läuft bereits eine Abfrage, auf deren Ende warten statt eine zweite zu starten.
         if (get().cliUsageBusy[provider]) { for (let i = 0; i < 120 && get().cliUsageBusy[provider]; i++) await new Promise((r) => setTimeout(r, 250)); return; }
         await get().refreshCliUsage(provider);
@@ -685,15 +685,15 @@ export const useHub = create<State>((set, get) => {
     async checkLimit(sessionId) {
       if (!get().data.sessions.find((x) => x.id === sessionId)?.limit) return true;
       const en = get().data.settings.language === 'en';
-      const stale = (p: ProviderId) => Date.now() - Math.max(p === 'codex' ? get().codexLimitsAt : get().cliUsage[p as 'claude' | 'antigravity']?.at ?? 0, limitsTriedAt.get(p) ?? 0) > 60_000;
+      const stale = (p: ProviderId) => Date.now() - Math.max(p === 'codex' ? get().codexLimitsAt : get().cliUsage[p as CliUsageProvider]?.at ?? 0, limitsTriedAt.get(p) ?? 0) > 60_000;
       const read = (cur: ChatSession) => {
-        const meters = currentMeters(cur.provider, get().cliUsage[cur.provider as 'claude' | 'antigravity'], get().codexLimits);
+        const meters = currentMeters(cur.provider, get().cliUsage[cur.provider as CliUsageProvider], get().codexLimits);
         return limitUsage(cur.limit!, meters);
       };
       // Mehrere Wechsel hintereinander sind möglich: das nächste Modell kann beim anderen Anbieter ebenfalls über dem Limit liegen.
       for (let i = 0; i < 4; i++) {
         const cur = get().data.sessions.find((x) => x.id === sessionId);
-        if (!cur?.limit || !['claude', 'codex', 'antigravity'].includes(cur.provider)) return true;
+        if (!cur?.limit || !['claude', 'codex', 'antigravity', 'kimi'].includes(cur.provider)) return true;
         let used = read(cur);
         if (used === undefined) {
           // Noch keine Werte für diesen Anbieter: einmal einlesen (höchstens 30 s), damit das Limit von Anfang an greift.

@@ -112,6 +112,7 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             this.refresh_usage(cx);
                             this.refresh_cli_usage("claude", cx);
                             this.refresh_cli_usage("antigravity", cx);
+                            this.refresh_cli_usage("kimi", cx);
                         }))
                         .child(if app.usage_loading {
                             spinning_icon("usage-refresh-spin", "refresh-cw", 13.0, theme.muted)
@@ -129,6 +130,7 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .child(render_codex_limits_card(app, now))
         .child(render_cli_limits_card(app, "claude", cx))
         .child(render_cli_limits_card(app, "antigravity", cx))
+        .child(render_cli_limits_card(app, "kimi", cx))
         .child(render_kimi_usage_card(theme, report.is_some(), kimi_totals))
         .child(render_daily_stacked_chart(
             theme,
@@ -318,7 +320,7 @@ fn render_cli_limits_card(
     let res = app.store.cli_usage.get(provider);
     let busy = app.store.cli_usage_busy.contains(provider);
     let show_raw = app.usage_raw_open.contains(provider);
-    let show_remaining = provider != "claude";
+    let show_remaining = !matches!(provider, "claude" | "kimi");
     let installed = app
         .store
         .statuses

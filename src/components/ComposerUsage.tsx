@@ -1,5 +1,9 @@
 import { useEffect } from 'react';
-import type { ChatSession, ProviderId } from '@shared/types';
+import type { ChatSession, CliUsageProvider, ProviderId } from '@shared/types';
+
+function isCliUsageProvider(provider: ProviderId): provider is CliUsageProvider {
+  return provider === 'claude' || provider === 'antigravity' || provider === 'kimi';
+}
 import { useHub } from '@/lib/store';
 import { t } from '@/lib/i18n';
 import { Icon } from '@/lib/icons';
@@ -28,7 +32,7 @@ function useLiveLimits(provider: ProviderId, enabled: boolean) {
     }
     const refresh = () => {
       const st = useHub.getState();
-      const busy = provider === 'claude' || provider === 'antigravity' ? st.cliUsageBusy[provider] : false;
+      const busy = isCliUsageProvider(provider) ? st.cliUsageBusy[provider] : false;
       if (document.visibilityState === 'visible' && !busy) {
         void st.refreshLimits(provider);
       }
@@ -44,12 +48,12 @@ function useLiveLimits(provider: ProviderId, enabled: boolean) {
 }
 
 export function ComposerUsage({ session }: { session: ChatSession }) {
-  const cli = useHub((s) => session.provider === 'claude' || session.provider === 'antigravity' ? s.cliUsage[session.provider] : undefined);
+  const cli = useHub((s) => isCliUsageProvider(session.provider) ? s.cliUsage[session.provider] : undefined);
   const visible = useHub((s) => s.data.settings.showUsageInComposer !== false);
   const codexLimits = useHub((s) => s.codexLimits);
   const codexAt = useHub((s) => s.codexLimitsAt);
-  const busy = useHub((s) => session.provider === 'claude' || session.provider === 'antigravity' ? !!s.cliUsageBusy[session.provider] : false);
-  const metered = session.provider === 'claude' || session.provider === 'antigravity' || session.provider === 'codex';
+  const busy = useHub((s) => isCliUsageProvider(session.provider) ? !!s.cliUsageBusy[session.provider] : false);
+  const metered = isCliUsageProvider(session.provider) || session.provider === 'codex';
   useLiveLimits(session.provider, visible && metered);
   const tokens = useHub((s) => (s.data.sessions.find((x) => x.id === session.id)?.messages ?? []).reduce((sum, m) => sum + (m.usage?.inputTokens ?? 0) + (m.usage?.outputTokens ?? 0), 0));
   if (!visible) return null;
@@ -58,7 +62,7 @@ export function ComposerUsage({ session }: { session: ChatSession }) {
   const active = meters.filter((m) => !m.expired && Number.isFinite(m.used));
   const used = active.length ? Math.max(0, Math.min(100, Math.max(...active.map((m) => m.used)))) : undefined;
   const remaining = used === undefined ? undefined : 100 - used;
-  const showUsed = session.provider === 'claude';
+  const showUsed = session.provider === 'claude' || session.provider === 'kimi';
   const percent = showUsed ? used : remaining;
   const stamp = session.provider === 'codex' ? codexAt || undefined : cli?.at;
   return <Popover align="right" trigger={(open, toggle) => <button onClick={toggle} title={t('Nutzung & Limits')} className={cx('btn btn-ghost !gap-1.5 !px-2 text-subtle', open && '!bg-hover')}>

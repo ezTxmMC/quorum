@@ -1,6 +1,9 @@
 import { Terminal } from '@xterm/xterm';
-import type { CliUsage, UsageMeter } from '@shared/types';
+import type { CliUsage, CliUsageProvider, UsageMeter } from '@shared/types';
 import { hub, uid } from './api';
+import { quotaMeters } from './usageMeters';
+
+const KIMI_BREAKDOWN = /^kimi\s+\d+(?:[.,]\d+)?\s*%.*code\s+\d+(?:[.,]\d+)?\s*%/i;
 
 /** Liest Prozentwerte (mit Beschriftung, Gruppe und Reset-Hinweis) aus dem Bildschirmtext der /usage-Ansicht. */
 export function parseMeters(screen: string): UsageMeter[] {
@@ -16,6 +19,13 @@ export function parseMeters(screen: string): UsageMeter[] {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line) continue;
+    if (KIMI_BREAKDOWN.test(line)) {
+      const prev = out[out.length - 1];
+      if (prev) {
+        prev.reset = prev.reset ? `${prev.reset} · ${line}` : line;
+      }
+      continue;
+    }
     const m = /(\d{1,3}(?:[.,]\d+)?)\s*%/.exec(line);
     if (!m) {
       if (isHeading(line)) heading = line.replace(/\b\w/g, (c) => c).replace(/(\w)(\w*)/g, (_, a: string, b: string) => a + b.toLowerCase());
@@ -32,6 +42,9 @@ export function parseMeters(screen: string): UsageMeter[] {
     }
     let reset: string | undefined;
     for (let j = labelIdx; j <= Math.min(lines.length - 1, i + 2); j++) {
+      if (j > i && hasPct(lines[j])) {
+        break;
+      }
       const r = /((?:res[ie]ts?|refreshes?)\b[^%]*|quota available)/i.exec(lines[j]);
       if (r) { reset = r[1].replace(/\s*\d+\s*%.*$/, '').trim(); break; }
     }
@@ -56,7 +69,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * Fragt `/usage` ab, ohne dass der Nutzer etwas tun muss: Die CLI läuft unsichtbar in einem PTY (Hauptprozess),
  * ihre Ausgabe wird in ein nicht angezeigtes xterm gespeist, dessen Bildschirmtext anschließend ausgewertet wird.
  */
-export async function queryCliUsage(provider: 'claude' | 'antigravity', cwd: string): Promise<CliUsage> {
+export async function queryCliUsage(provider: CliUsageProvider, cwd: string): Promise<CliUsage> {
   const id = uid();
   const term = new Terminal({ cols: 120, rows: 45, allowProposedApi: true, scrollback: 0 });
   const off = hub.onTermData((p) => { if (p.id === id) term.write(p.data); });
@@ -92,6 +105,12 @@ export async function queryCliUsage(provider: 'claude' | 'antigravity', cwd: str
         await sleep(300);
         continue;
       }
+      if (provider === 'kimi') {
+        if (/welcome to kimi code|send \/help|context:/i.test(text)) {
+          break;
+        }
+        continue;
+      }
       // CLI-Prompt bereit:
       if (/[❯>]/.test(text) || /shortcuts/i.test(text) || /Try\s*"/i.test(text) || /Models & Quota/i.test(text)) {
         break;
@@ -100,26 +119,31 @@ export async function queryCliUsage(provider: 'claude' | 'antigravity', cwd: str
 
     await sleep(300);
 
-    // 2. Beide CLIs kennen /usage. Escape davor schließt evtl. offene Popups.
+    // 2. Alle drei CLIs kennen /usage. Escape davor schließt evtl. offene Popups.
     const steps: string[][] = provider === 'claude'
       ? [['\x1b', '/usage\r']]
-      : [['\x1b', '/usage\r'], ['\x1b', '/status\r']];
+      : provider === 'kimi'
+        ? [['\x1b', '/usage', '\r']]
+        : [['\x1b', '/usage\r'], ['\x1b', '/status\r']];
 
     for (const step of steps) {
       for (const keys of step) {
         await hub.termWrite(id, keys);
-        await sleep(250);
+        await sleep(280);
       }
 
-      // Warten auf das Erscheinen der Prozentwerte (bis zu 8s)
+      // Warten auf das Erscheinen echter Kontingent-Prozentwerte (bis zu 9s)
       const queryStart = Date.now();
       let meters: UsageMeter[] = [];
       let text = '';
-      while (Date.now() - queryStart < 8000) {
+      while (Date.now() - queryStart < 9000) {
         await sleep(200);
         text = screen();
-        meters = parseMeters(text);
-        if (meters.length > 0) break;
+        const parsed = parseMeters(text);
+        if (quotaMeters(provider, parsed).length > 0) {
+          meters = parsed;
+          break;
+        }
       }
 
       if (meters.length > 0) {
@@ -131,9 +155,11 @@ export async function queryCliUsage(provider: 'claude' | 'antigravity', cwd: str
           const nextText = screen();
           const nextMeters = parseMeters(nextText);
           const loading = LOADING.test(nextText);
-          stable = !loading && nextMeters.length === meters.length ? stable + 1 : 0;
+          const prevQ = quotaMeters(provider, meters).length;
+          const nextQ = quotaMeters(provider, nextMeters).length;
+          stable = !loading && nextQ === prevQ ? stable + 1 : 0;
           text = nextText;
-          if (nextMeters.length > 0) { meters = nextMeters; }
+          if (nextQ > 0) { meters = nextMeters; }
         }
         const limited = PARTIAL.exec(text);
         // Scrollbare Ansicht weiterblättern (z. B. "(1–11 of 37 lines)" bei Antigravity)

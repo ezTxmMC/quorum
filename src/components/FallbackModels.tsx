@@ -298,7 +298,7 @@ function FallbackDialog({ chatId, onClose }: FallbackDialogProps) {
 
   const local = session.fallbacks !== undefined;
   const limit = session.limit;
-  const meteredProvider = session.provider === 'claude' || session.provider === 'codex' || session.provider === 'antigravity';
+  const meteredProvider = session.provider === 'claude' || session.provider === 'codex' || session.provider === 'antigravity' || session.provider === 'kimi';
 
   function setList(next: FallbackModel[]) {
     if (local) {

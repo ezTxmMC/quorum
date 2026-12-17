@@ -1,7 +1,7 @@
 import { startTransition, useEffect, useMemo, useState } from 'react';
 import { PROVIDERS, orderedProviders } from '@shared/catalog';
 import { fmtUsd } from '@shared/pricing';
-import type { ProviderId, RateWindow, UsageReport } from '@shared/types';
+import type { CliUsageProvider, ProviderId, RateWindow, UsageReport } from '@shared/types';
 import {
   aggregateByProvider,
   availableMonths,
@@ -62,7 +62,7 @@ function Meter({ label, w }: { label: string; w: RateWindow }) {
 }
 
 /** Limits aus `/usage` der interaktiven CLI (wird auf Knopfdruck abgefragt, weil dafür kurz die CLI gestartet wird). */
-function CliLimits({ provider }: { provider: 'claude' | 'antigravity' }) {
+function CliLimits({ provider }: { provider: CliUsageProvider }) {
   const res = useHub((s) => s.cliUsage[provider]);
   const busy = !!useHub((s) => s.cliUsageBusy[provider]);
   const [showRaw, setShowRaw] = useState(false);
@@ -92,7 +92,7 @@ function CliLimits({ provider }: { provider: 'claude' | 'antigravity' }) {
           {group && <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-subtle">{group}</div>}
           <div className="grid gap-5 md:grid-cols-2">
             {meters.map((meter, index) => {
-              const showRemaining = provider !== 'claude';
+              const showRemaining = provider !== 'claude' && provider !== 'kimi';
               const kind = provider === 'antigravity' ? 'remaining' : meter.kind;
               const pct = Math.max(0, Math.min(100, (kind === 'remaining') === showRemaining ? meter.percent : 100 - meter.percent));
               const bad = showRemaining ? 100 - pct : pct;
@@ -309,6 +309,7 @@ export function UsageView() {
 
       <CliLimits provider="claude" />
       <CliLimits provider="antigravity" />
+      <CliLimits provider="kimi" />
 
       <section className="rounded-lumen-lg border border-edge bg-surface p-4">
         <div className="mb-3 flex items-center gap-2">

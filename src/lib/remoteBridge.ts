@@ -185,7 +185,7 @@ function buildSnapshot(): RemoteSnapshot {
   }
 
   const limits: RemoteLimitItem[] = [];
-  for (const provider of ['claude', 'codex', 'antigravity'] as const) {
+  for (const provider of ['claude', 'codex', 'antigravity', 'kimi'] as const) {
     const meters = currentMeters(
       provider,
       provider === 'codex' ? undefined : cliUsage[provider],

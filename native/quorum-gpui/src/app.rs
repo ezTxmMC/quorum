@@ -874,8 +874,16 @@ impl QuorumApp {
                 if let Ok(probes) = self.usage_probes.lock()
                     && let Some(buf) = probes.get(tid)
                 {
+                    let mut replies = Vec::new();
                     if let Ok(mut guard) = buf.lock() {
                         guard.push_str(data);
+                        replies = guard.take_replies();
+                    }
+                    for reply in replies {
+                        let _ = self.term_tx.send(TermOp::Write {
+                            id: tid.to_owned(),
+                            data: reply,
+                        });
                     }
                     return;
                 }
@@ -2215,7 +2223,11 @@ impl QuorumApp {
                     .await;
                 if let Ok((id, st)) = res {
                     let _ = this.update(cx, |app, cx| {
-                        app.store.statuses.insert(id, st);
+                        let installed = st.installed;
+                        app.store.statuses.insert(id.clone(), st);
+                        if installed && app.store.settings_tab == Some(SettingsTab::Usage) {
+                            app.refresh_limits_if_stale(&id, cx);
+                        }
                         cx.notify();
                     });
                 }
@@ -2955,6 +2967,7 @@ impl QuorumApp {
             }
             self.refresh_limits_if_stale("claude", cx);
             self.refresh_limits_if_stale("antigravity", cx);
+            self.refresh_limits_if_stale("kimi", cx);
         }
         if tab == SettingsTab::Terminal && self.store.terminal_shells.is_empty() {
             self.refresh_terminal_shells(cx);
@@ -3052,18 +3065,16 @@ impl QuorumApp {
     }
 
     pub fn refresh_cli_usage(&mut self, provider: &str, cx: &mut Context<Self>) {
-        if provider != "claude" && provider != "antigravity" {
+        if !matches!(provider, "claude" | "antigravity" | "kimi") {
             return;
         }
         if self.store.cli_usage_busy.contains(provider) {
             return;
         }
-        let installed = self
-            .store
-            .statuses
-            .get(provider)
-            .is_some_and(|st| st.installed);
-        if !installed {
+        let Some(status) = self.store.statuses.get(provider) else {
+            return;
+        };
+        if !status.installed {
             self.limits_last_tried
                 .insert(provider.to_owned(), Instant::now());
             return;
@@ -3114,7 +3125,7 @@ impl QuorumApp {
     pub fn refresh_limits_if_stale(&mut self, provider: &str, cx: &mut Context<Self>) {
         let interval = match provider {
             "codex" => Duration::from_secs(10),
-            "claude" | "antigravity" => Duration::from_secs(60),
+            "claude" | "antigravity" | "kimi" => Duration::from_secs(60),
             _ => return,
         };
         let stale = self
@@ -3130,7 +3141,7 @@ impl QuorumApp {
     pub fn refresh_limits_force(&mut self, provider: &str, cx: &mut Context<Self>) {
         match provider {
             "codex" => self.refresh_usage(cx),
-            "claude" | "antigravity" => self.refresh_cli_usage(provider, cx),
+            "claude" | "antigravity" | "kimi" => self.refresh_cli_usage(provider, cx),
             _ => {}
         }
     }

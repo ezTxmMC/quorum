@@ -818,7 +818,7 @@ fn render_composer_usage_control(
     let theme = &app.theme;
     let now = now_ms();
     let provider = meta.provider.as_str();
-    let metered = matches!(provider, "claude" | "antigravity" | "codex");
+    let metered = matches!(provider, "claude" | "antigravity" | "codex" | "kimi");
     let cli = app.store.cli_usage.get(provider);
     let codex = app
         .store
@@ -827,7 +827,7 @@ fn render_composer_usage_control(
         .and_then(|r| r.codex_limits.as_ref());
     let meters = current_meters(provider, cli, codex, now);
     let busy = match provider {
-        "claude" | "antigravity" => app.store.cli_usage_busy.contains(provider),
+        "claude" | "antigravity" | "kimi" => app.store.cli_usage_busy.contains(provider),
         "codex" => app.usage_loading,
         _ => false,
     };
@@ -839,7 +839,7 @@ fn render_composer_usage_control(
         .fold(None, |acc: Option<f64>, val| {
             Some(acc.map_or(val, |a| a.max(val)))
         });
-    let show_used = provider == "claude";
+    let show_used = matches!(provider, "claude" | "kimi");
     let display_pct = max_used.map(|u| {
         if show_used {
             u.clamp(0.0, 100.0)

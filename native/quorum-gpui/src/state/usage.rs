@@ -578,6 +578,25 @@ pub fn build_daily_series(
 }
 
 pub fn quota_meters(provider: &str, meters: &[UsageMeter]) -> Vec<UsageMeter> {
+    if provider == "kimi" {
+        return meters
+            .iter()
+            .filter(|m| {
+                let label = m.label.to_lowercase();
+                if label.contains("context") {
+                    return false;
+                }
+                label.contains("limit")
+                    || label.contains("5h")
+                    || label.contains("7d")
+                    || label.contains("week")
+                    || label.contains("month")
+                    || label.contains("woche")
+                    || label.contains("monat")
+            })
+            .cloned()
+            .collect();
+    }
     if provider != "claude" {
         return meters.to_vec();
     }
@@ -652,7 +671,7 @@ pub fn current_meters(
         return out;
     }
 
-    if provider != "claude" && provider != "antigravity" {
+    if !matches!(provider, "claude" | "antigravity" | "kimi") {
         return Vec::new();
     }
     let Some(res) = cli.filter(|c| c.ok) else {
@@ -714,12 +733,21 @@ pub fn merge_known_meters(mut next: CliUsage, prev: Option<&CliUsage>) -> CliUsa
 // Mirrors src/lib/cliUsage.ts::parseMeters on cleaned TUI screen text.
 pub fn parse_cli_usage_meters(screen: &str) -> Vec<UsageMeter> {
     let lines: Vec<String> = screen.lines().map(clean_meter_line).collect();
-    let mut out = Vec::new();
+    let mut out: Vec<UsageMeter> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut heading = String::new();
 
     for (i, line) in lines.iter().enumerate() {
         if line.is_empty() {
+            continue;
+        }
+        if is_kimi_breakdown_line(line) {
+            if let Some(prev) = out.last_mut() {
+                prev.reset = Some(match &prev.reset {
+                    Some(existing) if !existing.is_empty() => format!("{existing} · {line}"),
+                    _ => line.clone(),
+                });
+            }
             continue;
         }
         let Some((pct_start, pct_end, percent)) = find_percent(line) else {
@@ -754,7 +782,11 @@ pub fn parse_cli_usage_meters(screen: &str) -> Vec<UsageMeter> {
 
         let mut reset: Option<String> = None;
         let search_end = (i + 2).min(lines.len().saturating_sub(1));
-        for cand in &lines[label_idx..=search_end] {
+        for (offset, cand) in lines[label_idx..=search_end].iter().enumerate() {
+            let line_idx = label_idx + offset;
+            if line_idx > i && find_percent(cand).is_some() {
+                break;
+            }
             if let Some(found) = extract_reset_phrase(cand) {
                 reset = Some(found);
                 break;
@@ -794,6 +826,11 @@ pub fn parse_cli_usage_meters(screen: &str) -> Vec<UsageMeter> {
         });
     }
     out
+}
+
+fn is_kimi_breakdown_line(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    lower.starts_with("kimi ") && lower.contains("code ") && lower.contains('%')
 }
 
 fn clean_meter_line(raw: &str) -> String {
@@ -1055,6 +1092,15 @@ pub fn run_cli_usage_probe_blocking(
             std::thread::sleep(Duration::from_millis(300));
             continue;
         }
+        if provider == "kimi" {
+            if lower.contains("welcome to kimi code")
+                || lower.contains("send /help")
+                || lower.contains("context:")
+            {
+                break;
+            }
+            continue;
+        }
         if screen.contains('❯')
             || screen.contains('>')
             || lower.contains("shortcuts")
@@ -1065,10 +1111,10 @@ pub fn run_cli_usage_probe_blocking(
     }
 
     std::thread::sleep(Duration::from_millis(260));
-    let steps: &[&[&str]] = if provider == "claude" {
-        &[&["\x1b", "/usage\r"]]
-    } else {
-        &[&["\x1b", "/usage\r"], &["\x1b", "/status\r"]]
+    let steps: &[&[&str]] = match provider.as_str() {
+        "claude" => &[&["\x1b", "/usage\r"]],
+        "kimi" => &[&["\x1b", "/usage", "\r"]],
+        _ => &[&["\x1b", "/usage\r"], &["\x1b", "/status\r"]],
     };
 
     for step in steps {
@@ -1080,17 +1126,18 @@ pub fn run_cli_usage_probe_blocking(
                     Value::String((*keys).to_owned()),
                 ],
             );
-            std::thread::sleep(Duration::from_millis(240));
+            std::thread::sleep(Duration::from_millis(280));
         }
 
         let query_start = Instant::now();
         let mut meters = Vec::new();
         let mut text = String::new();
-        while query_start.elapsed() < Duration::from_secs(8) {
+        while query_start.elapsed() < Duration::from_secs(9) {
             std::thread::sleep(Duration::from_millis(200));
             text = read_screen();
-            meters = parse_cli_usage_meters(&text);
-            if !meters.is_empty() {
+            let parsed = parse_cli_usage_meters(&text);
+            if !quota_meters(&provider, &parsed).is_empty() {
+                meters = parsed;
                 break;
             }
         }
@@ -1107,13 +1154,15 @@ pub fn run_cli_usage_probe_blocking(
             let next_text = read_screen();
             let next_meters = parse_cli_usage_meters(&next_text);
             let loading = is_loading_screen(&next_text);
-            if !loading && next_meters.len() == meters.len() {
+            let prev_q = quota_meters(&provider, &meters).len();
+            let next_q = quota_meters(&provider, &next_meters).len();
+            if !loading && next_q == prev_q {
                 stable += 1;
             } else {
                 stable = 0;
             }
             text = next_text;
-            if !next_meters.is_empty() {
+            if next_q > 0 {
                 meters = next_meters;
             }
         }
@@ -1248,5 +1297,50 @@ Last 24 hours
             "claude",
         );
         assert!((cost - 3.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn parses_kimi_plan_usage_filters_context_and_attaches_breakdown() {
+        let screen = "\
+╭ Usage ─────────────────────────────────────────────────────────────────╮
+│ Session usage                                                          │
+│   No token usage recorded yet.                                         │
+│                                                                        │
+│ Context window                                                         │
+│   ░░░░░░░░░░░░░░░░░░░░      0%  (0 / 256k)                             │
+│                                                                        │
+│ Plan usage                                                             │
+│   5h limit       ░░░░░░░░░░░░░░░░░░░░  0% used   resets in 1h 34m      │
+│   Monthly limit  ███████████░░░░░░░░░  54% used  resets in 23d 15h 49m │
+│                  kimi 29% · code 26%                                   │
+╰────────────────────────────────────────────────────────────────────────╯
+context: 0% (0/256k)
+";
+        let all = parse_cli_usage_meters(screen);
+        let filtered = quota_meters("kimi", &all);
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].label, "5h limit");
+        assert!((filtered[0].percent - 0.0).abs() < 0.01);
+        assert_eq!(filtered[0].reset.as_deref(), Some("resets in 1h 34m"));
+        assert_eq!(filtered[1].label, "Monthly limit");
+        assert!((filtered[1].percent - 54.0).abs() < 0.01);
+        assert_eq!(
+            filtered[1].reset.as_deref(),
+            Some("resets in 23d 15h 49m · kimi 29% · code 26%")
+        );
+
+        let cli = CliUsage {
+            provider: "kimi".to_owned(),
+            ok: true,
+            meters: all,
+            raw: String::new(),
+            error: None,
+            at: 1_700_000_000_000,
+            partial: false,
+            partial_until: None,
+        };
+        let active = current_meters("kimi", Some(&cli), None, 1_700_000_000_000);
+        assert_eq!(active.len(), 2);
+        assert!((active[1].used - 54.0).abs() < 0.01);
     }
 }

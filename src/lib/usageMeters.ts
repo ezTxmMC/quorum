@@ -1,7 +1,16 @@
 import type { ChatLimit, CliUsage, ProviderId, UsageMeter, UsageReport } from '@shared/types';
 
-/** Claude's daily statistics are not quota windows and must not drive the quota indicator. */
+/** Filtert nicht-kontingentbezogene Zeilen (Claude-Tagesstatistiken, Kimi-Kontextfenster) aus /usage heraus. */
 export function quotaMeters(provider: ProviderId, meters: UsageMeter[]): UsageMeter[] {
+  if (provider === 'kimi') {
+    return meters.filter((meter) => {
+      const label = meter.label.toLowerCase();
+      if (label.includes('context')) {
+        return false;
+      }
+      return /\b(?:limit|5h|7d|week(?:ly)?|month(?:ly)?|woche(?:nlimit)?|monat(?:slimit)?)\b/i.test(label);
+    });
+  }
   if (provider !== 'claude') return meters;
   return meters.filter((meter) => {
     const label = [meter.group, meter.label].filter(Boolean).join(' ');
@@ -24,7 +33,7 @@ export function currentMeters(provider: ProviderId, cli: CliUsage | undefined, c
       used: w.used_percent, reset: new Date(w.resets_at * 1000).toLocaleString(), expired: w.resets_at * 1000 <= Date.now(), weekly: w.window_minutes >= 1440,
     }));
   }
-  if (provider !== 'claude' && provider !== 'antigravity') return [];
+  if (provider !== 'claude' && provider !== 'antigravity' && provider !== 'kimi') return [];
   return quotaMeters(provider, cli?.ok ? cli.meters : []).map((m) => {
     const label = [m.group, m.label].filter(Boolean).join(' · ');
     return { label, used: provider === 'antigravity' || m.kind === 'remaining' ? 100 - m.percent : m.percent, reset: m.reset, expired: false, weekly: WEEKLY.test(label) };
