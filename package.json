@@ -110,7 +110,7 @@
     }
   },
   "build": {
-    "appId": "dev.quorum.app",
+    "appId": "de.eztxm.quorum",
     "productName": "Quorum",
     "directories": {
       "output": "release"
@@ -128,7 +128,7 @@
         "deb"
       ],
       "category": "Development",
-      "maintainer": "Quorum <admin@bluenet-hosting.com>",
+      "maintainer": "ezTxmMC <contact@eztxm.de>",
       "executableName": "quorum",
       "icon": "build/icon.png",
       "syncDesktopName": true
@@ -206,8 +206,8 @@
     }
   },
   "author": {
-    "name": "Quorum",
-    "email": "admin@bluenet-hosting.com"
+    "name": "ezTxmMC",
+    "email": "contact@eztxm.de"
   },
   "homepage": "https://github.com/ezTxmMC/quorum",
   "desktopName": "quorum.desktop",

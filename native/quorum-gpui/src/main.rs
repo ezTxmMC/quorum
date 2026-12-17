@@ -37,6 +37,7 @@ fn main() {
                 window_min_size: Some(size(px(720.0), px(480.0))),
                 window_decorations: Some(WindowDecorations::Client),
                 is_resizable: true,
+                app_id: Some("de.eztxm.quorum".to_owned()),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Quorum".into()),
                     appears_transparent: true,

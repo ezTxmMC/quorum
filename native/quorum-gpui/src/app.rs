@@ -2128,6 +2128,7 @@ impl QuorumApp {
             window_min_size: Some(size(px(420.0), px(240.0))),
             window_decorations: Some(WindowDecorations::Client),
             is_resizable: true,
+            app_id: Some("de.eztxm.quorum".to_owned()),
             titlebar: Some(TitlebarOptions {
                 title: Some("Quorum Terminal".into()),
                 appears_transparent: true,
