@@ -45,16 +45,18 @@ Quorum supports **Claude Code**, **GPT Codex**, **Antigravity**, **Kimi Code** (
 npm run cli:dev
 npm run build:cli-native
 node bin/quorum-cli.mjs .                              # Fullscreen animated Quorum TUI
+node bin/quorum-cli.mjs zip . --name snapshot          # Isolated .quorum sandbox ZIP export
 node bin/quorum-cli.mjs --connect 192.168.1.50:4889    # Connect directly to remote Quorum host
 node bin/quorum-cli.mjs --host --daemon --port 4889    # Headless Remote Host for SSH servers
 
 # Pure Node fullscreen animated TUI & scriptable runner
 npm run build:cli
 node bin/quorum.mjs --tui .
+node bin/quorum.mjs zip . --name snapshot
 node bin/quorum.mjs -P acp -m kimi -p "Explain this project" .
 ```
 
-Set `QUORUM_DATA_DIR` to select a profile directory (`quorum.sqlite`).
+Quorum stores its profile, SQLite database, tools, and sandboxes in `~/.quorum` (automatically and non-destructively migrated from legacy `ai-hub` directories on first start). Set `QUORUM_DATA_DIR` to override the profile directory.
 
 ## Development checks
 

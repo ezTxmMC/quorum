@@ -6,8 +6,13 @@ use crate::state::{
 };
 use crate::views::threed::ThreeDDetail;
 use gpui::Context;
+use quorum_core::workspace::sandbox_zip::{SandboxZipOptions, create_sandbox_zip};
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc, thread};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread,
+};
 use uuid::Uuid;
 
 impl QuorumApp {
@@ -252,6 +257,56 @@ impl QuorumApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => app.set_toast("3D-Projekt exportiert.", cx),
                 Err(err) => app.set_toast(format!("Export: {err}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_workspace_zip(&mut self, cx: &mut Context<Self>) {
+        let cwd = self
+            .store
+            .active_session()
+            .map(|s| s.cwd.clone())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let workspace = PathBuf::from(&cwd);
+        if !workspace.is_dir() {
+            self.set_toast_tone("Kein gültiger Projektordner aktiv.", ToastTone::Warn, cx);
+            return;
+        }
+        self.set_toast_tone("Erstelle ZIP in .quorum-Sandbox …", ToastTone::Info, cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    create_sandbox_zip(&workspace, &SandboxZipOptions::default())
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(report) => {
+                    let file_name = Path::new(&report.output_path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("workspace.zip");
+                    let size_kb = (report.compressed_bytes as f64) / 1024.0;
+                    let size_label = if size_kb >= 1024.0 {
+                        format!("{:.1} MB", size_kb / 1024.0)
+                    } else {
+                        format!("{:.0} KB", size_kb.max(1.0))
+                    };
+                    app.set_toast_tone(
+                        format!(
+                            "Sandbox-ZIP erstellt: {file_name} ({} Dateien, {size_label})",
+                            report.file_count
+                        ),
+                        ToastTone::Ok,
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    app.set_toast_tone(format!("Sandbox-ZIP: {err}"), ToastTone::Bad, cx);
+                }
             });
         })
         .detach();

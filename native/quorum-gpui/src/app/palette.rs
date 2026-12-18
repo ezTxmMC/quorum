@@ -23,6 +23,7 @@ pub enum PaletteAction {
     OpenSettings(SettingsTab),
     CompactChat,
     ExportChatMarkdown,
+    ExportWorkspaceZip,
     SelectChat(String),
 }
 
@@ -129,6 +130,15 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
             provider_dot_id: None,
             shortcut: None,
             action: PaletteAction::ExportChatMarkdown,
+        },
+        PaletteItem {
+            id: "cmd-export-zip".into(),
+            label: tr(lang, "Workspace als ZIP exportieren (Sandbox)").into(),
+            subtitle: tr(lang, "Isoliertes .zip-Archiv in .quorum/exports erstellen").into(),
+            icon_name: "folder-archive",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::ExportWorkspaceZip,
         },
         PaletteItem {
             id: "cmd-dock-files".into(),
@@ -328,6 +338,7 @@ impl QuorumApp {
             }
             PaletteAction::CompactChat => self.compact_active_chat(cx),
             PaletteAction::ExportChatMarkdown => self.export_active_chat_markdown(cx),
+            PaletteAction::ExportWorkspaceZip => self.export_workspace_zip(cx),
             PaletteAction::SelectChat(id) => {
                 self.select_chat(&id, false, cx);
                 self.focus_composer(window, cx);

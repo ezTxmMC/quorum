@@ -1,15 +1,256 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, promises as fsp } from 'node:fs';
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  promises as fsp,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DEFAULT_OPTIONS, defaultDock, defaultTerminal } from '../shared/catalog.ts';
 import type { Persisted } from '../shared/types';
 
-/** Datenordner: QUORUM_DATA_DIR, sonst derselbe Ordner wie in der App (~/.config/ai-hub bzw. Application Support / APPDATA). Kein Electron nötig. */
+export const DATA_DIR_NAME = '.quorum';
+export const MIGRATION_MARKER = '.migrated-from-ai-hub';
+
+const LEGACY_SKIP_NAMES = new Set([
+  'Cache',
+  'Code Cache',
+  'Crashpad',
+  'DawnGraphiteCache',
+  'DawnWebGPUCache',
+  'Dictionaries',
+  'DIPS',
+  'DIPS-wal',
+  'DIPS-shm',
+  'GPUCache',
+  'GPUPersistentCache',
+  'Local State',
+  'Local Storage',
+  'Network Persistent State',
+  'Preferences',
+  'Session Storage',
+  'Shared Dictionary',
+  'SingletonCookie',
+  'SingletonLock',
+  'SingletonSocket',
+  'Trust Tokens',
+  'Trust Tokens-journal',
+  'blob_storage',
+  'declarative_performance_observer.db',
+  'declarative_performance_observer.db-journal',
+  'native-profile.lock',
+  'pty-helper.py',
+  '.migration.lock',
+  MIGRATION_MARKER,
+]);
+
+const LEGACY_STATE_MARKERS = ['quorum.sqlite', 'hub.json', 'plans.sqlite', 'workflows.json', 'models.json', '3d', 'tools', 'sandboxes', 'images'];
+
+export function legacyDataDirs(home = homedir()): string[] {
+  const candidates: string[] = [];
+  if (process.platform === 'darwin') {
+    candidates.push(join(home, 'Library', 'Application Support', 'ai-hub'));
+  } else if (process.platform === 'win32') {
+    candidates.push(join(process.env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'ai-hub'));
+  } else {
+    if (process.env.XDG_CONFIG_HOME) {
+      candidates.push(join(process.env.XDG_CONFIG_HOME, 'ai-hub'));
+    }
+    candidates.push(join(home, '.config', 'ai-hub'));
+  }
+  candidates.push(join(home, '.ai-hub'));
+  return [...new Set(candidates)];
+}
+
+function hasExistingQuorumData(dir: string): boolean {
+  return existsSync(join(dir, 'quorum.sqlite'))
+    || existsSync(join(dir, 'hub.json'))
+    || existsSync(join(dir, 'plans.sqlite'));
+}
+
+function hasLegacyQuorumData(dir: string): boolean {
+  if (!existsSync(dir)) {
+    return false;
+  }
+  return LEGACY_STATE_MARKERS.some((marker) => existsSync(join(dir, marker)));
+}
+
+function shouldSkipLegacyTopEntry(name: string): boolean {
+  if (LEGACY_SKIP_NAMES.has(name)) {
+    return true;
+  }
+  return name.endsWith('.tmp') || name.startsWith('Singleton');
+}
+
+function copyTreeNonDestructive(src: string, dst: string): number {
+  let stat;
+  try {
+    stat = lstatSync(src);
+  } catch {
+    return 0;
+  }
+  if (stat.isSymbolicLink()) {
+    try {
+      lstatSync(dst);
+      return 0;
+    } catch {
+      mkdirSync(dirname(dst), { recursive: true });
+      symlinkSync(readlinkSync(src), dst);
+      return 1;
+    }
+  }
+  if (stat.isDirectory()) {
+    mkdirSync(dst, { recursive: true });
+    let count = 0;
+    let entries: string[];
+    try {
+      entries = readdirSync(src);
+    } catch {
+      return 0;
+    }
+    for (const name of entries) {
+      count += copyTreeNonDestructive(join(src, name), join(dst, name));
+    }
+    return count;
+  }
+  if (!stat.isFile() || existsSync(dst)) {
+    return 0;
+  }
+  mkdirSync(dirname(dst), { recursive: true });
+  try {
+    copyFileSync(src, dst);
+    return 1;
+  } catch {
+    return 0;
+  }
+}
+
+function replacePathPrefix(value: unknown, legacyPrefix: string, targetPrefix: string): string | undefined {
+  if (typeof value !== 'string' || !value.startsWith(legacyPrefix)) {
+    return undefined;
+  }
+  const rest = value.slice(legacyPrefix.length);
+  if (rest && !rest.startsWith('/') && !rest.startsWith('\\')) {
+    return undefined;
+  }
+  return `${targetPrefix}${rest}`;
+}
+
+function rewriteMigratedHubJson(legacy: string, target: string): number {
+  const hubPath = join(target, 'hub.json');
+  if (!existsSync(hubPath)) {
+    return 0;
+  }
+  try {
+    const raw = readFileSync(hubPath, 'utf8');
+    if (!raw.includes(legacy)) {
+      return 0;
+    }
+    const doc = JSON.parse(raw) as { settings?: Record<string, unknown> };
+    const settings = doc.settings;
+    if (!settings || typeof settings !== 'object') {
+      return 0;
+    }
+    let changes = 0;
+    for (const mapKey of ['binaries', 'sandboxed']) {
+      const map = settings[mapKey];
+      if (!map || typeof map !== 'object') {
+        continue;
+      }
+      for (const [k, v] of Object.entries(map as Record<string, unknown>)) {
+        const updated = replacePathPrefix(v, legacy, target);
+        if (updated) {
+          (map as Record<string, unknown>)[k] = updated;
+          changes += 1;
+        }
+      }
+    }
+    const updatedCwd = replacePathPrefix(settings.defaultCwd, legacy, target);
+    if (updatedCwd) {
+      settings.defaultCwd = updatedCwd;
+      changes += 1;
+    }
+    if (changes === 0) {
+      return 0;
+    }
+    const tmp = `${hubPath}.migrate.tmp`;
+    writeFileSync(tmp, JSON.stringify(doc));
+    renameSync(tmp, hubPath);
+    return changes;
+  } catch {
+    return 0;
+  }
+}
+
+/** Migriert bestehende `ai-hub`-Daten einmalig und verlustfrei nach `~/.quorum` (ohne alten Electron-Cache). */
+export function migrateLegacyDataDir(legacy: string, target: string): { migrated: boolean; copiedFiles: number; rewrittenPaths: number } {
+  if (legacy === target || !hasLegacyQuorumData(legacy)) {
+    return { migrated: false, copiedFiles: 0, rewrittenPaths: 0 };
+  }
+  mkdirSync(target, { recursive: true });
+  if (existsSync(join(target, MIGRATION_MARKER)) || hasExistingQuorumData(target)) {
+    return { migrated: false, copiedFiles: 0, rewrittenPaths: 0 };
+  }
+  const lockPath = join(target, '.migration.node.lock');
+  let lockFd: number | undefined;
+  try {
+    lockFd = openSync(lockPath, 'wx');
+  } catch {
+    return { migrated: false, copiedFiles: 0, rewrittenPaths: 0 };
+  }
+  try {
+    if (existsSync(join(target, MIGRATION_MARKER)) || hasExistingQuorumData(target)) {
+      return { migrated: false, copiedFiles: 0, rewrittenPaths: 0 };
+    }
+    let copiedFiles = 0;
+    for (const name of readdirSync(legacy)) {
+      if (shouldSkipLegacyTopEntry(name)) {
+        continue;
+      }
+      copiedFiles += copyTreeNonDestructive(join(legacy, name), join(target, name));
+    }
+    const rewrittenPaths = rewriteMigratedHubJson(legacy, target);
+    const markerPath = join(target, MIGRATION_MARKER);
+    const markerTmp = `${markerPath}.tmp`;
+    writeFileSync(markerTmp, JSON.stringify({ from: legacy, copiedFiles, rewrittenPaths, migratedAt: Math.floor(Date.now() / 1000) }, null, 2));
+    renameSync(markerTmp, markerPath);
+    return { migrated: true, copiedFiles, rewrittenPaths };
+  } finally {
+    if (lockFd !== undefined) {
+      closeSync(lockFd);
+    }
+    rmSync(lockPath, { force: true });
+  }
+}
+
+/** Datenordner: QUORUM_DATA_DIR, sonst `~/.quorum` (mit automatischer Migration aus früherem `ai-hub`). */
 function defaultDataDir(): string {
-  if (process.env.QUORUM_DATA_DIR) return process.env.QUORUM_DATA_DIR;
-  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'ai-hub');
-  if (process.platform === 'win32') return join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'ai-hub');
-  return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'ai-hub');
+  if (process.env.QUORUM_DATA_DIR) {
+    return process.env.QUORUM_DATA_DIR;
+  }
+  const home = homedir();
+  const target = join(home, DATA_DIR_NAME);
+  if (!existsSync(join(target, MIGRATION_MARKER)) && !hasExistingQuorumData(target)) {
+    const legacy = legacyDataDirs(home).find((candidate) => candidate !== target && hasLegacyQuorumData(candidate));
+    if (legacy) {
+      try {
+        migrateLegacyDataDir(legacy, target);
+      } catch {
+        // Migration darf den Start nicht blockieren.
+      }
+    }
+  }
+  return target;
 }
 let resolver: () => string = defaultDataDir;
 /** Der Hauptprozess setzt hier app.getPath('userData') (berücksichtigt --user-data-dir). */

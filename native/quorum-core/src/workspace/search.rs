@@ -36,7 +36,7 @@ pub fn search(root: &Path, query: &str) -> io::Result<Vec<Match>> {
                     "target",
                     "dist",
                     "dist-electron",
-                    ".ai-hub",
+                    ".quorum",
                 ]
                 .contains(&entry.name.as_str())
                 {

@@ -55,12 +55,14 @@ export async function addWorktree(repo: string, dir: string, branch: string): Pr
 export async function commitAll(dir: string, message: string): Promise<boolean> {
   await git(dir, ['add', '-A']);
   const st = await git(dir, ['status', '--porcelain']);
-  if (!st.out.trim()) return false;
-  return (await git(dir, ['-c', 'user.name=AI Hub', '-c', 'user.email=ai-hub@localhost', 'commit', '-m', message])).ok;
+  if (!st.out.trim()) {
+    return false;
+  }
+  return (await git(dir, ['-c', 'user.name=Quorum', '-c', 'user.email=contact@eztxm.de', 'commit', '-m', message])).ok;
 }
 
 export async function mergeBranch(repo: string, branch: string): Promise<{ ok: boolean; conflicts: string[]; message: string }> {
-  const r = await git(repo, ['-c', 'user.name=AI Hub', '-c', 'user.email=ai-hub@localhost', 'merge', '--no-ff', '-m', `Merge ${branch}`, branch]);
+  const r = await git(repo, ['-c', 'user.name=Quorum', '-c', 'user.email=contact@eztxm.de', 'merge', '--no-ff', '-m', `Merge ${branch}`, branch]);
   if (r.ok) return { ok: true, conflicts: [], message: r.out.trim() };
   const c = await git(repo, ['diff', '--name-only', '--diff-filter=U']);
   return { ok: false, conflicts: c.out.split('\n').filter(Boolean), message: (r.out + r.err).trim() };

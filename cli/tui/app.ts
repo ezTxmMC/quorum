@@ -1,6 +1,8 @@
 // Interactive fullscreen animated TUI controller for `quorum --tui`.
 import { randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
+import { basename } from 'node:path';
+import { createSandboxZip } from '../../core/ide/sandbox-zip';
 import pkg from '../../package.json';
 import { PROVIDERS, isTextOnly, modePatch, modesFor, type ModeId } from '../../shared/catalog';
 import { effectiveBinaries } from '../../shared/sandbox';
@@ -30,6 +32,7 @@ const SLASH_LIST: ReadonlyArray<{ cmd: string; hint: string }> = [
   { cmd: '/provider', hint: 'Anbieter wechseln (/provider <id>)' },
   { cmd: '/chats', hint: 'Chats-Seitenleiste umschalten (Ctrl+B)' },
   { cmd: '/git', hint: 'Git & Dateien Panel öffnen (Ctrl+G)' },
+  { cmd: '/zip', hint: 'Workspace als ZIP in .quorum-Sandbox exportieren' },
   { cmd: '/theme', hint: 'Dark / Light Theme umschalten' },
   { cmd: '/thinking', hint: 'Gedankengänge auf-/zuklappen' },
   { cmd: '/help', hint: 'Tastenkürzel anzeigen (F1)' },
@@ -465,6 +468,15 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
           return;
         }
         overlay = { kind: 'picker', section: 2, query: '', selected: 0 };
+        return;
+      case 'zip':
+        try {
+          const report = createSandboxZip(cwd, arg ? { archiveName: arg } : {});
+          const sizeKb = Math.max(1, Math.round(report.compressedBytes / 1024));
+          setToast(`Sandbox-ZIP: ${basename(report.outputPath)} (${report.fileCount} Dateien, ${sizeKb} KB)`, 'ok');
+        } catch (error) {
+          setToast(`Sandbox-ZIP: ${error instanceof Error ? error.message : String(error)}`, 'bad');
+        }
         return;
       default:
         setToast(`Unbekannter Befehl /${cmd} (/help)`, 'warn');

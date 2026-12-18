@@ -12,6 +12,7 @@ import { load } from '../electron/store';
 import { HELP, parseArgs, type CliArgs } from './args';
 import { planCommand } from './plans';
 import { runFullscreenNodeTui } from './tui/app';
+import { zipCommand } from './zip';
 
 const IDS = Object.keys(PROVIDERS) as ProviderId[];
 const isProvider = (v: string | undefined): v is ProviderId => Boolean(v) && (IDS as string[]).includes(v!);
@@ -150,6 +151,9 @@ async function printMode(a: CliArgs): Promise<number> {
 export async function main(argv: string[]): Promise<number> {
   if (argv[0] === 'plan') {
     return planCommand(argv.slice(1));
+  }
+  if (argv[0] === 'zip') {
+    return zipCommand(argv.slice(1));
   }
   const a = parseArgs(argv, process.cwd());
   if (a.help) {

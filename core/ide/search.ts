@@ -8,7 +8,7 @@ const MAX_FILES = 10_000;
 const MAX_DIRECTORIES = 2000;
 const MAX_SEARCH_BYTES = 32_000_000;
 const MAX_MATCHES = 200;
-const IGNORED_DIRECTORIES = new Set(['.git', '.aws', '.ssh', '.gnupg', '.azure', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'dist-cli', 'dist-electron', 'build', '.next', '.cache', 'coverage']);
+const IGNORED_DIRECTORIES = new Set(['.git', '.quorum', '.aws', '.ssh', '.gnupg', '.azure', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'dist-cli', 'dist-electron', 'build', '.next', '.cache', 'coverage']);
 const SENSITIVE_FILE = /^(?:\.env(?:\..*)?|id_(?:rsa|ed25519|dsa|ecdsa)(?:\..*)?|credentials(?:\..*)?)$|\.(?:pem|p12|pfx|key)$/i;
 
 async function candidates(root: string, signal?: AbortSignal): Promise<WorkspaceFileResult> {

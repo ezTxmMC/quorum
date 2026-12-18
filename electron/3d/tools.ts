@@ -1,5 +1,5 @@
 // Eigene Installation von Blender und Blockbench (inkl. Community-MCP-Plugin) im Datenordner der App.
-// Beide Werkzeuge sind einzeln installierbar, liegen komplett in ~/.config/ai-hub/tools und laufen – wenn
+// Beide Werkzeuge sind einzeln installierbar, liegen komplett in ~/.quorum/tools und laufen – wenn
 // bubblewrap vorhanden ist – in einer Sandbox, die nur Werkzeugordner und Projektordner sieht.
 import { spawn, execFile } from 'node:child_process';
 import { createWriteStream, existsSync, promises as fsp } from 'node:fs';

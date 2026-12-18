@@ -191,7 +191,25 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                 )
                 .child(
                     icon_btn(theme, 24.0)
+                        .id("dock-sandbox-zip")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(app.lang, "Workspace als ZIP (Sandbox)"),
+                            None,
+                        ))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.export_workspace_zip(cx);
+                        }))
+                        .child(icon("folder-archive", 13.0, theme.muted)),
+                )
+                .child(
+                    icon_btn(theme, 24.0)
                         .id("dock-reveal-cwd")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(app.lang, "Im Ordner zeigen"),
+                            None,
+                        ))
                         .on_click(cx.listener(move |_this, _ev, _win, _cx| {
                             let _ = crate::state::backend::Backend::reveal_path(&reveal_cwd);
                         }))

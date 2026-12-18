@@ -238,6 +238,10 @@ impl QuorumTuiApp {
                 self.composer.clear();
             }
             "compact" => self.compact_active_session(),
+            "zip" => {
+                let name = (!arg.trim().is_empty()).then(|| arg.trim().to_owned());
+                self.create_workspace_sandbox_zip(name);
+            }
             "model" => {
                 if arg.is_empty() {
                     self.open_model_picker(0);

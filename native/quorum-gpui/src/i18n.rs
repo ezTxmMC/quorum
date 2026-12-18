@@ -139,6 +139,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Datei anhängen" => "Attach file",
         "Verlauf" => "History",
         "Keine Treffer" => "No matches",
+        "Workspace als ZIP (Sandbox)" => "Export Workspace as ZIP (Sandbox)",
+        "Workspace als ZIP exportieren (Sandbox)" => "Export Workspace as ZIP (Sandbox)",
+        "Isoliertes .zip-Archiv in .quorum/exports erstellen" => {
+            "Create isolated .zip archive in .quorum/exports"
+        }
         _ => key,
     }
 }

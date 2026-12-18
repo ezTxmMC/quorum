@@ -1,27 +1,28 @@
 #!/usr/bin/env bash
-# AI Hub – Update-Skript für Linux (AppImage)
+# Quorum – Update-Skript für Linux (AppImage)
 #
 #   1. beendet die laufende App (erst sanft, dann hart)
 #   2. entfernt das alte AppImage
-#   3. installiert das neue AppImage (+ Startmenü-Eintrag und `ai-hub` im PATH)
+#   3. installiert das neue AppImage (+ Startmenü-Eintrag und `quorum` im PATH)
 #   4. startet die App im Vordergrund – wird das Terminal geschlossen oder das Skript beendet (Strg+C), schließt sich auch die App
 #
 # Aufruf:
 #   scripts/update-linux.sh                  # neuestes AppImage aus ./release
-#   scripts/update-linux.sh /pfad/AI-Hub.AppImage
+#   scripts/update-linux.sh /pfad/Quorum.AppImage
 #   scripts/update-linux.sh --build          # vorher `npm run dist:linux` ausführen
 #   scripts/update-linux.sh --no-run         # nur installieren, nicht starten
 #
-# Umgebungsvariable: AI_HUB_DIR (Installationsordner, Standard ~/.local/share/ai-hub)
+# Umgebungsvariable: QUORUM_DIR (Installationsordner, Standard ~/.local/share/quorum)
 
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-INSTALL_DIR="${AI_HUB_DIR:-$HOME/.local/share/ai-hub}"
+INSTALL_DIR="${QUORUM_DIR:-$HOME/.local/share/quorum}"
 TARGET="$INSTALL_DIR/Quorum.AppImage"
 BIN_LINK="$HOME/.local/bin/quorum"
+LEGACY_DIR="$HOME/.local/share/ai-hub"
 OLD_BIN_LINK="$HOME/.local/bin/ai-hub"                       # Vorgängername – wird mit aufgeräumt
-DESKTOP_FILE="$HOME/.local/share/applications/quorum.desktop"
+DESKTOP_FILE="$HOME/.local/share/applications/de.eztxm.quorum.desktop"
 OLD_DESKTOP_FILE="$HOME/.local/share/applications/ai-hub.desktop"
 
 BUILD=0
@@ -66,7 +67,7 @@ stop_app() {
   local pids
   pids="$(find_pids)"
   [[ -z "$pids" ]] && return 0
-  say "Beende laufende AI-Hub-Prozesse …"
+  say "Beende laufende Quorum-Prozesse …"
   # shellcheck disable=SC2086
   kill -TERM $pids 2>/dev/null || true
   for _ in $(seq 1 40); do          # bis zu 8 s sanft warten
@@ -80,7 +81,7 @@ stop_app() {
 }
 
 # --- 2. Aktuell installiertes AppImage ermitteln (BEVOR die App beendet wird) -----------------------------------------------
-# Quellen: laufende Instanz (Umgebungsvariable APPIMAGE), ai-hub-Symlink, Startmenü-Eintrag und der Standardpfad.
+# Quellen: laufende Instanz (Umgebungsvariable APPIMAGE), quorum-Symlink, Startmenü-Eintrag und der Standardpfad.
 declare -a OLD=()
 add_old() {
   local p="${1:-}"
@@ -98,7 +99,8 @@ add_old "$(readlink -f -- "$OLD_BIN_LINK" 2>/dev/null || true)"
 add_old "$(sed -n 's/^Exec="\{0,1\}\([^"%]*\.AppImage\).*/\1/p' "$DESKTOP_FILE" 2>/dev/null | head -n1 || true)"
 add_old "$(sed -n 's/^Exec="\{0,1\}\([^"%]*\.AppImage\).*/\1/p' "$OLD_DESKTOP_FILE" 2>/dev/null | head -n1 || true)"
 add_old "$TARGET"
-add_old "$INSTALL_DIR/AI-Hub.AppImage"
+add_old "$LEGACY_DIR/Quorum.AppImage"
+add_old "$LEGACY_DIR/AI-Hub.AppImage"
 
 stop_app
 
@@ -107,7 +109,7 @@ stop_app
 NEW_PATH="${OLD[0]:-$TARGET}"
 mkdir -p "$(dirname "$NEW_PATH")" "$(dirname "$BIN_LINK")" "$(dirname "$DESKTOP_FILE")" "$HOME/.local/share/icons/hicolor/512x512/apps"
 # Icon für Startmenü/Dock: aus dem Repo (build/icon.png), falls vorhanden
-[[ -f "$REPO/build/icon.png" ]] && cp -f -- "$REPO/build/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/quorum.png"
+[[ -f "$REPO/build/icon.png" ]] && cp -f -- "$REPO/build/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/de.eztxm.quorum.png"
 for f in "${OLD[@]:-}"; do
   [[ -n "$f" ]] || continue
   say "Entferne installiertes AppImage: $f"
@@ -119,18 +121,17 @@ cp -f -- "$SOURCE" "$NEW_PATH"
 chmod +x "$NEW_PATH"
 TARGET="$NEW_PATH"
 ln -sf -- "$TARGET" "$BIN_LINK"
-rm -f -- "$OLD_BIN_LINK" "$OLD_DESKTOP_FILE"     # alte Einträge „AI Hub“ entfernen
-
+rm -f -- "$OLD_BIN_LINK" "$OLD_DESKTOP_FILE" "$HOME/.local/share/applications/quorum.desktop"
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Quorum
-Comment=Alle Modelle. Ein Tisch. – Claude Code, GPT Codex, Antigravity, OpenCode und Ollama
+Comment=Alle Modelle. Ein Tisch. – Claude Code, GPT Codex, Antigravity, Kimi Code, OpenCode und Ollama
 Exec="$TARGET" %U
-Icon=quorum
+Icon=de.eztxm.quorum
 Terminal=false
 Categories=Development;
-StartupWMClass=quorum
+StartupWMClass=de.eztxm.quorum
 EOF
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$DESKTOP_FILE")" >/dev/null 2>&1 || true
 say "Installiert: $TARGET"
@@ -142,7 +143,7 @@ APP_PID=""
 cleanup() {
   trap - EXIT HUP INT TERM
   if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
-    say "Beende AI Hub …"
+    say "Beende Quorum …"
     # eigene Prozessgruppe (setsid) komplett beenden, sonst bleiben Electron-Helferprozesse übrig
     kill -TERM -- "-$APP_PID" 2>/dev/null || kill -TERM "$APP_PID" 2>/dev/null || true
     for _ in $(seq 1 25); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.2; done
@@ -155,7 +156,7 @@ trap 'exit 129' HUP      # Terminal geschlossen
 trap 'exit 130' INT      # Strg+C
 trap 'exit 143' TERM
 
-say "Starte AI Hub (Schließen dieses Terminals oder Strg+C beendet die App) …"
+say "Starte Quorum (Schließen dieses Terminals oder Strg+C beendet die App) …"
 setsid "$TARGET" &
 APP_PID=$!
 wait "$APP_PID" || true

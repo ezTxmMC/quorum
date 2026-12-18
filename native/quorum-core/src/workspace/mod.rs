@@ -159,6 +159,7 @@ pub mod buffer;
 pub mod attachments;
 
 pub mod git;
+pub mod sandbox_zip;
 pub mod search;
 
 pub mod syntax;

@@ -123,7 +123,7 @@ fn render_files_tab(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &T
     let preview_title = app
         .dock_preview_title
         .as_deref()
-        .unwrap_or("Vorschau (Enter)");
+        .unwrap_or("Vorschau (Enter · z=Sandbox-ZIP)");
     let preview_block = RBlock::default()
         .borders(Borders::TOP)
         .border_style(Style::default().fg(theme.border))

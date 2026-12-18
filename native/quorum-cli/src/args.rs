@@ -1,11 +1,24 @@
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZipCliArg {
+    pub output_path: Option<PathBuf>,
+    pub archive_name: Option<String>,
+    pub subpaths: Vec<PathBuf>,
+    pub exclude_hidden: bool,
+    pub include_secrets: bool,
+    pub include_ignored: bool,
+    pub excludes: Vec<String>,
+    pub list_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandMode {
     Tui,
     Print(String),
     DaemonHost,
     Plan(Vec<String>),
+    Zip(ZipCliArg),
     ListProviders,
     ListChats,
     Help,
@@ -62,6 +75,18 @@ Usage:
   quorum-cli providers                       List installed AI providers & detected models
   quorum-cli chats [folder]                  List chats stored in the shared Quorum profile
   quorum-cli plan <subcommand>               Manage persistent workspace plans (JSON)
+  quorum-cli zip [folder] [options]          Create isolated .zip archive in .quorum sandbox
+
+Zip Options:
+  -o, --out <file.zip>       Explicit output archive path (default: .quorum/exports/<name>.zip)
+      --name <stem>          Archive base name inside .quorum/exports/
+      --path <rel>           Archive only specific relative file/folder (repeatable)
+      --exclude <pattern>    Exclude filename, path or *.ext (repeatable)
+      --exclude-hidden       Skip all dotfiles and hidden directories
+      --include-secrets      Include .env / key / pem files (blocked by default)
+      --include-ignored      Include build/cache dirs like target, node_modules, dist
+      --list                 List existing exports in .quorum/exports/
+      --json                 Print machine-readable JSON report
 
 Options:
   -C, --cwd <dir>            Working directory (alternative to positional folder)
@@ -131,6 +156,10 @@ pub fn parse_args(argv: &[String], base_cwd: &Path) -> CliConfig {
                 if let Some(folder) = argv.get(1) {
                     apply_folder(&mut cfg, folder, base_cwd);
                 }
+                return cfg;
+            }
+            "zip" => {
+                parse_zip_subcommand(&mut cfg, &argv[1..], base_cwd);
                 return cfg;
             }
             _ => {}
@@ -287,6 +316,112 @@ fn split_flag(arg: &str) -> (&str, Option<&str>) {
     }
 }
 
+fn parse_zip_subcommand(cfg: &mut CliConfig, argv: &[String], base_cwd: &Path) {
+    let mut zip_arg = ZipCliArg {
+        output_path: None,
+        archive_name: None,
+        subpaths: Vec::new(),
+        exclude_hidden: false,
+        include_secrets: false,
+        include_ignored: false,
+        excludes: Vec::new(),
+        list_only: false,
+    };
+    let mut folder_set = false;
+    let mut idx = 0usize;
+    while idx < argv.len() {
+        let raw = &argv[idx];
+        if raw == "-h" || raw == "--help" {
+            cfg.mode = CommandMode::Help;
+            return;
+        }
+        if raw == "--json" {
+            cfg.json = true;
+            idx += 1;
+            continue;
+        }
+        if raw == "--exclude-hidden" {
+            zip_arg.exclude_hidden = true;
+            idx += 1;
+            continue;
+        }
+        if raw == "--include-secrets" {
+            zip_arg.include_secrets = true;
+            idx += 1;
+            continue;
+        }
+        if raw == "--include-ignored" {
+            zip_arg.include_ignored = true;
+            idx += 1;
+            continue;
+        }
+        if raw == "--list" {
+            zip_arg.list_only = true;
+            idx += 1;
+            continue;
+        }
+        let (flag, inline) = if raw.starts_with("--")
+            && let Some((left, right)) = raw.split_once('=')
+        {
+            (left, Some(right.to_owned()))
+        } else {
+            (raw.as_str(), None)
+        };
+        let mut take_val = |flag_name: &str| -> Option<String> {
+            if let Some(val) = inline.clone() {
+                return Some(val);
+            }
+            let Some(next) = argv.get(idx + 1) else {
+                cfg.errors.push(format!("{flag_name} needs a value"));
+                return None;
+            };
+            idx += 1;
+            Some(next.clone())
+        };
+        match flag {
+            "-o" | "--out" | "--output" => {
+                if let Some(val) = take_val(flag) {
+                    zip_arg.output_path = Some(PathBuf::from(val));
+                }
+            }
+            "--name" => {
+                if let Some(val) = take_val(flag) {
+                    zip_arg.archive_name = Some(val);
+                }
+            }
+            "-C" | "--cwd" | "--folder" => {
+                if let Some(val) = take_val(flag) {
+                    apply_folder(cfg, &val, base_cwd);
+                    folder_set = true;
+                }
+            }
+            "--path" => {
+                if let Some(val) = take_val(flag) {
+                    zip_arg.subpaths.push(PathBuf::from(val));
+                }
+            }
+            "--exclude" => {
+                if let Some(val) = take_val(flag) {
+                    zip_arg.excludes.push(val);
+                }
+            }
+            other if other.starts_with('-') => {
+                cfg.errors.push(format!("Unknown zip option: {other}"));
+            }
+            positional => {
+                if !folder_set {
+                    apply_folder(cfg, positional, base_cwd);
+                    folder_set = true;
+                } else {
+                    zip_arg.subpaths.push(PathBuf::from(positional));
+                }
+            }
+        }
+        idx += 1;
+    }
+    cfg.mode = CommandMode::Zip(zip_arg);
+}
+
 fn apply_folder(cfg: &mut CliConfig, raw: &str, base_cwd: &Path) {
     let resolved = resolve_path(raw, base_cwd);
     if !resolved.exists() || !resolved.is_dir() {
@@ -375,5 +510,28 @@ mod tests {
 
         let missing = parse_args(&["-m".to_owned()], &base);
         assert!(!missing.errors.is_empty());
+    }
+
+    #[test]
+    fn parses_zip_subcommand_options() {
+        let base = std::env::temp_dir();
+        let args = vec![
+            "zip".to_owned(),
+            "--name".to_owned(),
+            "release-snap".to_owned(),
+            "--exclude".to_owned(),
+            "*.log".to_owned(),
+            "--exclude-hidden".to_owned(),
+            "--json".to_owned(),
+        ];
+        let cfg = parse_args(&args, &base);
+        assert!(cfg.errors.is_empty());
+        assert!(cfg.json);
+        let CommandMode::Zip(zip) = cfg.mode else {
+            panic!("expected CommandMode::Zip");
+        };
+        assert_eq!(zip.archive_name.as_deref(), Some("release-snap"));
+        assert_eq!(zip.excludes, vec!["*.log".to_owned()]);
+        assert!(zip.exclude_hidden);
     }
 }

@@ -20,6 +20,10 @@ export async function slashCommands(cwd: string): Promise<{ name: string; source
     } catch { /* Ordner existiert nicht */ }
   };
   await Promise.all([
+    scan(join(homedir(), '.quorum', 'commands'), 'Quorum-Befehl', false),
+    scan(join(homedir(), '.quorum', 'skills'), 'Quorum-Skill', true),
+    scan(join(cwd, '.quorum', 'commands'), 'Projekt-Befehl', false),
+    scan(join(cwd, '.quorum', 'skills'), 'Projekt-Skill', true),
     scan(join(homedir(), '.claude', 'commands'), 'Benutzer-Befehl', false),
     scan(join(homedir(), '.claude', 'skills'), 'Benutzer-Skill', true),
     scan(join(cwd, '.claude', 'commands'), 'Projekt-Befehl', false),

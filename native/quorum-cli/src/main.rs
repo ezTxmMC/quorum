@@ -4,12 +4,15 @@ mod backend;
 mod theme;
 mod ui;
 
-use args::{CliConfig, CommandMode, HELP_TEXT, parse_args};
+use args::{CliConfig, CommandMode, HELP_TEXT, ZipCliArg, parse_args};
 use backend::{
     BackendBridge,
     catalog::{PROVIDER_ORDER, apply_mode_patch, is_valid_provider, provider_meta},
     models::{ProviderOptions, ProviderStatus, RemoteHostStatus},
     profile::{ProfileHandle, list_plans_native},
+};
+use quorum_core::workspace::sandbox_zip::{
+    SandboxZipOptions, create_sandbox_zip, list_sandbox_exports,
 };
 use serde_json::{Value, json};
 use std::{
@@ -45,6 +48,7 @@ fn main() -> ExitCode {
         CommandMode::ListProviders => run_list_providers(),
         CommandMode::ListChats => run_list_chats(&cfg),
         CommandMode::Plan(sub) => run_plan_cli(sub, &cfg.cwd),
+        CommandMode::Zip(zip_arg) => run_zip_cli(&cfg, zip_arg),
         CommandMode::Print(prompt) => run_print_mode(&cfg, prompt),
         CommandMode::DaemonHost => run_daemon_host(&cfg),
         CommandMode::Tui => {
@@ -117,6 +121,91 @@ fn run_list_chats(cfg: &CliConfig) -> i32 {
         );
     }
     0
+}
+
+fn run_zip_cli(cfg: &CliConfig, zip: &ZipCliArg) -> i32 {
+    if zip.list_only {
+        match list_sandbox_exports(&cfg.cwd) {
+            Ok(entries) => {
+                if cfg.json {
+                    if let Ok(pretty) = serde_json::to_string_pretty(&entries) {
+                        println!("{pretty}");
+                    }
+                    return 0;
+                }
+                if entries.is_empty() {
+                    println!("Keine Sandbox-ZIPs unter .quorum/exports/ vorhanden.");
+                    return 0;
+                }
+                for entry in entries {
+                    println!(
+                        "{:<36} {:>10}  {}",
+                        entry.name,
+                        format_bytes_short(entry.bytes),
+                        entry.path
+                    );
+                }
+                return 0;
+            }
+            Err(err) => {
+                eprintln!("quorum-cli zip: {err}");
+                return 1;
+            }
+        }
+    }
+
+    let options = SandboxZipOptions {
+        output_path: zip.output_path.clone(),
+        archive_name: zip.archive_name.clone(),
+        subpaths: zip.subpaths.clone(),
+        exclude_hidden: zip.exclude_hidden,
+        include_secrets: zip.include_secrets,
+        include_ignored: zip.include_ignored,
+        excludes: zip.excludes.clone(),
+    };
+    match create_sandbox_zip(&cfg.cwd, &options) {
+        Ok(report) => {
+            if cfg.json {
+                if let Ok(pretty) = serde_json::to_string_pretty(&report) {
+                    println!("{pretty}");
+                }
+                return 0;
+            }
+            let saved_pct = if report.raw_bytes > 0 && report.compressed_bytes <= report.raw_bytes {
+                100.0 * (1.0 - (report.compressed_bytes as f64 / report.raw_bytes as f64))
+            } else {
+                0.0
+            };
+            println!("Sandbox-ZIP erstellt: {}", report.output_path);
+            println!(
+                "  Dateien: {}  ·  {} -> {} ({saved_pct:.1}% gespart)  ·  {} ms",
+                report.file_count,
+                format_bytes_short(report.raw_bytes),
+                format_bytes_short(report.compressed_bytes),
+                report.duration_ms
+            );
+            println!(
+                "  Schutz: {} Symlinks, {} sensible Dateien, {} ignorierte Einträge übersprungen",
+                report.skipped_symlinks, report.skipped_sensitive, report.skipped_ignored
+            );
+            println!("  SHA-256: {}", report.sha256);
+            0
+        }
+        Err(err) => {
+            eprintln!("quorum-cli zip: {err}");
+            1
+        }
+    }
+}
+
+fn format_bytes_short(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        return format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0));
+    }
+    if bytes >= 1024 {
+        return format!("{:.1} KB", bytes as f64 / 1024.0);
+    }
+    format!("{bytes} B")
 }
 
 fn run_plan_cli(sub: &[String], cwd: &std::path::Path) -> i32 {

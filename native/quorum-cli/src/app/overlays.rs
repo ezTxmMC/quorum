@@ -87,6 +87,12 @@ impl QuorumTuiApp {
                 shortcut: "/compact",
             },
             PaletteItem {
+                id: "cmd:zip".to_owned(),
+                group: "Workspace",
+                label: "Workspace als ZIP exportieren (.quorum Sandbox)".to_owned(),
+                shortcut: "/zip",
+            },
+            PaletteItem {
                 id: "cmd:thinking".to_owned(),
                 group: "Ansicht",
                 label: "Gedankengänge ein-/ausklappen".to_owned(),
@@ -424,6 +430,7 @@ impl QuorumTuiApp {
             "cmd:sidebar" => self.toggle_sidebar(),
             "cmd:dock" => self.toggle_dock(),
             "cmd:compact" => self.compact_active_session(),
+            "cmd:zip" => self.create_workspace_sandbox_zip(None),
             "cmd:thinking" => {
                 self.show_thinking = !self.show_thinking;
             }

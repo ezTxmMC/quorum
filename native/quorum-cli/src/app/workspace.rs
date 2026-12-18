@@ -63,6 +63,25 @@ impl QuorumTuiApp {
             .unwrap_or_else(|| self.cwd.clone())
     }
 
+    pub fn create_workspace_sandbox_zip(&mut self, archive_name: Option<String>) {
+        let dir = self.active_workspace_dir();
+        if !dir.is_dir() {
+            self.set_toast("Kein gültiger Projektordner aktiv.", ToastTone::Warn);
+            return;
+        }
+        self.set_toast("Erstelle ZIP in .quorum-Sandbox …", ToastTone::Info);
+        let tx = self.action_tx.clone();
+        thread::spawn(move || {
+            let options = quorum_core::workspace::sandbox_zip::SandboxZipOptions {
+                archive_name,
+                ..Default::default()
+            };
+            let res = quorum_core::workspace::sandbox_zip::create_sandbox_zip(&dir, &options)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AsyncResult::SandboxZipDone(res));
+        });
+    }
+
     pub fn handle_dock_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Char('1') => {
@@ -79,6 +98,9 @@ impl QuorumTuiApp {
                 self.dock_selected = 0;
             }
             KeyCode::Char('r') => self.refresh_dock_data(),
+            KeyCode::Char('z') if self.dock_tab == DockTab::Files => {
+                self.create_workspace_sandbox_zip(None);
+            }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.dock_selected = self.dock_selected.saturating_sub(1);
                 if self.dock_tab == DockTab::Git {

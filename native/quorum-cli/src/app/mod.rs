@@ -122,6 +122,7 @@ pub enum AsyncResult {
         run_id: String,
         error: String,
     },
+    SandboxZipDone(Result<quorum_core::workspace::sandbox_zip::SandboxZipReport, String>),
 }
 
 pub struct QuorumTuiApp {
@@ -536,6 +537,23 @@ impl QuorumTuiApp {
                     }
                     self.set_toast(format!("Startfehler: {error}"), ToastTone::Bad);
                 }
+                AsyncResult::SandboxZipDone(res) => match res {
+                    Ok(report) => {
+                        let name = std::path::Path::new(&report.output_path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("workspace.zip");
+                        self.set_toast(
+                            format!(
+                                "Sandbox-ZIP: {name} ({} Dateien, {:.0} KB)",
+                                report.file_count,
+                                ((report.compressed_bytes as f64) / 1024.0).max(1.0)
+                            ),
+                            ToastTone::Ok,
+                        );
+                    }
+                    Err(err) => self.set_toast(format!("Sandbox-ZIP: {err}"), ToastTone::Bad),
+                },
             }
         }
     }

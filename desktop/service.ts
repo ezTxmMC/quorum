@@ -31,6 +31,7 @@ import {
   stopOllama,
 } from '../electron/providers/ollama-management';
 import { DocumentService } from '../core/ide/documents';
+import { createSandboxZip, listSandboxExports, type SandboxZipOptions } from '../core/ide/sandbox-zip';
 import { WorkspaceSearch } from '../core/ide/search';
 import { gitDiff, gitStatus } from '../electron/git';
 import { listImportable, loadImportable } from '../electron/importer';
@@ -347,6 +348,8 @@ const routes = {
   'fs:files': async (cwd: string, query: string) => (await search.files(cwd, query)).files, 'fs:slash': slashCommands,
   'fs:list': async (dir: string) => (await documents.list(dir)).map((e) => ({ name: e.name, isDir: e.isDirectory })),
   'fs:read': async (path: string) => ({ text: (await documents.read(dirname(path), path)).text, binary: false, truncated: false }),
+  'workspace:zip': (cwd: string, options?: SandboxZipOptions) => createSandboxZip(cwd, options ?? {}),
+  'workspace:zip:list': (cwd: string) => listSandboxExports(cwd),
   'remote:status': () => remoteHost.status(),
   'remote:approve': (requestId: string) => remoteHost.approvePair(requestId),
   'remote:deny': (requestId: string) => remoteHost.denyPair(requestId),

@@ -9,6 +9,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const terminal =
   args[0] === 'plan' ||
+  args[0] === 'zip' ||
   args.some(
     (a) =>
       a === '--tui' ||
