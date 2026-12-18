@@ -4,9 +4,12 @@ use crate::state::remote_client::RemoteClientStatus;
 use crate::state::store::{DockPanel, Route, SettingsTab, short_path};
 use crate::theme::{em, rgb_u32, with_alpha};
 use crate::ui::brand::quorum_logo;
-use crate::ui::icons::icon;
+use crate::ui::icons::{icon, icon_hover};
 use crate::ui::motion::{SPRING_SNAPPY, backdrop_in, pop_in, spring_scalar};
-use crate::ui::primitives::{btn_ghost, h_divider, icon_btn, island_float, status_dot};
+use crate::ui::primitives::{
+    btn_ghost, h_divider, icon_btn, icon_for_btn, island_float, kbd_chip, simple_tooltip,
+    status_dot,
+};
 use gpui::{
     AnimationExt, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString,
     Window, div, prelude::*,
@@ -49,7 +52,13 @@ pub fn render_topbar(
     let header_session = app.store.active_session().map(|s| {
         let has_messages = !s.messages.is_empty();
         let text_only = matches!(s.provider.as_str(), "ollama" | "local" | "api");
-        (s.title.clone(), short_path(&s.cwd), has_messages, text_only)
+        (
+            s.id.clone(),
+            s.title.clone(),
+            short_path(&s.cwd),
+            has_messages,
+            text_only,
+        )
     });
 
     let terminal_open = app
@@ -98,17 +107,26 @@ pub fn render_topbar(
                         div().pl(em(8.0)).child(
                             icon_btn(theme, 32.0)
                                 .id("topbar-sidebar-toggle")
+                                .tooltip(simple_tooltip(
+                                    *theme,
+                                    if app.sidebar_open {
+                                        tr(lang, "Seitenleiste ausblenden")
+                                    } else {
+                                        tr(lang, "Seitenleiste einblenden")
+                                    },
+                                    Some("Ctrl+B"),
+                                ))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.toggle_sidebar(cx);
                                 }))
-                                .child(icon(
+                                .child(icon_for_btn(
                                     if app.sidebar_open {
                                         "panel-left-close"
                                     } else {
                                         "panel-left"
                                     },
                                     15.0,
-                                    theme.muted,
+                                    theme,
                                 )),
                         ),
                     )
@@ -140,18 +158,68 @@ pub fn render_topbar(
                 .items_center()
                 .justify_center()
                 .when(is_chat, |d| {
-                    let Some((title, folder, has_messages, text_only)) = header_session else {
+                    let Some((sid, title, folder, has_messages, text_only)) = header_session else {
                         return d;
                     };
                     if has_messages {
                         return d.child(
                             div()
-                                .text_size(em(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.muted)
-                                .truncate()
-                                .max_w(em(460.0))
-                                .child(SharedString::from(title)),
+                                .flex()
+                                .items_center()
+                                .gap(em(8.0))
+                                .min_w_0()
+                                .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .child(
+                                    div()
+                                        .id("topbar-chat-title")
+                                        .px(em(6.0))
+                                        .py(em(2.0))
+                                        .rounded(theme.radius_sm)
+                                        .text_size(em(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .max_w(em(340.0))
+                                        .cursor_pointer()
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(lang, "Klicken zum Umbenennen"),
+                                            None,
+                                        ))
+                                        .hover(|s| s.bg(theme.hover))
+                                        .on_click(cx.listener(move |this, _ev, win, cx| {
+                                            this.start_chat_rename(&sid, win, cx);
+                                        }))
+                                        .child(SharedString::from(title)),
+                                )
+                                .when(!text_only && !folder.is_empty(), |row| {
+                                    row.child(
+                                        btn_ghost(theme)
+                                            .id("topbar-active-cwd")
+                                            .px(em(7.0))
+                                            .py(em(2.5))
+                                            .gap(em(5.0))
+                                            .text_size(em(11.5))
+                                            .text_color(theme.subtle)
+                                            .tooltip(simple_tooltip(
+                                                *theme,
+                                                tr(lang, "Arbeitsordner wechseln"),
+                                                None,
+                                            ))
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.pick_cwd_for_active_chat(cx);
+                                            }))
+                                            .child(icon("folder", 12.0, theme.subtle))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .max_w(em(180.0))
+                                                    .child(SharedString::from(folder)),
+                                            ),
+                                    )
+                                }),
                         );
                     }
                     if !text_only && !folder.is_empty() {
@@ -168,6 +236,11 @@ pub fn render_topbar(
                                         .gap(em(6.0))
                                         .text_size(em(12.0))
                                         .text_color(theme.muted)
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(lang, "Arbeitsordner wechseln"),
+                                            None,
+                                        ))
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
                                             this.pick_cwd_for_active_chat(cx);
                                         }))
@@ -183,33 +256,46 @@ pub fn render_topbar(
                     }
                     d
                 })
-                .when(app.store.route == Route::Workflows, |d| {
-                    d.child(
-                        div()
-                            .text_size(em(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted)
-                            .child(tr(lang, "Workflows")),
-                    )
-                })
-                .when(app.store.route == Route::Models, |d| {
-                    d.child(
-                        div()
-                            .text_size(em(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted)
-                            .child(tr(lang, "Modelle")),
-                    )
-                })
-                .when(app.store.route == Route::Tools, |d| {
-                    d.child(
-                        div()
-                            .text_size(em(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted)
-                            .child(tr(lang, "CLI-Werkzeuge")),
-                    )
-                }),
+                .when(
+                    matches!(
+                        app.store.route,
+                        Route::Workflows | Route::Models | Route::Tools
+                    ),
+                    |d| {
+                        let label = match app.store.route {
+                            Route::Workflows => tr(lang, "Workflows"),
+                            Route::Models => tr(lang, "Modelle"),
+                            _ => tr(lang, "CLI-Werkzeuge"),
+                        };
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(8.0))
+                                .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .child(
+                                    btn_ghost(theme)
+                                        .id("topbar-back-to-chat")
+                                        .px(em(7.0))
+                                        .py(em(2.5))
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.navigate(Route::Chat, cx);
+                                        }))
+                                        .child(icon("arrow-left", 12.0, theme.muted))
+                                        .child(tr(lang, "Chat")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(em(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(label),
+                                ),
+                        )
+                    },
+                ),
         )
         .child(
             div()
@@ -246,10 +332,40 @@ pub fn render_topbar(
                                     .child(label),
                             ))
                         })
+                        .child(
+                            div()
+                                .id("topbar-palette-trigger")
+                                .px(em(8.0))
+                                .py(em(4.0))
+                                .rounded(theme.radius_sm)
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(with_alpha(theme.surface, 0.7))
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .cursor_pointer()
+                                .tooltip(simple_tooltip(
+                                    *theme,
+                                    tr(lang, "Befehlspalette & Schnellwechsel"),
+                                    Some("Ctrl+K"),
+                                ))
+                                .hover(|s| s.bg(theme.hover).border_color(theme.border_strong))
+                                .on_click(cx.listener(|this, _ev, win, cx| {
+                                    this.open_command_palette(win, cx);
+                                }))
+                                .child(icon("search", 12.5, theme.subtle))
+                                .child(kbd_chip(theme, "Ctrl+K")),
+                        )
                         .when(is_chat, |row| {
                             row.child(
                                 icon_btn(theme, 32.0)
                                     .id("topbar-terminal-toggle")
+                                    .tooltip(simple_tooltip(
+                                        *theme,
+                                        tr(lang, "Terminal umschalten"),
+                                        Some("Ctrl+`"),
+                                    ))
                                     .bg(if terminal_open {
                                         theme.active
                                     } else {
@@ -271,6 +387,11 @@ pub fn render_topbar(
                             .child(
                                 icon_btn(theme, 32.0)
                                     .id("topbar-panels-toggle")
+                                    .tooltip(simple_tooltip(
+                                        *theme,
+                                        tr(lang, "Seitenpanels (Dateien, Agenten, Git)"),
+                                        None,
+                                    ))
                                     .bg(if panels_active {
                                         theme.active
                                     } else {
@@ -280,6 +401,7 @@ pub fn render_topbar(
                                         this.panels_menu_open = !this.panels_menu_open;
                                         this.sidebar_view_menu_open = false;
                                         this.tools_menu_open = false;
+                                        this.clear_composer_popover_flags();
                                         cx.notify();
                                     }))
                                     .child(icon(
@@ -296,11 +418,16 @@ pub fn render_topbar(
                         .child(
                             icon_btn(theme, 32.0)
                                 .id("topbar-settings")
+                                .tooltip(simple_tooltip(
+                                    *theme,
+                                    tr(lang, "Einstellungen"),
+                                    Some("Ctrl+,"),
+                                ))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.panels_menu_open = false;
                                     this.open_settings(SettingsTab::General, cx);
                                 }))
-                                .child(icon("settings-2", 15.0, theme.muted)),
+                                .child(icon_for_btn("settings-2", 15.0, theme)),
                         ),
                 )
                 .child(
@@ -506,7 +633,7 @@ fn render_mode_slider(
                 .absolute()
                 .top(em(2.0))
                 .h(em(22.0))
-                .w(em(74.0))
+                .w(em(80.0))
                 .rounded_full()
                 .bg(pill_bg)
                 .border_1()
@@ -514,7 +641,7 @@ fn render_mode_slider(
                 .with_spring(
                     "mode-slider-thumb",
                     spring_scalar(SPRING_SNAPPY, target_slot),
-                    |thumb, pos| thumb.left(em(2.0 + pos.clamp(-0.08, 2.08) * 74.0)),
+                    |thumb, pos| thumb.left(em(2.0 + pos.clamp(-0.08, 2.08) * 80.0)),
                 ),
         )
         .children(modes.into_iter().map(|(id, label, ico, route)| {
@@ -522,7 +649,7 @@ fn render_mode_slider(
             div()
                 .id(SharedString::from(format!("mode-slider-{id}")))
                 .relative()
-                .w(em(74.0))
+                .w(em(80.0))
                 .h_full()
                 .rounded_full()
                 .flex()
@@ -575,6 +702,7 @@ fn window_btn(
     };
     div()
         .id(id)
+        .group(id)
         .w(em(44.0))
         .h_full()
         .flex()
@@ -584,6 +712,6 @@ fn window_btn(
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .on_click(on_click)
-        .child(icon(ico, ico_size, theme.muted))
+        .child(icon_hover(ico, ico_size, theme.muted, hover_fg, id))
         .into_any_element()
 }

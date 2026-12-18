@@ -148,6 +148,7 @@ export class RemoteHost {
       deviceName: client.deviceName,
       via: client.transport.via,
       connectedAt: client.connectedAt,
+      selectedSessionId: client.selectedSessionId,
     }));
     const pendingPairs = [...this.pending.values()].map((entry) => entry.info);
     return {
@@ -462,9 +463,10 @@ export class RemoteHost {
     if (type === 'select_session') {
       const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : undefined;
       client.selectedSessionId = sessionId;
-      if (this.latestSnapshot) {
+      if (this.latestSnapshot && sessionId && this.latestSnapshot.details[sessionId]) {
         this.sendProjectedState(client, this.latestSnapshot);
       }
+      this.emitStatus();
       return;
     }
 

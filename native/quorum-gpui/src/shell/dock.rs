@@ -2,10 +2,12 @@ use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::models::Block;
 use crate::state::store::{DockPanel, Route};
-use crate::theme::em;
+use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
 use crate::ui::motion::{SPRING_SMOOTH, spring_phase};
-use crate::ui::primitives::{badge, btn_danger, h_divider, icon_btn, island};
+use crate::ui::primitives::{
+    badge, btn_danger, h_divider, icon_btn, icon_for_btn, island, simple_tooltip,
+};
 use gpui::{AnimationExt, AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 use std::time::Instant;
 
@@ -36,11 +38,11 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
 
     let theme = &app.theme;
     let lang = app.lang;
-    let (ico, title) = match panel {
-        DockPanel::Files => ("folder-tree", tr(lang, "Dateien")),
-        DockPanel::Agents => ("bot", tr(lang, "Agenten & Aufgaben")),
-        DockPanel::Changes => ("git-compare", tr(lang, "Änderungen")),
-    };
+    let dock_tabs = [
+        (DockPanel::Files, "folder-tree", tr(lang, "Dateien")),
+        (DockPanel::Agents, "bot", tr(lang, "Agenten")),
+        (DockPanel::Changes, "git-compare", tr(lang, "Git")),
+    ];
 
     let card = island(theme)
         .ml(em(8.0))
@@ -53,47 +55,85 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
         .child(
             div()
                 .w_full()
-                .px(em(12.0))
-                .py(em(8.0))
+                .px(em(8.0))
+                .py(em(7.0))
                 .border_b_1()
                 .border_color(theme.border)
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(7.0))
-                        .child(icon(ico, 14.0, theme.muted))
-                        .child(
-                            div()
-                                .text_size(em(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(title),
-                        ),
-                )
+                .gap(em(4.0))
+                .child(div().flex().items_center().gap(em(2.0)).children(
+                    dock_tabs.into_iter().map(|(tab_panel, tab_ico, tab_lbl)| {
+                        let active = panel == tab_panel;
+                        div()
+                            .id(SharedString::from(format!("dock-tab-{tab_ico}")))
+                            .px(em(7.5))
+                            .py(em(4.0))
+                            .rounded(theme.radius_sm)
+                            .flex()
+                            .items_center()
+                            .gap(em(5.0))
+                            .cursor_pointer()
+                            .bg(if active {
+                                theme.active
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .text_size(em(11.5))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active { theme.text } else { theme.muted })
+                            .when(!active, |d| {
+                                d.hover(|s| s.bg(theme.hover).text_color(theme.text))
+                            })
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                if this.store.active_dock != Some(tab_panel) {
+                                    this.store.active_dock = Some(tab_panel);
+                                    this.dock_last_panel = Some(tab_panel);
+                                    this.refresh_dock(tab_panel, cx);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(icon(
+                                tab_ico,
+                                12.5,
+                                if active { theme.accent } else { theme.subtle },
+                            ))
+                            .child(tab_lbl)
+                    }),
+                ))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(em(2.0))
+                        .when(panel != DockPanel::Agents, |row| {
+                            row.child(
+                                icon_btn(theme, 24.0)
+                                    .id("dock-refresh")
+                                    .tooltip(simple_tooltip(
+                                        *theme,
+                                        tr(lang, "Aktualisieren"),
+                                        None,
+                                    ))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.refresh_dock(panel, cx);
+                                    }))
+                                    .child(icon_for_btn("refresh-cw", 12.5, theme)),
+                            )
+                        })
                         .child(
-                            icon_btn(theme, 26.0)
-                                .id("dock-refresh")
-                                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                    this.refresh_dock(panel, cx);
-                                }))
-                                .child(icon("refresh-cw", 13.0, theme.muted)),
-                        )
-                        .child(
-                            icon_btn(theme, 26.0)
+                            icon_btn(theme, 24.0)
                                 .id("dock-close")
+                                .tooltip(simple_tooltip(*theme, tr(lang, "Schließen"), Some("Esc")))
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.toggle_dock(panel, cx);
                                 }))
-                                .child(icon("x", 13.5, theme.muted)),
+                                .child(icon_for_btn("x", 13.0, theme)),
                         ),
                 ),
         )
@@ -159,17 +199,98 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                 ),
         )
         .child(h_divider(theme))
+        .when_some(app.dock_preview_file.clone(), |col, (path, content)| {
+            let reveal_file = path.clone();
+            col.child(
+                div()
+                    .w_full()
+                    .rounded(theme.radius_sm)
+                    .border_1()
+                    .border_color(theme.border_strong)
+                    .bg(theme.base)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .px(em(8.0))
+                            .py(em(5.0))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(em(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(em(10.5))
+                                    .text_color(theme.text)
+                                    .truncate()
+                                    .child(SharedString::from(
+                                        std::path::Path::new(&path)
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or(&path)
+                                            .to_owned(),
+                                    )),
+                            )
+                            .child(
+                                icon_btn(theme, 20.0)
+                                    .id("dock-preview-reveal")
+                                    .tooltip(simple_tooltip(
+                                        *theme,
+                                        tr(app.lang, "Im Ordner zeigen"),
+                                        None,
+                                    ))
+                                    .on_click(cx.listener(move |_this, _ev, _win, _cx| {
+                                        let _ = crate::state::backend::Backend::reveal_path(
+                                            &reveal_file,
+                                        );
+                                    }))
+                                    .child(icon_for_btn("external-link", 11.0, theme)),
+                            )
+                            .child(
+                                icon_btn(theme, 20.0)
+                                    .id("dock-preview-close")
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.dock_preview_file = None;
+                                        cx.notify();
+                                    }))
+                                    .child(icon_for_btn("x", 11.0, theme)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("dock-preview-scroll")
+                            .w_full()
+                            .max_h(em(220.0))
+                            .overflow_y_scroll()
+                            .overflow_x_scroll()
+                            .p(em(8.0))
+                            .font_family("JetBrains Mono")
+                            .text_size(em(10.5))
+                            .line_height(em(15.0))
+                            .text_color(theme.muted)
+                            .child(SharedString::from(content)),
+                    ),
+            )
+        })
         .when(entries.is_empty(), |d| {
             d.child(
                 div()
                     .p(em(8.0))
                     .text_size(em(12.0))
                     .text_color(theme.subtle)
-                    .child("Keine Einträge geladen."),
+                    .child(tr(app.lang, "Keine Einträge geladen.")),
             )
         })
         .children(entries.into_iter().map(|entry| {
             let full = format!("{}/{}", cwd.trim_end_matches('/'), entry.name);
+            let is_dir = entry.is_dir;
             div()
                 .id(SharedString::from(format!("fs-entry-{}", entry.name)))
                 .w_full()
@@ -180,55 +301,79 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                 .items_center()
                 .gap(em(7.0))
                 .text_size(em(12.0))
-                .text_color(if entry.is_dir {
-                    theme.text
-                } else {
-                    theme.muted
-                })
+                .text_color(if is_dir { theme.text } else { theme.muted })
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.hover))
-                .on_click(cx.listener(move |_this, _ev, _win, _cx| {
-                    let _ = crate::state::backend::Backend::reveal_path(&full);
+                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                    if is_dir {
+                        let _ = crate::state::backend::Backend::reveal_path(&full);
+                    } else {
+                        this.preview_dock_file(full.clone(), cx);
+                    }
                 }))
                 .child(icon(
-                    if entry.is_dir { "folder" } else { "file" },
+                    if is_dir { "folder" } else { "file" },
                     13.5,
-                    if entry.is_dir {
-                        theme.accent
-                    } else {
-                        theme.subtle
-                    },
+                    if is_dir { theme.accent } else { theme.subtle },
                 ))
-                .child(SharedString::from(entry.name))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(entry.name)),
+                )
         }))
         .into_any_element()
 }
 
 fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
-    let tools: Vec<(String, bool, bool)> = app
+    let tools: Vec<(String, String, bool, bool, String, Option<String>)> = app
         .store
         .active_session()
         .map(|s| {
             s.messages
                 .iter()
-                .flat_map(|m| m.blocks.iter())
-                .filter_map(|b| {
-                    if let Block::Tool {
-                        name,
-                        running,
-                        is_error,
-                        ..
-                    } = b
-                    {
-                        Some((
-                            name.clone(),
-                            running.unwrap_or(false),
-                            is_error.unwrap_or(false),
-                        ))
-                    } else {
-                        None
-                    }
+                .enumerate()
+                .flat_map(|(mi, m)| {
+                    m.blocks.iter().enumerate().filter_map(move |(bi, b)| {
+                        if let Block::Tool {
+                            id,
+                            name,
+                            input,
+                            output,
+                            running,
+                            is_error,
+                            ..
+                        } = b
+                        {
+                            let key = if id.is_empty() {
+                                format!("{mi}-{bi}")
+                            } else {
+                                id.clone()
+                            };
+                            let input_str = if input.is_null() {
+                                String::new()
+                            } else {
+                                serde_json::to_string_pretty(input)
+                                    .unwrap_or_default()
+                                    .chars()
+                                    .take(1200)
+                                    .collect()
+                            };
+                            Some((
+                                key,
+                                name.clone(),
+                                running.unwrap_or(false),
+                                is_error.unwrap_or(false),
+                                input_str,
+                                output.as_ref().map(|o| o.chars().take(1500).collect()),
+                            ))
+                        } else {
+                            None
+                        }
+                    })
                 })
                 .collect()
         })
@@ -285,42 +430,115 @@ fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                     .child("Keine Tool- oder Agenten-Aufrufe in diesem Chat."),
             )
         })
-        .children(
-            tools
-                .into_iter()
-                .rev()
-                .take(40)
-                .map(|(name, running, err)| {
-                    let (tone, bg, label) = if running {
-                        (theme.accent, theme.accent_soft, "läuft")
-                    } else if err {
-                        (theme.bad, theme.bad_soft, "Fehler")
+        .children(tools.into_iter().rev().take(60).map(
+            |(key, name, running, err, input_str, output_opt)| {
+                let (tone, bg, label) = if running {
+                    (theme.accent, theme.accent_soft, "läuft")
+                } else if err {
+                    (theme.bad, theme.bad_soft, "Fehler")
+                } else {
+                    (theme.ok, theme.ok_soft, "ok")
+                };
+                let expanded = app.expanded_dock_tools.contains(&key);
+                let toggle_key = key.clone();
+                let has_details = !input_str.is_empty() || output_opt.is_some();
+                div()
+                    .w_full()
+                    .rounded(theme.radius_sm)
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(if expanded {
+                        theme.border_strong
                     } else {
-                        (theme.ok, theme.ok_soft, "ok")
-                    };
-                    div()
-                        .w_full()
-                        .px(em(9.0))
-                        .py(em(6.0))
-                        .rounded(theme.radius_sm)
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(em(8.0))
-                        .child(
+                        theme.border
+                    })
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("dock-tool-{key}")))
+                            .w_full()
+                            .px(em(9.0))
+                            .py(em(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(em(6.0))
+                            .when(has_details, |d| {
+                                d.cursor_pointer().hover(|s| s.bg(theme.hover)).on_click(
+                                    cx.listener(move |this, _ev, _win, cx| {
+                                        if !this.expanded_dock_tools.remove(&toggle_key) {
+                                            this.expanded_dock_tools.insert(toggle_key.clone());
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(5.0))
+                                    .when(has_details, |r| {
+                                        r.child(icon(
+                                            if expanded {
+                                                "chevron-down"
+                                            } else {
+                                                "chevron-right"
+                                            },
+                                            11.0,
+                                            theme.subtle,
+                                        ))
+                                    })
+                                    .child(
+                                        div()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(em(11.5))
+                                            .text_color(theme.text)
+                                            .truncate()
+                                            .child(SharedString::from(name)),
+                                    ),
+                            )
+                            .child(badge(theme, label, tone, bg)),
+                    )
+                    .when(expanded && has_details, |card| {
+                        card.child(
                             div()
+                                .w_full()
+                                .p(em(8.0))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .bg(theme.base)
+                                .flex()
+                                .flex_col()
+                                .gap(em(6.0))
                                 .font_family("JetBrains Mono")
-                                .text_size(em(11.5))
-                                .text_color(theme.text)
-                                .truncate()
-                                .child(SharedString::from(name)),
+                                .text_size(em(10.5))
+                                .line_height(em(15.0))
+                                .when(!input_str.is_empty(), |box_el| {
+                                    box_el.child(
+                                        div()
+                                            .text_color(theme.muted)
+                                            .child(SharedString::from(input_str)),
+                                    )
+                                })
+                                .when_some(output_opt, |box_el, out| {
+                                    box_el.child(
+                                        div()
+                                            .pt(em(4.0))
+                                            .border_t_1()
+                                            .border_color(with_alpha(theme.border, 0.6))
+                                            .text_color(if err { theme.bad } else { theme.subtle })
+                                            .child(SharedString::from(out)),
+                                    )
+                                }),
                         )
-                        .child(badge(theme, label, tone, bg))
-                }),
-        )
+                    })
+            },
+        ))
         .into_any_element()
 }
 
@@ -371,6 +589,11 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
             )
         })
         .children(git.files.iter().map(|(status, path)| {
+            let status_color = match status.trim() {
+                "A" | "??" => theme.ok,
+                "D" => theme.bad,
+                _ => theme.warn,
+            };
             div()
                 .w_full()
                 .px(em(8.0))
@@ -385,7 +608,7 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
                         .font_family("JetBrains Mono")
                         .text_size(em(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.warn)
+                        .text_color(status_color)
                         .child(SharedString::from(status.clone())),
                 )
                 .child(
@@ -400,21 +623,39 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
                 )
         }))
         .when(!git.diff.is_empty(), |d| {
+            let diff_lines: Vec<String> =
+                git.diff.lines().take(240).map(ToOwned::to_owned).collect();
             d.child(
                 div()
+                    .id("dock-diff-scroll")
                     .w_full()
+                    .overflow_x_scroll()
                     .p(em(8.0))
                     .rounded(theme.radius_sm)
                     .bg(theme.base)
                     .border_1()
                     .border_color(theme.border)
+                    .flex()
+                    .flex_col()
                     .font_family("JetBrains Mono")
-                    .text_size(em(11.0))
-                    .line_height(em(16.0))
-                    .text_color(theme.muted)
-                    .child(SharedString::from(
-                        git.diff.chars().take(4000).collect::<String>(),
-                    )),
+                    .text_size(em(10.5))
+                    .line_height(em(15.5))
+                    .children(diff_lines.into_iter().map(|line| {
+                        let (fg, bg) = if line.starts_with('+') && !line.starts_with("+++") {
+                            (theme.ok, with_alpha(theme.ok, 0.08))
+                        } else if line.starts_with('-') && !line.starts_with("---") {
+                            (theme.bad, with_alpha(theme.bad, 0.08))
+                        } else if line.starts_with("@@") {
+                            (theme.accent, with_alpha(theme.accent, 0.08))
+                        } else {
+                            (theme.muted, gpui::transparent_black())
+                        };
+                        div()
+                            .px(em(3.0))
+                            .bg(bg)
+                            .text_color(fg)
+                            .child(SharedString::from(line))
+                    })),
             )
         })
         .into_any_element()

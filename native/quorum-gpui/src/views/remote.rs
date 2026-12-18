@@ -1,16 +1,17 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::remote_client::{RemoteClientMode, RemoteClientStatus, SavedRemoteHost};
-use crate::state::store::SettingsTab;
+use crate::state::store::{SettingsTab, ToastTone};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::motion::{pop_in, tab_enter};
+use crate::ui::markdown::render_markdown;
+use crate::ui::motion::{pop_in, pulsing_dot, spinning_icon, tab_enter};
 use crate::ui::primitives::{
     SegmentedOption, badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, icon_btn_danger,
-    island_float, section_card, segmented_slider, status_dot,
+    icon_for_danger_btn, island_float, section_card, segmented_slider, simple_tooltip, status_dot,
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*};
 use serde_json::Value;
 
 const RELEASES_URL: &str = "https://github.com/ezTxmMC/quorum/releases";
@@ -166,8 +167,8 @@ pub fn render_remote_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                 .child(
                     btn(theme)
                         .id("remote-download-apk")
-                        .on_click(cx.listener(|_this, _ev, _win, _cx| {
-                            let _ = crate::state::backend::Backend::reveal_path(RELEASES_URL);
+                        .on_click(cx.listener(|_this, _ev, _win, cx| {
+                            cx.open_url(RELEASES_URL);
                         }))
                         .child(icon("smartphone", 13.5, theme.muted))
                         .child("Android-App laden"),
@@ -474,7 +475,12 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                     .flex()
                     .items_center()
                     .gap(em(8.0))
-                    .child(icon("loader-circle", 14.0, theme.accent))
+                    .child(spinning_icon(
+                        "rc-connecting-spin",
+                        "loader-circle",
+                        14.0,
+                        theme.accent,
+                    ))
                     .child(
                         div()
                             .text_size(em(12.5))
@@ -545,13 +551,46 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
             .border_color(with_alpha(theme.bad, 0.35))
             .flex()
             .items_center()
-            .gap(em(8.0))
-            .child(icon("circle-alert", 14.0, theme.bad))
+            .justify_between()
+            .gap(em(10.0))
             .child(
                 div()
-                    .text_size(em(12.5))
-                    .text_color(theme.bad)
-                    .child(SharedString::from(message.clone())),
+                    .flex()
+                    .items_center()
+                    .gap(em(8.0))
+                    .flex_1()
+                    .min_w_0()
+                    .child(icon("circle-alert", 14.0, theme.bad))
+                    .child(
+                        div()
+                            .text_size(em(12.5))
+                            .text_color(theme.bad)
+                            .child(SharedString::from(message.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(em(6.0))
+                    .child(
+                        btn(theme)
+                            .id("rc-err-retry")
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.connect_remote_from_form(cx);
+                            }))
+                            .child(icon("refresh-cw", 12.5, theme.muted))
+                            .child("Erneut versuchen"),
+                    )
+                    .child(
+                        btn_ghost(theme)
+                            .id("rc-err-dismiss")
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.remote_ui.client_status = RemoteClientStatus::Disconnected;
+                                cx.notify();
+                            }))
+                            .child(icon("x", 13.0, theme.muted)),
+                    ),
             )
             .into_any_element(),
         RemoteClientStatus::Connected { .. } => div().into_any_element(),
@@ -668,6 +707,16 @@ fn render_connected_remote_chats(
         .and_then(|d| d["messages"].as_array())
         .cloned()
         .unwrap_or_default();
+    let selected_running = selected_id.as_deref().is_some_and(|sid| {
+        sessions
+            .iter()
+            .find(|s| s["id"].as_str() == Some(sid))
+            .and_then(|s| s["running"].as_bool())
+            .unwrap_or(false)
+    });
+    let stop_sid = selected_id.clone();
+    let no_sessions = sessions.is_empty();
+    let no_messages = detail_messages.is_empty();
 
     div()
         .flex_1()
@@ -739,14 +788,29 @@ fn render_connected_remote_chats(
                                 .child(icon("plus", 14.0, theme.accent_fg))
                                 .child("Neuer Remote-Chat"),
                         )
+                        .when(no_sessions, |d| {
+                            d.child(
+                                div()
+                                    .p(em(10.0))
+                                    .text_size(em(12.0))
+                                    .text_color(theme.subtle)
+                                    .child("Noch keine Remote-Chats vorhanden."),
+                            )
+                        })
                         .children(sessions.into_iter().map(|s| {
                             let id = s["id"].as_str().unwrap_or_default().to_owned();
                             let title = s["title"].as_str().unwrap_or("Chat").to_owned();
                             let prov = s["provider"].as_str().unwrap_or("claude").to_owned();
+                            let pinned = s["pinned"].as_bool().unwrap_or(false);
+                            let running = s["running"].as_bool().unwrap_or(false);
                             let active = selected_id.as_deref() == Some(id.as_str());
                             let click_id = id.clone();
+                            let pin_id = id.clone();
+                            let del_id = id.clone();
+                            let group_name = SharedString::from(format!("rc-row-{id}"));
                             div()
                                 .id(SharedString::from(format!("rc-sess-{id}")))
+                                .group(group_name.clone())
                                 .w_full()
                                 .px(em(8.0))
                                 .py(em(6.0))
@@ -759,7 +823,7 @@ fn render_connected_remote_chats(
                                 .hover(|st| st.bg(theme.hover))
                                 .flex()
                                 .items_center()
-                                .gap(em(8.0))
+                                .gap(em(6.0))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.remote_ui.client_session_id = Some(click_id.clone());
@@ -775,6 +839,48 @@ fn render_connected_remote_chats(
                                         .text_color(theme.text)
                                         .truncate()
                                         .child(SharedString::from(title)),
+                                )
+                                .when(running, |row| {
+                                    row.child(pulsing_dot(
+                                        SharedString::from(format!("rc-run-{id}")),
+                                        theme.accent,
+                                        em(6.5),
+                                    ))
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(2.0))
+                                        .opacity(if pinned { 1.0 } else { 0.0 })
+                                        .group_hover(group_name, |s| s.opacity(1.0))
+                                        .child(
+                                            icon_btn(theme, 20.0)
+                                                .id(SharedString::from(format!("rc-pin-{id}")))
+                                                .on_click(cx.listener(
+                                                    move |this, _ev, _win, cx| {
+                                                        cx.stop_propagation();
+                                                        this.send_remote_pin(&pin_id);
+                                                    },
+                                                ))
+                                                .child(icon(
+                                                    "pin",
+                                                    11.0,
+                                                    if pinned { theme.accent } else { theme.subtle },
+                                                )),
+                                        )
+                                        .child(
+                                            icon_btn_danger(theme, 20.0)
+                                                .id(SharedString::from(format!("rc-del-{id}")))
+                                                .on_click(cx.listener(
+                                                    move |this, _ev, _win, cx| {
+                                                        cx.stop_propagation();
+                                                        this.send_remote_delete(&del_id);
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                                .child(icon_for_danger_btn("trash-2", 11.0, theme)),
+                                        ),
                                 )
                         })),
                 )
@@ -795,8 +901,30 @@ fn render_connected_remote_chats(
                                 .flex()
                                 .flex_col()
                                 .gap(em(12.0))
-                                .children(detail_messages.into_iter().map(|msg| {
+                                .when(no_messages, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .py(em(48.0))
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(em(6.0))
+                                            .child(icon("message-circle", 22.0, theme.subtle))
+                                            .child(
+                                                div()
+                                                    .text_size(em(12.5))
+                                                    .text_color(theme.subtle)
+                                                    .child(
+                                                        "Noch keine Nachrichten in diesem Remote-Chat.",
+                                                    ),
+                                            ),
+                                    )
+                                })
+                                .children(detail_messages.into_iter().enumerate().map(|(mi, msg)| {
                                     let role = msg["role"].as_str().unwrap_or("assistant");
+                                    let msg_id = msg["id"].as_str().unwrap_or("");
                                     let text = msg["blocks"]
                                         .as_array()
                                         .map(|arr| {
@@ -806,6 +934,21 @@ fn render_connected_remote_chats(
                                                 .join("\n")
                                         })
                                         .unwrap_or_default();
+                                    let body: AnyElement = if role == "user" {
+                                        div()
+                                            .text_size(em(13.5))
+                                            .text_color(theme.text)
+                                            .child(SharedString::from(text))
+                                            .into_any_element()
+                                    } else {
+                                        render_markdown(
+                                            theme,
+                                            app.lang,
+                                            &text,
+                                            &format!("rc-{msg_id}-{mi}"),
+                                            false,
+                                        )
+                                    };
                                     div()
                                         .w_full()
                                         .flex()
@@ -819,9 +962,7 @@ fn render_connected_remote_chats(
                                                 .bg(theme.surface)
                                                 .border_1()
                                                 .border_color(theme.border)
-                                                .text_size(em(13.5))
-                                                .text_color(theme.text)
-                                                .child(SharedString::from(text)),
+                                                .child(body),
                                         )
                                 })),
                         )
@@ -835,6 +976,29 @@ fn render_connected_remote_chats(
                                 .items_center()
                                 .gap(em(8.0))
                                 .child(div().flex_1().child(app.remote_chat_input.clone()))
+                                .when(selected_running, |row| {
+                                    let stop_target = stop_sid.clone().unwrap_or_default();
+                                    row.child(
+                                        div()
+                                            .id("rc-stop-msg")
+                                            .h(em(32.0))
+                                            .w(em(40.0))
+                                            .rounded_full()
+                                            .bg(theme.bad_soft)
+                                            .border_1()
+                                            .border_color(with_alpha(theme.bad, 0.35))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _ev, _win, _cx| {
+                                                if !stop_target.is_empty() {
+                                                    this.send_remote_stop(&stop_target);
+                                                }
+                                            }))
+                                            .child(icon("square", 12.5, theme.bad)),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id("rc-send-msg")
@@ -976,24 +1140,187 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         ),
                                 )
                                 .child(
-                                    btn(theme)
-                                        .id("host-regen-code")
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.regenerate_remote_code(cx);
-                                        }))
-                                        .child(icon("refresh-cw", 13.0, theme.muted))
-                                        .child("Neuer Code"),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(6.0))
+                                        .when(!host.pairing_code.is_empty(), |row| {
+                                            let code_copy = host.pairing_code.clone();
+                                            row.child(
+                                                btn(theme)
+                                                    .id("host-copy-code")
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            cx.write_to_clipboard(
+                                                                ClipboardItem::new_string(
+                                                                    code_copy.clone(),
+                                                                ),
+                                                            );
+                                                            this.set_toast_tone(
+                                                                "Kopplungscode kopiert.",
+                                                                ToastTone::Ok,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(icon("copy", 13.0, theme.muted))
+                                                    .child("Kopieren"),
+                                            )
+                                        })
+                                        .child(
+                                            btn(theme)
+                                                .id("host-regen-code")
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.regenerate_remote_code(cx);
+                                                }))
+                                                .child(icon("refresh-cw", 13.0, theme.muted))
+                                                .child("Neuer Code"),
+                                        ),
                                 ),
                         )
+                        .when_some(host.error.clone(), |d, err| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .px(em(10.0))
+                                    .py(em(8.0))
+                                    .rounded(theme.radius_sm)
+                                    .bg(theme.bad_soft)
+                                    .border_1()
+                                    .border_color(with_alpha(theme.bad, 0.35))
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(8.0))
+                                    .child(icon("circle-alert", 13.5, theme.bad))
+                                    .child(
+                                        div()
+                                            .text_size(em(12.0))
+                                            .text_color(theme.bad)
+                                            .child(SharedString::from(err)),
+                                    ),
+                            )
+                        })
+                        .when(host.relay_enabled, |d| {
+                            let relay_code = host.relay_code.clone();
+                            let relay_err = host.relay_error.clone();
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .px(em(10.0))
+                                    .py(em(8.0))
+                                    .rounded(theme.radius_sm)
+                                    .bg(theme.overlay)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(em(8.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(8.0))
+                                            .min_w_0()
+                                            .child(status_dot(
+                                                if host.relay_connected {
+                                                    theme.ok
+                                                } else {
+                                                    theme.warn
+                                                },
+                                                em(7.5),
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .text_size(em(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(theme.text)
+                                                            .child(if host.relay_connected {
+                                                                "Relay verbunden"
+                                                            } else {
+                                                                "Relay wird verbunden …"
+                                                            }),
+                                                    )
+                                                    .when_some(relay_err, |col, err| {
+                                                        col.child(
+                                                            div()
+                                                                .text_size(em(11.0))
+                                                                .text_color(theme.bad)
+                                                                .child(SharedString::from(err)),
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                    .when(!relay_code.is_empty(), |row| {
+                                        let rc_copy = relay_code.clone();
+                                        row.child(
+                                            btn(theme)
+                                                .id("host-copy-relay")
+                                                .on_click(cx.listener(
+                                                    move |this, _ev, _win, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                rc_copy.clone(),
+                                                            ),
+                                                        );
+                                                        this.set_toast_tone(
+                                                            "Relay-Code kopiert.",
+                                                            ToastTone::Ok,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                                .child(icon("copy", 12.0, theme.muted))
+                                                .child(SharedString::from(relay_code)),
+                                        )
+                                    }),
+                            )
+                        })
                         .when(!host.addresses.is_empty(), |d| {
                             d.child(div().flex().flex_wrap().gap(em(6.0)).children(
-                                host.addresses.iter().map(|ip| {
-                                    badge(
-                                        theme,
-                                        format!("{ip}:{}", host.port),
-                                        theme.text,
-                                        theme.overlay,
-                                    )
+                                host.addresses.iter().enumerate().map(|(i, ip)| {
+                                    let addr = format!("{ip}:{}", host.port);
+                                    let copy_addr = addr.clone();
+                                    div()
+                                        .id(SharedString::from(format!("host-ip-{i}")))
+                                        .px(em(8.0))
+                                        .py(em(3.0))
+                                        .rounded_full()
+                                        .bg(theme.overlay)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .hover(|s| {
+                                            s.bg(theme.hover).border_color(theme.border_strong)
+                                        })
+                                        .cursor_pointer()
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            "Klicken zum Kopieren",
+                                            None,
+                                        ))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_addr.clone(),
+                                            ));
+                                            this.set_toast_tone(
+                                                format!("Adresse kopiert: {copy_addr}"),
+                                                ToastTone::Ok,
+                                                cx,
+                                            );
+                                        }))
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(5.0))
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(11.0))
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(addr))
+                                        .child(icon("copy", 10.5, theme.subtle))
                                 }),
                             ))
                         }),
@@ -1136,6 +1463,7 @@ pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         return div().into_any_element();
     };
     let theme = &app.theme;
+    let extra_pairs = app.store.remote_host.pending_pairs.len().saturating_sub(1);
     let rid_ok = req.request_id.clone();
     let rid_no = req.request_id.clone();
 
@@ -1162,7 +1490,15 @@ pub fn render_pair_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child("Remote-Kopplungsanfrage"),
-                        ),
+                        )
+                        .when(extra_pairs > 0, |row| {
+                            row.child(badge(
+                                theme,
+                                format!("+{extra_pairs} weitere"),
+                                theme.muted,
+                                theme.surface,
+                            ))
+                        }),
                 )
                 .child(badge(
                     theme,

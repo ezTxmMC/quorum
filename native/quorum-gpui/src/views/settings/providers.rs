@@ -6,7 +6,9 @@ use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::motion::spinning_icon;
-use crate::ui::primitives::{badge, btn, btn_ghost, icon_btn, toggle_switch_animated};
+use crate::ui::primitives::{
+    badge, btn, btn_ghost, icon_btn, simple_tooltip, toggle_switch_animated,
+};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 pub(super) fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -35,13 +37,17 @@ pub(super) fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>)
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.detect_providers(cx);
                         }))
-                        .child(if app.usage_loading {
-                            spinning_icon("usage-refresh-spin", "refresh-cw", 13.0, theme.muted)
+                        .child(if app.providers_detecting > 0 {
+                            spinning_icon("prov-refresh-spin", "refresh-cw", 13.0, theme.muted)
                                 .into_any_element()
                         } else {
                             icon("refresh-cw", 13.0, theme.muted)
                         })
-                        .child("Anbieter prüfen"),
+                        .child(if app.providers_detecting > 0 {
+                            "Prüft …"
+                        } else {
+                            "Anbieter prüfen"
+                        }),
                 ),
         )
         .children(order.iter().enumerate().map(|(idx, &pid)| {
@@ -142,8 +148,13 @@ pub(super) fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>)
                                     theme.subtle
                                 })
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.store
+                                        .data
+                                        .settings
+                                        .disabled_providers
+                                        .retain(|d| d != &pid_def);
                                     this.store.data.settings.default_provider = pid_def.clone();
-                                    this.store.dirty_profile = true;
+                                    this.store.mark_settings_dirty();
                                     cx.notify();
                                 }))
                                 .child("Standard"),
@@ -152,6 +163,7 @@ pub(super) fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>)
                             d.child(
                                 icon_btn(theme, 26.0)
                                     .id(SharedString::from(format!("prov-up-{pid}")))
+                                    .tooltip(simple_tooltip(*theme, "Nach oben", None))
                                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                                         this.move_provider(&pid_up, -1, cx);
                                     }))
@@ -162,6 +174,7 @@ pub(super) fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>)
                             d.child(
                                 icon_btn(theme, 26.0)
                                     .id(SharedString::from(format!("prov-dn-{pid}")))
+                                    .tooltip(simple_tooltip(*theme, "Nach unten", None))
                                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                                         this.move_provider(&pid_down, 1, cx);
                                     }))

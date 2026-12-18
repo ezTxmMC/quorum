@@ -1,11 +1,11 @@
 use crate::theme::{Theme, em, with_alpha};
-use crate::ui::icons::icon;
+use crate::ui::icons::{icon, icon_hover};
 use crate::ui::motion::{
     SPRING_BOUNCY, SPRING_SMOOTH, SPRING_SNAPPY, pop_anchored, spring_phase, spring_scalar,
 };
 use gpui::{
-    Anchor, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FontWeight, Hsla, Rems,
-    SharedString, Window, anchored, deferred, div, point, prelude::*, px, relative,
+    Anchor, AnimationExt, AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontWeight,
+    Hsla, Rems, SharedString, Window, anchored, deferred, div, point, prelude::*, px, relative,
 };
 
 pub fn island(theme: &Theme) -> Div {
@@ -88,8 +88,17 @@ pub fn icon_btn_danger(theme: &Theme, size: f32) -> Div {
     icon_btn_base(theme, size).hover(|s| s.bg(theme.bad_soft).text_color(theme.bad))
 }
 
+pub fn icon_for_btn(name: &'static str, size: f32, theme: &Theme) -> AnyElement {
+    icon_hover(name, size, theme.muted, theme.text, "ibtn")
+}
+
+pub fn icon_for_danger_btn(name: &'static str, size: f32, theme: &Theme) -> AnyElement {
+    icon_hover(name, size, theme.subtle, theme.bad, "ibtn")
+}
+
 fn icon_btn_base(theme: &Theme, size: f32) -> Div {
     div()
+        .group("ibtn")
         .w(em(size))
         .h(em(size))
         .rounded(theme.radius_sm)
@@ -169,6 +178,74 @@ pub fn btn_danger(theme: &Theme) -> Div {
         .text_size(em(12.0))
         .cursor_pointer()
         .hover(|s| s.bg(with_alpha(theme.bad, 0.24)))
+}
+
+pub fn kbd_chip(theme: &Theme, keys: impl Into<SharedString>) -> Div {
+    div()
+        .px(em(5.0))
+        .py(em(1.5))
+        .rounded(em(4.0))
+        .bg(with_alpha(theme.base, 0.72))
+        .border_1()
+        .border_color(theme.border_strong)
+        .font_family("JetBrains Mono")
+        .text_size(em(10.0))
+        .text_color(theme.muted)
+        .child(keys.into())
+}
+
+struct QuorumTooltip {
+    theme: Theme,
+    label: SharedString,
+    shortcut: Option<SharedString>,
+}
+
+impl Render for QuorumTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .px(em(8.5))
+            .py(em(5.0))
+            .rounded(theme.radius_sm)
+            .bg(theme.overlay)
+            .border_1()
+            .border_color(theme.border_strong)
+            .shadow(vec![BoxShadow {
+                color: with_alpha(theme.shadow_color, 0.7),
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(16.0),
+                spread_radius: px(-4.0),
+                inset: false,
+            }])
+            .flex()
+            .items_center()
+            .gap(em(7.0))
+            .text_size(em(11.5))
+            .text_color(theme.text)
+            .child(self.label.clone())
+            .when_some(self.shortcut.clone(), |d, key| {
+                d.child(kbd_chip(&theme, key))
+            })
+    }
+}
+
+pub fn simple_tooltip(
+    theme: Theme,
+    label: impl Into<SharedString>,
+    shortcut: Option<&'static str>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let label = label.into();
+    let shortcut = shortcut.map(SharedString::from);
+    move |_window, cx| {
+        let label = label.clone();
+        let shortcut = shortcut.clone();
+        cx.new(move |_| QuorumTooltip {
+            theme,
+            label,
+            shortcut,
+        })
+        .into()
+    }
 }
 
 pub fn badge(_theme: &Theme, text: impl Into<gpui::SharedString>, tone: Hsla, bg: Hsla) -> Div {

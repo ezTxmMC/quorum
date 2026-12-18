@@ -1,4 +1,6 @@
 mod chat;
+mod composer;
+mod palette;
 mod remote;
 mod settings;
 mod terminal;
@@ -10,17 +12,18 @@ use crate::i18n::Lang;
 use crate::shell::{dock, frame, sidebar, tabs, terminal as shell_terminal, topbar};
 use crate::state::{
     backend::{Backend, BackendEvent},
-    models::{PersistedData, RemoteHostStatus},
+    models::{PersistedData, RemoteHostStatus, SharedSession},
     queue::{EventReceiver, EventSender, event_channel},
     remote_client::{RemoteClientController, RemoteClientEvent},
-    store::{AppStore, DockPanel, Route, SettingsTab, now_ms},
-    usage::UsageRange,
+    store::{AppStore, DockPanel, Route, SettingsTab, ToastState, ToastTone, now_ms},
+    usage::{UsageRange, prime_local_utc_offset},
 };
-use crate::theme::{Theme, ThemeMode, em, rem_size_for_scale};
+use crate::theme::{Theme, ThemeMode, em, rem_size_for_scale, with_alpha};
 use crate::ui::{
     ansi::AnsiTerminalBuffer,
+    icons::icon,
     motion::{pop_in, route_enter},
-    primitives::{island, island_float},
+    primitives::{btn_ghost, icon_btn, island, island_float},
     text_input::TextInput,
 };
 use crate::views::{
@@ -28,7 +31,7 @@ use crate::views::{
     models::render_models_view,
     remote::{RemoteSubTab, RemoteUiState, render_pair_banner, render_remote_view},
     settings::render_settings_modal,
-    threed::{ThreeDState, render_threed_view},
+    threed::{ThreeDState, ThreeDTab, ThreeDViewMode, render_threed_view},
     tools::render_tools_view,
     workflows::render_workflows_view,
 };
@@ -36,6 +39,7 @@ use gpui::{
     Context, CursorStyle, DragMoveEvent, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseUpEvent, ScrollHandle, SharedString, Window, div, prelude::*,
 };
+use palette::render_command_palette;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -70,20 +74,42 @@ pub struct QuorumApp {
     pub sidebar_view_menu_open: bool,
     pub tools_menu_open: bool,
     pub panels_menu_open: bool,
-    pub hovered_chat_id: Option<String>,
-    pub hovered_project_key: Option<String>,
     pub chat_scroll: ScrollHandle,
+    pub chat_follow_bottom: bool,
+    pub chat_scrolled_up: bool,
     pub chat_visible_limit: HashMap<String, usize>,
     pub last_sent_msg_id: Option<String>,
     pub route_transition_seq: u64,
     pub route_nav_dir: i8,
 
+    pub palette_open: bool,
+    pub palette_search: Entity<TextInput>,
+    pub palette_selected: usize,
+    pub renaming_chat_id: Option<String>,
+    pub rename_input: Entity<TextInput>,
+    pub deleted_session_backup: Option<SharedSession>,
+
     pub composer: Entity<TextInput>,
     pub composer_has_text: bool,
+    pub composer_char_count: usize,
+    pub pending_composer_focus: bool,
     pub attachments: Vec<String>,
+    pub attachments_by_chat: HashMap<String, Vec<String>>,
+    pub prompt_history: Vec<String>,
+    pub prompt_history_idx: Option<usize>,
+    pub prompt_history_draft: String,
+    pub composer_slash_open: bool,
+    pub composer_slash_idx: usize,
+    pub composer_at_open: bool,
+    pub composer_at_idx: usize,
+    pub composer_at_query: String,
+    pub composer_at_files: Vec<String>,
+    pub workspace_slash_cmds: Vec<String>,
+
     pub model_picker_open: bool,
     pub picker_provider: String,
     pub picker_search: Entity<TextInput>,
+    pub picker_selected: usize,
     pub picker_show_hidden: bool,
     pub chat_mode_popover_open: bool,
     pub mode_popover_open: bool,
@@ -98,6 +124,7 @@ pub struct QuorumApp {
     pub terminal_resizing: bool,
     pub terminal_focus: FocusHandle,
     pub terminal_scroll: ScrollHandle,
+    pub terminal_follow_bottom: bool,
     pub terminal_shell_menu_open: bool,
     pub pending_terminal_focus: bool,
     pub term_tx: mpsc::Sender<TermOp>,
@@ -107,6 +134,8 @@ pub struct QuorumApp {
     pub threed_prompt: Entity<TextInput>,
     pub threed_prompt_has_text: bool,
     pub threed_open_menu_open: bool,
+    pub threed_tools_open: bool,
+    pub threed_tools_status: Option<Value>,
 
     pub remote_ui: RemoteUiState,
     pub remote_host_input: Entity<TextInput>,
@@ -123,22 +152,31 @@ pub struct QuorumApp {
     pub host_password_input: Entity<TextInput>,
 
     pub wf_input: Entity<TextInput>,
+    pub wf_node_label_input: Entity<TextInput>,
+    pub wf_node_prompt_input: Entity<TextInput>,
     pub wf_running_id: Option<String>,
     pub wf_events: Vec<String>,
+    pub wf_dirty: bool,
+    pub wf_selected_node_id: Option<String>,
 
     pub py_status: Option<Value>,
     pub hf_query_input: Entity<TextInput>,
     pub hf_results: Vec<Value>,
+    pub hf_searched: bool,
     pub local_models: Vec<Value>,
+    pub models_busy: bool,
 
     pub tools_provider: String,
     pub tools_cmd_input: Entity<TextInput>,
     pub tools_output: String,
+    pub tools_running: bool,
 
     pub settings_cwd_input: Entity<TextInput>,
     pub settings_shell_input: Entity<TextInput>,
     pub settings_search: Entity<TextInput>,
+    pub providers_detecting: usize,
     pub usage_loading: bool,
+    pub usage_error: Option<String>,
     pub usage_range: UsageRange,
     pub usage_month: Option<String>,
     pub usage_table_open: bool,
@@ -146,11 +184,19 @@ pub struct QuorumApp {
     pub usage_probes: Arc<Mutex<HashMap<String, Arc<Mutex<AnsiTerminalBuffer>>>>>,
     pub limits_last_tried: HashMap<String, Instant>,
 
+    pub import_loading: bool,
+    pub import_error: Option<String>,
+    pub expanded_dock_tools: HashSet<String>,
+    pub dock_preview_file: Option<(String, String)>,
+
     pub save_in_flight: Arc<AtomicBool>,
+    pub last_saved_settings_rev: u64,
     pub remote_push_in_flight: Arc<AtomicBool>,
     pub last_remote_push_at: Instant,
+    pub last_remote_pushed_rev: u64,
     pub toast_until: Option<Instant>,
     pub toast_seq: u64,
+    pub ui_zoom: f32,
     pub cli_theme_override: Option<String>,
     pub cli_view_override: Option<String>,
     pub cli_scale_override: Option<f32>,
@@ -185,23 +231,109 @@ impl QuorumApp {
                     let _ = weak_s.update(cx, |_app, cx| cx.notify());
                 })
         });
+        let palette_search = cx.new(|cx| {
+            let weak_ch = weak.clone();
+            let weak_sub = weak.clone();
+            let weak_key = weak.clone();
+            TextInput::new(cx, theme, "Befehl oder Chat suchen …")
+                .borderless(true)
+                .font_size(em(13.5))
+                .min_height(em(22.0))
+                .on_change(move |_t, _w, cx| {
+                    let _ = weak_ch.update(cx, |app, cx| {
+                        app.palette_selected = 0;
+                        cx.notify();
+                    });
+                })
+                .on_submit(move |_t, win, cx| {
+                    let _ = weak_sub.update(cx, |app, cx| app.submit_palette_selection(win, cx));
+                })
+                .on_key_intercept(move |ev, _val, _cur, win, cx| {
+                    let k = ev.keystroke.key.to_ascii_lowercase();
+                    match k.as_str() {
+                        "up" => {
+                            let _ =
+                                weak_key.update(cx, |app, cx| app.move_palette_selection(-1, cx));
+                            true
+                        }
+                        "down" => {
+                            let _ =
+                                weak_key.update(cx, |app, cx| app.move_palette_selection(1, cx));
+                            true
+                        }
+                        "escape" => {
+                            let _ =
+                                weak_key.update(cx, |app, cx| app.close_command_palette(win, cx));
+                            true
+                        }
+                        _ => false,
+                    }
+                })
+        });
+        let rename_input = cx.new(|cx| {
+            let weak_sub = weak.clone();
+            let weak_esc = weak.clone();
+            TextInput::new(cx, theme, "Chat-Titel …")
+                .borderless(true)
+                .font_size(em(12.5))
+                .min_height(em(20.0))
+                .on_submit(move |text, win, cx| {
+                    let title = text.to_owned();
+                    let _ = weak_sub.update(cx, |app, cx| app.commit_chat_rename(&title, win, cx));
+                })
+                .on_key_intercept(move |ev, _val, _cur, win, cx| {
+                    if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                        let _ = weak_esc.update(cx, |app, cx| app.cancel_chat_rename(win, cx));
+                        return true;
+                    }
+                    false
+                })
+        });
         let picker_search = cx.new(|cx| {
             let weak_p = weak.clone();
             let weak_submit = weak.clone();
+            let weak_key = weak.clone();
             TextInput::new(cx, theme, "Modelle suchen …")
                 .borderless(true)
                 .font_size(em(12.5))
                 .min_height(em(20.0))
                 .on_change(move |_t, _w, cx| {
-                    let _ = weak_p.update(cx, |_app, cx| cx.notify());
+                    let _ = weak_p.update(cx, |app, cx| {
+                        app.picker_selected = 0;
+                        cx.notify();
+                    });
                 })
-                .on_submit(move |_t, _w, cx| {
-                    let _ = weak_submit.update(cx, |app, cx| app.pick_first_matching_model(cx));
+                .on_submit(move |_t, win, cx| {
+                    let _ = weak_submit.update(cx, |app, cx| app.pick_selected_model(win, cx));
+                })
+                .on_key_intercept(move |ev, _val, _cur, win, cx| {
+                    let k = ev.keystroke.key.to_ascii_lowercase();
+                    match k.as_str() {
+                        "up" => {
+                            let _ =
+                                weak_key.update(cx, |app, cx| app.move_picker_selection(-1, cx));
+                            true
+                        }
+                        "down" => {
+                            let _ = weak_key.update(cx, |app, cx| app.move_picker_selection(1, cx));
+                            true
+                        }
+                        "escape" => {
+                            let _ = weak_key.update(cx, |app, cx| {
+                                app.close_composer_popovers(cx);
+                                app.focus_composer(win, cx);
+                            });
+                            true
+                        }
+                        _ => false,
+                    }
                 })
         });
         let composer = cx.new(|cx| {
             let weak_c = weak.clone();
             let weak_change = weak.clone();
+            let weak_key = weak.clone();
+            let weak_img = weak.clone();
             TextInput::new(
                 cx,
                 theme,
@@ -212,16 +344,26 @@ impl QuorumApp {
             .font_size(em(14.0))
             .min_height(em(42.0))
             .on_change(move |text, _win, cx| {
-                let has_text = !text.trim().is_empty();
+                let text_owned = text.to_owned();
                 let _ = weak_change.update(cx, |app, cx| {
-                    if app.composer_has_text != has_text {
-                        app.composer_has_text = has_text;
-                        cx.notify();
-                    }
+                    app.on_composer_text_changed(&text_owned, cx);
                 });
             })
             .on_submit(move |_text, _win, cx| {
                 let _ = weak_c.update(cx, |app, cx| app.submit_composer(cx));
+            })
+            .on_key_intercept(move |ev, val, cur, win, cx| {
+                weak_key
+                    .update(cx, |app, cx| {
+                        app.intercept_composer_key(ev, val, cur, win, cx)
+                    })
+                    .unwrap_or(false)
+            })
+            .on_paste_image(move |image, _win, cx| {
+                let img_clone = image.clone();
+                let _ = weak_img.update(cx, |app, cx| {
+                    app.attach_pasted_image(&img_clone, cx);
+                });
             })
         });
         let system_prompt_input =
@@ -290,24 +432,83 @@ impl QuorumApp {
             input.set_text(host_relay_code, cx);
             input
         });
-        let host_password_input = cx
-            .new(|cx| TextInput::new(cx, theme, "Neues Host-Passwort (mind. 4 Z.)").password(true));
+        let host_password_input = cx.new(|cx| {
+            let weak_pw = weak.clone();
+            TextInput::new(cx, theme, "Neues Host-Passwort (mind. 4 Z.)")
+                .password(true)
+                .on_submit(move |_t, _w, cx| {
+                    let _ = weak_pw.update(cx, |app, cx| app.save_remote_password(cx));
+                })
+        });
 
         let wf_input = cx.new(|cx| TextInput::new(cx, theme, "Eingabetext für Workflow-Start …"));
+        let wf_node_label_input = cx.new(|cx| {
+            let weak_lbl = weak.clone();
+            TextInput::new(cx, theme, "Knoten-Bezeichnung").on_change(move |text, _w, cx| {
+                let owned = text.to_owned();
+                let _ =
+                    weak_lbl.update(cx, |app, cx| app.update_selected_wf_node_label(&owned, cx));
+            })
+        });
+        let wf_node_prompt_input = cx.new(|cx| {
+            let weak_pr = weak.clone();
+            TextInput::new(cx, theme, "Prompt / Template (z. B. {{input}}) …")
+                .multiline(true)
+                .min_height(em(58.0))
+                .on_change(move |text, _w, cx| {
+                    let owned = text.to_owned();
+                    let _ = weak_pr.update(cx, |app, cx| {
+                        app.update_selected_wf_node_prompt(&owned, cx);
+                    });
+                })
+        });
         let hf_query_input = cx.new(|cx| {
             let weak_hf = weak.clone();
             TextInput::new(cx, theme, "z. B. Qwen2.5-Coder GGUF").on_submit(move |_t, _w, cx| {
                 let _ = weak_hf.update(cx, |app, cx| app.search_hf_models(cx));
             })
         });
-        let tools_cmd_input = cx.new(|cx| TextInput::new(cx, theme, "z. B. --version"));
+        let tools_cmd_input = cx.new(|cx| {
+            let weak_tools = weak.clone();
+            TextInput::new(cx, theme, "z. B. --version").on_submit(move |_t, _w, cx| {
+                let _ = weak_tools.update(cx, |app, cx| app.run_tools_command(cx));
+            })
+        });
         let settings_cwd_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx, theme, "/pfad/zum/projekt");
+            let weak_cwd = weak.clone();
+            let weak_cwd_sub = weak.clone();
+            let mut input = TextInput::new(cx, theme, "/pfad/zum/projekt")
+                .on_change(move |text, _w, cx| {
+                    let owned = text.trim().to_owned();
+                    let _ = weak_cwd.update(cx, |app, _cx| {
+                        if app.store.data.settings.default_cwd != owned {
+                            app.store.data.settings.default_cwd = owned;
+                            app.store.mark_settings_dirty();
+                        }
+                    });
+                })
+                .on_submit(move |text, _w, cx| {
+                    let owned = text.trim().to_owned();
+                    let _ = weak_cwd_sub.update(cx, |app, cx| {
+                        app.store.data.settings.default_cwd = owned;
+                        app.store.mark_settings_dirty();
+                        app.set_toast_tone(
+                            "Standard-Projektordner gespeichert.",
+                            ToastTone::Ok,
+                            cx,
+                        );
+                    });
+                });
             input.set_text(default_cwd, cx);
             input
         });
         let settings_shell_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx, theme, "/bin/bash oder /bin/zsh");
+            let weak_sh = weak.clone();
+            let mut input = TextInput::new(cx, theme, "/bin/bash oder /bin/zsh").on_submit(
+                move |_t, _w, cx| {
+                    let _ = weak_sh.update(cx, |app, cx| app.save_custom_shell_from_input(cx));
+                },
+            );
             input.set_text(default_shell, cx);
             input
         });
@@ -341,19 +542,39 @@ impl QuorumApp {
             sidebar_view_menu_open: false,
             tools_menu_open: false,
             panels_menu_open: false,
-            hovered_chat_id: None,
-            hovered_project_key: None,
             chat_scroll: ScrollHandle::new(),
+            chat_follow_bottom: true,
+            chat_scrolled_up: false,
             chat_visible_limit: HashMap::new(),
             last_sent_msg_id: None,
             route_transition_seq: 0,
             route_nav_dir: 0,
+            palette_open: false,
+            palette_search,
+            palette_selected: 0,
+            renaming_chat_id: None,
+            rename_input,
+            deleted_session_backup: None,
             composer,
             composer_has_text: false,
+            composer_char_count: 0,
+            pending_composer_focus: false,
             attachments: Vec::new(),
+            attachments_by_chat: HashMap::new(),
+            prompt_history: Vec::new(),
+            prompt_history_idx: None,
+            prompt_history_draft: String::new(),
+            composer_slash_open: false,
+            composer_slash_idx: 0,
+            composer_at_open: false,
+            composer_at_idx: 0,
+            composer_at_query: String::new(),
+            composer_at_files: Vec::new(),
+            workspace_slash_cmds: Vec::new(),
             model_picker_open: false,
             picker_provider: initial_provider,
             picker_search,
+            picker_selected: 0,
             picker_show_hidden: false,
             chat_mode_popover_open: false,
             mode_popover_open: false,
@@ -368,6 +589,7 @@ impl QuorumApp {
             terminal_resizing: false,
             terminal_focus: cx.focus_handle(),
             terminal_scroll: ScrollHandle::new(),
+            terminal_follow_bottom: true,
             terminal_shell_menu_open: false,
             pending_terminal_focus: false,
             term_tx,
@@ -376,6 +598,8 @@ impl QuorumApp {
             threed_prompt,
             threed_prompt_has_text: false,
             threed_open_menu_open: false,
+            threed_tools_open: false,
+            threed_tools_status: None,
             remote_ui: RemoteUiState::new(),
             remote_host_input,
             remote_port_input,
@@ -390,30 +614,46 @@ impl QuorumApp {
             host_relay_code_input,
             host_password_input,
             wf_input,
+            wf_node_label_input,
+            wf_node_prompt_input,
             wf_running_id: None,
             wf_events: Vec::new(),
+            wf_dirty: false,
+            wf_selected_node_id: None,
             py_status: None,
             hf_query_input,
             hf_results: Vec::new(),
+            hf_searched: false,
             local_models: Vec::new(),
+            models_busy: false,
             tools_provider: "claude".to_owned(),
             tools_cmd_input,
             tools_output: String::new(),
+            tools_running: false,
             settings_cwd_input,
             settings_shell_input,
             settings_search,
+            providers_detecting: 0,
             usage_loading: false,
+            usage_error: None,
             usage_range: UsageRange::Month,
             usage_month: None,
             usage_table_open: false,
             usage_raw_open: HashSet::new(),
             usage_probes: Arc::new(Mutex::new(HashMap::new())),
             limits_last_tried: HashMap::new(),
+            import_loading: false,
+            import_error: None,
+            expanded_dock_tools: HashSet::new(),
+            dock_preview_file: None,
             save_in_flight: Arc::new(AtomicBool::new(false)),
+            last_saved_settings_rev: 1,
             remote_push_in_flight: Arc::new(AtomicBool::new(false)),
             last_remote_push_at: Instant::now(),
+            last_remote_pushed_rev: 0,
             toast_until: None,
             toast_seq: 0,
+            ui_zoom: 1.0,
             cli_theme_override: None,
             cli_view_override: None,
             cli_scale_override: None,
@@ -469,8 +709,20 @@ impl QuorumApp {
             .sidebar_width
             .unwrap_or(272.0)
             .clamp(220.0, 520.0);
+        self.terminal_height = persisted
+            .settings
+            .terminal_height
+            .unwrap_or(260.0)
+            .clamp(150.0, 560.0);
         self.sidebar_open = persisted.settings.sidebar_pinned;
         self.picker_provider = persisted.settings.default_provider.clone();
+        let auto_check_update = persisted.settings.auto_check_update;
+        let remember_last = persisted.settings.remember_last_chat.unwrap_or(true);
+        let remembered_id = persisted
+            .settings
+            .last_active_chat_id
+            .clone()
+            .filter(|id| persisted.sessions.iter().any(|s| &s.id == id));
 
         let default_cwd = persisted.settings.default_cwd.clone();
         let default_shell = persisted
@@ -492,10 +744,15 @@ impl QuorumApp {
             .relay_code
             .clone()
             .unwrap_or_default();
-        let first_id = persisted.sessions.first().map(|s| s.id.clone());
+        let initial_id = if remember_last {
+            remembered_id.or_else(|| persisted.sessions.first().map(|s| s.id.clone()))
+        } else {
+            persisted.sessions.first().map(|s| s.id.clone())
+        };
 
         self.store.data = persisted;
         self.store.sessions_rev = self.store.sessions_rev.wrapping_add(1);
+        self.last_saved_settings_rev = self.store.settings_rev;
         self.store
             .open_tabs
             .retain(|id| self.store.data.sessions.iter().any(|s| &s.id == id));
@@ -505,7 +762,7 @@ impl QuorumApp {
             self.store.active_session_id = None;
         }
         if self.store.active_session_id.is_none()
-            && let Some(fid) = first_id
+            && let Some(fid) = initial_id
         {
             self.store.active_session_id = Some(fid.clone());
             self.store.open_tabs = vec![fid];
@@ -524,7 +781,11 @@ impl QuorumApp {
             .update(cx, |i, cx| i.set_text(host_relay_code, cx));
         self.sync_option_inputs_from_active(cx);
         self.propagate_theme_to_inputs(cx);
+        self.chat_scroll.scroll_to_bottom();
 
+        if auto_check_update && self.cli_view_override.is_none() {
+            self.check_updates(cx);
+        }
         if let Some(view) = self.cli_view_override.clone() {
             self.apply_initial_view(&view, cx);
         }
@@ -624,8 +885,24 @@ impl QuorumApp {
                     self.pending_terminal_focus = true;
                 }
             }
+            "palette" => {
+                self.palette_open = true;
+                cx.notify();
+            }
             _ => {}
         }
+    }
+
+    pub fn flush_profile_on_close(&mut self) {
+        if !self.store.dirty_profile || self.store.profile_read_only {
+            return;
+        }
+        self.store.dirty_profile = false;
+        self.store.dirty_since = None;
+        let adopt = self.store.settings_rev != self.last_saved_settings_rev;
+        let _ = self.backend.save_profile(&self.store.data, adopt);
+        let acks = std::mem::take(&mut self.store.pending_ack_runs);
+        self.backend.ack_completed_runs(&acks);
     }
 
     fn start_backend_listener(&self, rx: EventReceiver<BackendEvent>, cx: &mut Context<Self>) {
@@ -633,10 +910,15 @@ impl QuorumApp {
             while let Some(batch) = rx.recv_batch().await {
                 let alive = this
                     .update(cx, |app, cx| {
+                        let mut any_dirty = false;
                         for ev in batch {
-                            app.handle_backend_event(ev, cx);
+                            if app.handle_backend_event(ev, cx) {
+                                any_dirty = true;
+                            }
                         }
-                        cx.notify();
+                        if any_dirty {
+                            cx.notify();
+                        }
                     })
                     .is_ok();
                 if !alive {
@@ -684,7 +966,11 @@ impl QuorumApp {
     fn housekeeping_tick(&mut self, cx: &mut Context<Self>) -> Duration {
         let mut dirty = false;
 
-        let rotating_3d = self.threed.auto_rotate && self.store.route == Route::ThreeD;
+        let rotating_3d = self.threed.auto_rotate
+            && self.store.route == Route::ThreeD
+            && self.threed.tab == ThreeDTab::Viewport
+            && self.threed.view_mode == ThreeDViewMode::Mesh3D
+            && (self.threed.active.is_some() || self.threed.show_demo_viewport);
         if rotating_3d {
             self.threed.yaw += 0.015;
             dirty = true;
@@ -695,6 +981,7 @@ impl QuorumApp {
         {
             self.toast_until = None;
             self.store.toast = None;
+            self.deleted_session_backup = None;
             dirty = true;
         }
 
@@ -712,6 +999,7 @@ impl QuorumApp {
             && !self.store.profile_read_only
             && self.store.runs.is_empty()
             && !self.sidebar_resizing
+            && !self.terminal_resizing
             && self
                 .save_in_flight
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -719,25 +1007,35 @@ impl QuorumApp {
         {
             self.store.dirty_profile = false;
             self.store.dirty_since = None;
+            let adopt_settings = self.store.settings_rev != self.last_saved_settings_rev;
+            self.last_saved_settings_rev = self.store.settings_rev;
+            let acks = std::mem::take(&mut self.store.pending_ack_runs);
             let snapshot = self.store.data.clone();
             let backend = Arc::clone(&self.backend);
             let in_flight = Arc::clone(&self.save_in_flight);
             thread::spawn(move || {
-                let _ = backend.save_profile(&snapshot);
+                if backend.save_profile(&snapshot, adopt_settings).is_ok() {
+                    backend.ack_completed_runs(&acks);
+                }
                 in_flight.store(false, Ordering::SeqCst);
             });
         }
 
         let has_remote_clients =
             self.store.remote_host.listening && !self.store.remote_host.clients.is_empty();
+        let remote_changed = self.store.remote_rev != self.last_remote_pushed_rev;
+        let remote_push_due = (remote_changed
+            && self.last_remote_push_at.elapsed() >= Duration::from_millis(350))
+            || self.last_remote_push_at.elapsed() >= Duration::from_secs(15);
         if has_remote_clients
-            && self.last_remote_push_at.elapsed() >= Duration::from_millis(900)
+            && remote_push_due
             && self
                 .remote_push_in_flight
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
         {
             self.last_remote_push_at = Instant::now();
+            self.last_remote_pushed_rev = self.store.remote_rev;
             let inputs = self.store.remote_snapshot_inputs();
             let backend = Arc::clone(&self.backend);
             let in_flight = Arc::clone(&self.remote_push_in_flight);
@@ -767,7 +1065,10 @@ impl QuorumApp {
         if rotating_3d {
             return Duration::from_millis(16);
         }
-        if has_remote_clients || self.store.dirty_profile || self.toast_until.is_some() {
+        if (has_remote_clients && remote_changed)
+            || self.store.dirty_profile
+            || self.toast_until.is_some()
+        {
             return Duration::from_millis(250);
         }
         Duration::from_millis(750)
@@ -775,11 +1076,12 @@ impl QuorumApp {
 
     fn bootstrap_backend_queries(&mut self, cx: &mut Context<Self>) {
         if let Some(err) = self.backend.service_error().map(ToOwned::to_owned) {
-            self.set_toast(err, cx);
+            self.set_toast_tone(err, ToastTone::Bad, cx);
             return;
         }
         let backend = Arc::clone(&self.backend);
         thread::spawn(move || {
+            prime_local_utc_offset();
             let _ = backend.call("chat:attach", &[json!({})]);
         });
         self.detect_providers(cx);
@@ -790,16 +1092,25 @@ impl QuorumApp {
         self.refresh_workflows(cx);
     }
 
-    fn handle_backend_event(&mut self, ev: BackendEvent, cx: &mut Context<Self>) {
+    fn handle_backend_event(&mut self, ev: BackendEvent, cx: &mut Context<Self>) -> bool {
         match ev.channel.as_str() {
             "hub:batch" => {
+                let mut touched_active = false;
+                let active_id = self.store.active_session_id.clone();
                 if let Some(arr) = ev.payload.as_array() {
                     for item in arr {
-                        if let Some(run_id) = item["runId"].as_str()
-                            && let Some(done_sid) =
+                        if let Some(run_id) = item["runId"].as_str() {
+                            if active_id.is_some()
+                                && self.store.runs.get(run_id).map(|r| &r.session_id)
+                                    == active_id.as_ref()
+                            {
+                                touched_active = true;
+                            }
+                            if let Some(done_sid) =
                                 self.store.apply_run_event(run_id, &item["event"])
-                        {
-                            self.drain_next_queued(&done_sid, cx);
+                            {
+                                self.drain_next_queued(&done_sid, cx);
+                            }
                         }
                     }
                 } else if let Some(events) = ev.payload["events"].as_array() {
@@ -811,29 +1122,65 @@ impl QuorumApp {
                         } else {
                             item
                         };
-                        if !run_id.is_empty()
-                            && let Some(done_sid) = self.store.apply_run_event(run_id, inner)
-                        {
-                            self.drain_next_queued(&done_sid, cx);
+                        if !run_id.is_empty() {
+                            if active_id.is_some()
+                                && self.store.runs.get(run_id).map(|r| &r.session_id)
+                                    == active_id.as_ref()
+                            {
+                                touched_active = true;
+                            }
+                            if let Some(done_sid) = self.store.apply_run_event(run_id, inner) {
+                                self.drain_next_queued(&done_sid, cx);
+                            }
                         }
                     }
                 }
+                if touched_active && self.chat_follow_bottom {
+                    self.chat_scroll.scroll_to_bottom();
+                }
+                true
             }
             "chat:event" => {
                 let Some(run_id) = ev.payload["runId"].as_str() else {
-                    return;
+                    return false;
                 };
+                let is_active = self.store.active_session_id.as_ref()
+                    == self.store.runs.get(run_id).map(|r| &r.session_id);
                 if let Some(done_sid) = self.store.apply_run_event(run_id, &ev.payload["event"]) {
                     self.drain_next_queued(&done_sid, cx);
                 }
+                if is_active && self.chat_follow_bottom {
+                    self.chat_scroll.scroll_to_bottom();
+                }
+                true
             }
             "remote:status" => {
                 if let Ok(st) = serde_json::from_value::<RemoteHostStatus>(ev.payload) {
+                    let prev_sel: Vec<Option<String>> = self
+                        .store
+                        .remote_host
+                        .clients
+                        .iter()
+                        .map(|c| c.selected_session_id.clone())
+                        .collect();
+                    let next_sel: Vec<Option<String>> = st
+                        .clients
+                        .iter()
+                        .map(|c| c.selected_session_id.clone())
+                        .collect();
+                    if prev_sel != next_sel
+                        || st.clients.len() != self.store.remote_host.clients.len()
+                    {
+                        self.store.remote_rev = self.store.remote_rev.wrapping_add(1);
+                    }
                     self.store.remote_host = st;
+                    return true;
                 }
+                false
             }
             "remote:command" => {
                 self.handle_incoming_remote_command(&ev.payload, cx);
+                true
             }
             "term:data" => {
                 let tid = ev.payload["id"].as_str().unwrap_or_default();
@@ -852,7 +1199,7 @@ impl QuorumApp {
                             data: reply,
                         });
                     }
-                    return;
+                    return false;
                 }
                 if let Ok(sinks) = self.popout_term_sinks.lock()
                     && let Some(tx) = sinks.get(tid)
@@ -861,12 +1208,14 @@ impl QuorumApp {
                         id: tid.to_owned(),
                         data: data.to_owned(),
                     });
-                    return;
+                    return false;
                 }
                 let mut touched_active = false;
+                let mut touched_any = false;
                 let mut replies: Vec<(String, String)> = Vec::new();
                 for (sid, term) in self.store.terminal_by_chat.iter_mut() {
                     if let Some(tab) = term.tabs.iter_mut().find(|t| t.id == tid) {
+                        touched_any = true;
                         tab.buffer.push_str(data);
                         for reply in tab.buffer.take_replies() {
                             replies.push((tab.id.clone(), reply));
@@ -881,16 +1230,17 @@ impl QuorumApp {
                 for (id, reply) in replies {
                     let _ = self.term_tx.send(TermOp::Write { id, data: reply });
                 }
-                if touched_active {
+                if touched_active && self.terminal_follow_bottom {
                     self.terminal_scroll.scroll_to_bottom();
                 }
+                touched_any
             }
             "term:exit" => {
                 let tid = ev.payload["id"].as_str().unwrap_or_default();
                 if let Ok(probes) = self.usage_probes.lock()
                     && probes.contains_key(tid)
                 {
-                    return;
+                    return false;
                 }
                 let code = ev.payload["code"].as_i64().map(|c| c as i32);
                 if let Ok(sinks) = self.popout_term_sinks.lock()
@@ -900,7 +1250,7 @@ impl QuorumApp {
                         id: tid.to_owned(),
                         code,
                     });
-                    return;
+                    return false;
                 }
                 let clean_exit = code.is_none() || code == Some(0);
                 for term in self.store.terminal_by_chat.values_mut() {
@@ -925,27 +1275,65 @@ impl QuorumApp {
                             .push_str("\r\n\x1b[2m[Prozess beendet]\x1b[0m\r\n");
                     }
                 }
+                true
             }
             "3d:event" => {
-                if let Some(text) = ev.payload["event"]["text"]
+                let inner = &ev.payload["event"];
+                let line = inner["text"]
                     .as_str()
-                    .or_else(|| ev.payload["event"]["delta"].as_str())
-                {
-                    self.threed.log.push(text.to_owned());
+                    .or_else(|| inner["delta"].as_str())
+                    .or_else(|| inner["plan"].as_str())
+                    .or_else(|| inner["error"].as_str())
+                    .or_else(|| inner["reason"].as_str())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| {
+                        inner["iteration"]
+                            .as_u64()
+                            .map(|it| format!("Iteration {it} …"))
+                    });
+                if let Some(text) = line {
+                    if self.threed.log.len() >= 400 {
+                        self.threed.log.drain(..100);
+                    }
+                    self.threed.log.push(text);
                 }
-                if ev.payload["event"]["type"].as_str() == Some("done") {
+                if inner["type"].as_str() == Some("done") {
                     self.threed.running = false;
+                    if let Some(reason) = inner["reason"].as_str()
+                        && !inner["ok"].as_bool().unwrap_or(true)
+                    {
+                        self.set_toast_tone(reason.to_owned(), ToastTone::Warn, cx);
+                    }
                     if let Some(id) = self.store.active_threed_id.clone() {
                         self.load_threed_project(&id, cx);
                     }
                 }
+                true
             }
             "wf:event" => {
-                let summary = ev.payload.to_string();
-                self.wf_events.push(summary);
-                if ev.payload["type"].as_str() == Some("done") {
-                    self.wf_running_id = None;
+                let ev_type = ev.payload["type"].as_str().unwrap_or_default();
+                let summary = format_wf_event_summary(&ev.payload);
+                if self.wf_events.len() >= 400 {
+                    self.wf_events.drain(..100);
                 }
+                self.wf_events.push(summary);
+                let run_finished = ev_type == "done"
+                    || (ev_type == "run"
+                        && matches!(
+                            ev.payload["status"].as_str(),
+                            Some("done" | "failed" | "stopped")
+                        ));
+                if run_finished {
+                    let status = ev.payload["status"].as_str().unwrap_or("done");
+                    self.wf_running_id = None;
+                    let (msg, tone) = match status {
+                        "failed" => ("Workflow fehlgeschlagen.", ToastTone::Bad),
+                        "stopped" => ("Workflow gestoppt.", ToastTone::Warn),
+                        _ => ("Workflow abgeschlossen.", ToastTone::Ok),
+                    };
+                    self.set_toast_tone(msg, tone, cx);
+                }
+                true
             }
             "update:status" => {
                 if let Some(s) = ev.payload["status"].as_str() {
@@ -972,22 +1360,68 @@ impl QuorumApp {
                 if let Some(err) = ev.payload["error"].as_str() {
                     self.store.updater.error = Some(err.to_owned());
                 }
+                true
             }
             "updater:progress" => {
                 if let Some(p) = ev.payload["percent"].as_f64() {
                     self.store.updater.status = "downloading".to_owned();
                     self.store.updater.progress = Some(p as f32);
+                    return true;
                 }
+                false
             }
-            _ => {}
+            _ => false,
         }
     }
 
     pub fn set_toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        self.store.toast = Some(message.into());
+        self.set_toast_tone(message, ToastTone::Info, cx);
+    }
+
+    pub fn set_toast_tone(
+        &mut self,
+        message: impl Into<String>,
+        tone: ToastTone,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.toast = Some(ToastState {
+            message: message.into(),
+            tone,
+            undo_label: None,
+        });
         self.toast_until = Some(Instant::now() + Duration::from_secs(4));
         self.toast_seq = self.toast_seq.wrapping_add(1);
         cx.notify();
+    }
+
+    pub fn set_undo_toast(
+        &mut self,
+        message: impl Into<String>,
+        undo_label: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.toast = Some(ToastState {
+            message: message.into(),
+            tone: ToastTone::Warn,
+            undo_label: Some(undo_label.into()),
+        });
+        self.toast_until = Some(Instant::now() + Duration::from_secs(6));
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        self.store.toast = None;
+        self.toast_until = None;
+        self.deleted_session_backup = None;
+        cx.notify();
+    }
+
+    pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.route == Route::Chat {
+            let focus = self.composer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
@@ -1048,6 +1482,8 @@ impl QuorumApp {
         let theme = self.theme;
         let all = [
             &self.sidebar_search,
+            &self.palette_search,
+            &self.rename_input,
             &self.composer,
             &self.picker_search,
             &self.system_prompt_input,
@@ -1066,6 +1502,8 @@ impl QuorumApp {
             &self.host_relay_code_input,
             &self.host_password_input,
             &self.wf_input,
+            &self.wf_node_label_input,
+            &self.wf_node_prompt_input,
             &self.hf_query_input,
             &self.tools_cmd_input,
             &self.settings_cwd_input,
@@ -1088,23 +1526,165 @@ impl QuorumApp {
     ) {
         let mods = event.keystroke.modifiers;
         let primary = mods.control || mods.platform;
-        match event.keystroke.key.as_str() {
-            "escape" => {
-                self.clear_composer_popover_flags();
-                self.panels_menu_open = false;
-                self.sidebar_view_menu_open = false;
-                self.tools_menu_open = false;
-                self.threed_open_menu_open = false;
-                self.store.options_open = false;
-                self.store.settings_tab = None;
-                self.store.import_modal_open = false;
+        let plain_primary = primary && !mods.shift && !mods.alt;
+        let key_lower = event.keystroke.key.to_ascii_lowercase();
+        match key_lower.as_str() {
+            "escape" => self.handle_escape_layered(window, cx),
+            "k" if plain_primary => {
+                if self.palette_open {
+                    self.close_command_palette(window, cx);
+                } else {
+                    self.open_command_palette(window, cx);
+                }
+            }
+            "n" if plain_primary => {
+                self.new_chat(None, None, cx);
+                self.focus_composer(window, cx);
+            }
+            "t" if plain_primary => {
+                self.new_chat_in_tab(None, None, cx);
+                self.focus_composer(window, cx);
+            }
+            "w" if plain_primary => {
+                if self.store.open_tabs.len() > 1
+                    && let Some(active) = self.store.active_session_id.clone()
+                {
+                    self.store.close_tab(&active);
+                    self.sync_option_inputs_from_active(cx);
+                    self.focus_composer(window, cx);
+                    cx.notify();
+                }
+            }
+            "tab" if primary && !mods.alt => {
+                self.cycle_open_tab(if mods.shift { -1 } else { 1 }, window, cx);
+            }
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if plain_primary => {
+                if let Ok(num) = key_lower.parse::<usize>()
+                    && let Some(tab_id) = self.store.open_tabs.get(num - 1).cloned()
+                {
+                    self.select_chat(&tab_id, false, cx);
+                    self.focus_composer(window, cx);
+                }
+            }
+            "m" if plain_primary => self.open_model_picker(window, cx),
+            "l" if plain_primary => {
+                self.store.route = Route::Chat;
+                self.focus_composer(window, cx);
                 cx.notify();
             }
-            "n" if primary => self.new_chat(None, None, cx),
-            "b" if primary => self.toggle_sidebar(cx),
-            "`" if primary => self.toggle_terminal(window, cx),
-            "," if primary => self.open_settings(SettingsTab::General, cx),
+            "f" if plain_primary => {
+                if !self.sidebar_open {
+                    self.toggle_sidebar(cx);
+                }
+                let focus = self.sidebar_search.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+            "b" if plain_primary => self.toggle_sidebar(cx),
+            "`" if plain_primary => self.toggle_terminal(window, cx),
+            "," if plain_primary => {
+                if self.store.settings_tab.is_some() {
+                    self.store.settings_tab = None;
+                    self.focus_composer(window, cx);
+                    cx.notify();
+                } else {
+                    self.open_settings(SettingsTab::General, cx);
+                    let focus = self.settings_search.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
+            }
+            "=" | "+" if primary && !mods.alt => {
+                self.ui_zoom = (self.ui_zoom + 0.1).clamp(0.75, 1.8);
+                cx.notify();
+            }
+            "-" if plain_primary => {
+                self.ui_zoom = (self.ui_zoom - 0.1).clamp(0.75, 1.8);
+                cx.notify();
+            }
+            "0" if plain_primary => {
+                self.ui_zoom = 1.0;
+                cx.notify();
+            }
             _ => {}
+        }
+    }
+
+    fn handle_escape_layered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.close_command_palette(window, cx);
+            return;
+        }
+        if self.renaming_chat_id.is_some() {
+            self.cancel_chat_rename(window, cx);
+            return;
+        }
+        if self.composer_slash_open || self.composer_at_open {
+            self.composer_slash_open = false;
+            self.composer_at_open = false;
+            cx.notify();
+            return;
+        }
+        let had_popover = self.model_picker_open
+            || self.chat_mode_popover_open
+            || self.mode_popover_open
+            || self.effort_popover_open
+            || self.usage_popover_open
+            || self.terminal_shell_menu_open
+            || self.panels_menu_open
+            || self.sidebar_view_menu_open
+            || self.tools_menu_open
+            || self.threed_open_menu_open;
+        if had_popover {
+            self.clear_composer_popover_flags();
+            self.panels_menu_open = false;
+            self.sidebar_view_menu_open = false;
+            self.tools_menu_open = false;
+            self.threed_open_menu_open = false;
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.store.settings_tab.is_some()
+            || self.store.options_open
+            || self.store.import_modal_open
+            || self.threed_tools_open
+        {
+            self.store.settings_tab = None;
+            self.store.options_open = false;
+            self.store.import_modal_open = false;
+            self.threed_tools_open = false;
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.store.active_dock.is_some() {
+            self.store.active_dock = None;
+            self.dock_preview_file = None;
+            self.dock_anim_until = Some(Instant::now() + Duration::from_millis(380));
+            cx.notify();
+            return;
+        }
+        if let Some(sid) = self.store.active_session_id.clone()
+            && let Some(run_id) = self.store.active_run_id(&sid)
+        {
+            self.stop_run(&run_id, cx);
+        }
+    }
+
+    fn cycle_open_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.store.open_tabs.len();
+        if count <= 1 {
+            return;
+        }
+        let cur = self
+            .store
+            .active_session_id
+            .as_deref()
+            .and_then(|id| self.store.open_tabs.iter().position(|t| t == id))
+            .unwrap_or(0);
+        let next = (cur as isize + delta).rem_euclid(count as isize) as usize;
+        if let Some(tab_id) = self.store.open_tabs.get(next).cloned() {
+            self.select_chat(&tab_id, false, cx);
+            self.focus_composer(window, cx);
         }
     }
 }
@@ -1119,7 +1699,8 @@ impl Render for QuorumApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let effective_scale = self
             .cli_scale_override
-            .unwrap_or_else(|| cx.text_scale_factor());
+            .unwrap_or_else(|| cx.text_scale_factor())
+            * self.ui_zoom;
         let target_rem = rem_size_for_scale(effective_scale);
         if window.rem_size() != target_rem {
             window.set_rem_size(target_rem);
@@ -1127,6 +1708,10 @@ impl Render for QuorumApp {
         if self.pending_terminal_focus {
             self.pending_terminal_focus = false;
             window.focus(&self.terminal_focus, cx);
+        } else if self.pending_composer_focus {
+            self.pending_composer_focus = false;
+            let focus = self.composer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
         }
 
         let theme = self.theme;
@@ -1246,6 +1831,9 @@ impl Render for QuorumApp {
                                     this.terminal_height =
                                         ((bottom - mouse_y) / scale).clamp(150.0, max_h);
                                     this.terminal_resizing = true;
+                                    this.store.data.settings.terminal_height =
+                                        Some(this.terminal_height);
+                                    this.store.mark_dirty();
                                     cx.notify();
                                 },
                             ))
@@ -1282,26 +1870,83 @@ impl Render for QuorumApp {
             })
             .child(render_import_modal(self, cx))
             .child(render_settings_modal(self, cx))
-            .when_some(self.store.toast.clone(), |d, msg| {
+            .child(render_command_palette(self, cx))
+            .when_some(self.store.toast.clone(), |d, toast| {
+                let (tone_color, tone_icon) = match toast.tone {
+                    ToastTone::Ok => (theme.ok, "circle-check"),
+                    ToastTone::Warn => (theme.warn, "triangle-alert"),
+                    ToastTone::Bad => (theme.bad, "circle-alert"),
+                    ToastTone::Info => (theme.accent, "info"),
+                };
                 d.child(
-                    div()
-                        .absolute()
-                        .bottom(em(16.0))
-                        .right(em(18.0))
-                        .child(pop_in(
-                            ("toast-banner", self.toast_seq),
-                            island_float(&theme)
-                                .px(em(14.0))
-                                .py(em(9.0))
-                                .text_size(em(12.5))
-                                .text_color(theme.text)
-                                .child(SharedString::from(msg)),
-                        )),
+                    div().absolute().top(em(54.0)).right(em(16.0)).child(pop_in(
+                        ("toast-banner", self.toast_seq),
+                        island_float(&theme)
+                            .max_w(em(420.0))
+                            .px(em(12.0))
+                            .py(em(8.5))
+                            .border_color(with_alpha(tone_color, 0.45))
+                            .flex()
+                            .items_center()
+                            .gap(em(9.0))
+                            .child(icon(tone_icon, 14.5, tone_color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(em(12.5))
+                                    .text_color(theme.text)
+                                    .child(SharedString::from(toast.message)),
+                            )
+                            .when_some(toast.undo_label, |row, undo_text| {
+                                row.child(
+                                    btn_ghost(&theme)
+                                        .id("toast-undo-btn")
+                                        .text_color(theme.accent)
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.undo_delete_chat(cx);
+                                        }))
+                                        .child(icon("undo-2", 12.0, theme.accent))
+                                        .child(SharedString::from(undo_text)),
+                                )
+                            })
+                            .child(
+                                icon_btn(&theme, 22.0)
+                                    .id("toast-dismiss-btn")
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.dismiss_toast(cx);
+                                    }))
+                                    .child(icon("x", 12.0, theme.subtle)),
+                            ),
+                    )),
                 )
             });
 
         frame::wrap_window_frame(&theme, window, content.into_any_element())
     }
+}
+
+fn format_wf_event_summary(payload: &Value) -> String {
+    let ev_type = payload["type"].as_str().unwrap_or("event");
+    if ev_type == "node" {
+        let node = payload["nodeId"].as_str().unwrap_or("node");
+        let status = payload["status"].as_str().unwrap_or("...");
+        if let Some(err) = payload["error"].as_str() {
+            return format!("[{node}] {status}: {err}");
+        }
+        return format!("[{node}] {status}");
+    }
+    if ev_type == "run" {
+        let status = payload["status"].as_str().unwrap_or("done");
+        return format!("Laufstatus: {status}");
+    }
+    if let Some(text) = payload["text"]
+        .as_str()
+        .or_else(|| payload["delta"].as_str())
+    {
+        return text.to_owned();
+    }
+    payload.to_string()
 }
 
 fn route_direction(from: Route, to: Route) -> i8 {

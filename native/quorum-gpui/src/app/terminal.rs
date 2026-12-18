@@ -348,6 +348,11 @@ impl QuorumApp {
                     cx.stop_propagation();
                     return;
                 }
+                "k" => {
+                    self.clear_active_terminal(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 "w" => {
                     if let Some(tid) = self
                         .store
@@ -364,6 +369,12 @@ impl QuorumApp {
                 _ => {}
             }
         }
+        if primary && !mods.alt && matches!(key.as_str(), "pageup" | "pagedown") {
+            let delta = if key == "pageup" { -1 } else { 1 };
+            self.cycle_terminal_tab(delta, cx);
+            cx.stop_propagation();
+            return;
+        }
         if mods.shift && key == "insert" {
             self.paste_into_active_terminal(cx);
             cx.stop_propagation();
@@ -377,10 +388,66 @@ impl QuorumApp {
             .and_then(|t| t.active_tab())
             .is_some_and(|tab| tab.buffer.app_cursor_keys);
         if let Some(encoded) = terminal::encode_terminal_key(ev, app_cursor) {
+            self.terminal_follow_bottom = true;
             self.send_terminal_raw(&encoded, cx);
             self.terminal_scroll.scroll_to_bottom();
             cx.stop_propagation();
         }
+    }
+
+    pub fn clear_active_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        if let Some(tab) = self
+            .store
+            .terminal_by_chat
+            .get_mut(&sid)
+            .and_then(|t| t.active_tab_mut())
+        {
+            tab.buffer.clear_scrollback_and_screen();
+            cx.notify();
+        }
+    }
+
+    pub fn cycle_terminal_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let Some(term) = self.store.terminal_by_chat.get_mut(&sid) else {
+            return;
+        };
+        let count = term.tabs.len();
+        if count <= 1 {
+            return;
+        }
+        let cur = term
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| term.tabs.iter().position(|t| t.id == id))
+            .unwrap_or(0);
+        let next = (cur as isize + delta).rem_euclid(count as isize) as usize;
+        term.active_tab_id = term.tabs.get(next).map(|t| t.id.clone());
+        cx.notify();
+    }
+
+    pub fn save_custom_shell_from_input(&mut self, cx: &mut Context<Self>) {
+        let val = self.settings_shell_input.read(cx).text().trim().to_owned();
+        if !val.is_empty() && !std::path::Path::new(&val).exists() {
+            self.set_toast_tone(
+                format!("Shell-Pfad nicht gefunden: {val}"),
+                crate::state::store::ToastTone::Warn,
+                cx,
+            );
+            return;
+        }
+        self.store.data.settings.terminal.shell = if val.is_empty() { None } else { Some(val) };
+        self.store.mark_settings_dirty();
+        self.set_toast_tone(
+            "Terminal-Shell gespeichert.",
+            crate::state::store::ToastTone::Ok,
+            cx,
+        );
     }
 
     pub fn copy_active_terminal_output(&mut self, cx: &mut Context<Self>) {

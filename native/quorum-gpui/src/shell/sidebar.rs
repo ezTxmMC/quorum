@@ -8,7 +8,8 @@ use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::motion::{SPRING_SMOOTH, backdrop_in, pop_in, pulsing_dot, spring_scalar_snapped};
 use crate::ui::primitives::{
-    btn, btn_ghost, btn_primary, h_divider, icon_btn, icon_btn_danger, island, island_float,
+    btn, btn_ghost, btn_primary, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
+    icon_for_danger_btn, island, island_float, simple_tooltip,
 };
 use gpui::{
     AnimationExt, AnyElement, Context, Empty, FontWeight, MouseButton, MouseDownEvent,
@@ -17,7 +18,7 @@ use gpui::{
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Clone, PartialEq, Eq)]
 struct SidebarCacheKey {
@@ -133,18 +134,34 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
             .sidebar_anim_until
             .is_some_and(|until| Instant::now() < until);
     if !app.sidebar_open && !animating_close {
+        let theme = app.theme;
+        let lang = app.lang;
         return div()
-            .id("sidebar-hover-edge")
-            .w(em(4.0))
+            .id("sidebar-edge-handle")
+            .group("sb-edge")
+            .w(em(10.0))
             .h_full()
             .flex_shrink_0()
-            .on_hover(cx.listener(|this, hovered: &bool, _win, cx| {
-                if *hovered && !this.sidebar_open {
-                    this.sidebar_open = true;
-                    this.sidebar_anim_until = Some(Instant::now() + Duration::from_millis(380));
-                    cx.notify();
-                }
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .tooltip(simple_tooltip(
+                theme,
+                tr(lang, "Seitenleiste öffnen"),
+                Some("Ctrl+B"),
+            ))
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.toggle_sidebar(cx);
             }))
+            .child(
+                div()
+                    .w(em(3.0))
+                    .h(em(44.0))
+                    .rounded_full()
+                    .bg(gpui::transparent_black())
+                    .group_hover("sb-edge", move |s| s.bg(with_alpha(theme.accent, 0.55))),
+            )
             .with_spring(
                 "sidebar-slide",
                 spring_scalar_snapped(SPRING_SMOOTH, 0.0, true),
@@ -196,8 +213,16 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                         .justify_center()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _ev: &MouseDownEvent, _win, cx| {
+                            cx.listener(|this, ev: &MouseDownEvent, _win, cx| {
                                 cx.stop_propagation();
+                                if ev.click_count >= 2 {
+                                    this.sidebar_width = 272.0;
+                                    this.sidebar_resizing = false;
+                                    this.store.data.settings.sidebar_width = Some(272.0);
+                                    this.store.mark_dirty();
+                                    cx.notify();
+                                    return;
+                                }
                                 this.sidebar_resizing = true;
                                 cx.notify();
                             }),
@@ -470,14 +495,24 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                 .child(
                                     icon_btn(theme, 24.0)
                                         .id("sb-add-project")
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(lang, "Projektordner hinzufügen"),
+                                            None,
+                                        ))
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
                                             this.pick_and_create_project_chat(cx);
                                         }))
-                                        .child(icon("folder-plus", 13.0, theme.subtle)),
+                                        .child(icon_for_btn("folder-plus", 13.0, theme)),
                                 )
                                 .child(
                                     icon_btn(theme, 24.0)
                                         .id("sb-view-menu")
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(lang, "Ansicht & Sortierung"),
+                                            None,
+                                        ))
                                         .bg(if app.sidebar_view_menu_open {
                                             theme.active
                                         } else {
@@ -488,6 +523,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                 !this.sidebar_view_menu_open;
                                             this.tools_menu_open = false;
                                             this.panels_menu_open = false;
+                                            this.clear_composer_popover_flags();
                                             cx.notify();
                                         }))
                                         .child(icon(
@@ -502,13 +538,54 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                 ),
                         ),
                 )
+                .when(!main_section_collapsed && proj.groups.is_empty(), |body| {
+                    let has_query = !needle.is_empty();
+                    body.child(
+                        div()
+                            .w_full()
+                            .px(em(12.0))
+                            .py(em(22.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(em(8.0))
+                            .child(icon(
+                                if has_query {
+                                    "search"
+                                } else {
+                                    "message-square-dashed"
+                                },
+                                18.0,
+                                theme.subtle,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(em(12.0))
+                                    .text_color(theme.subtle)
+                                    .child(if has_query {
+                                        tr(lang, "Keine passenden Chats gefunden.")
+                                    } else {
+                                        tr(lang, "Noch keine Chats vorhanden.")
+                                    }),
+                            )
+                            .when(has_query, |col| {
+                                col.child(
+                                    btn_ghost(theme)
+                                        .id("sb-empty-clear-search")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.sidebar_search.update(cx, |i, cx| i.clear(cx));
+                                            cx.notify();
+                                        }))
+                                        .child(tr(lang, "Suche leeren")),
+                                )
+                            }),
+                    )
+                })
                 .when(!main_section_collapsed, |body| {
                     body.children(proj.groups.iter().map(|(group_key, group_label, items)| {
                         let collapsed = app.store.collapsed_groups.contains(group_key);
                         let toggle_key = group_key.clone();
-                        let hover_key = group_key.clone();
-                        let is_hovered =
-                            app.hovered_project_key.as_deref() == Some(group_key.as_str());
+                        let row_group = SharedString::from(format!("sb-grp-g-{group_key}"));
                         let new_in_cwd = if group_by == "project" && !group_key.is_empty() {
                             Some(group_key.clone())
                         } else {
@@ -524,6 +601,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                 d.child(
                                     div()
                                         .id(SharedString::from(format!("sb-grp-row-{group_key}")))
+                                        .group(row_group.clone())
                                         .w_full()
                                         .flex()
                                         .items_center()
@@ -533,29 +611,6 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         .py(em(5.0))
                                         .rounded(theme.radius_sm)
                                         .hover(|s| s.bg(theme.hover))
-                                        .on_hover(cx.listener(
-                                            move |this, hovered: &bool, _win, cx| {
-                                                let changed = if *hovered {
-                                                    let diff = this.hovered_project_key.as_deref()
-                                                        != Some(hover_key.as_str());
-                                                    if diff {
-                                                        this.hovered_project_key =
-                                                            Some(hover_key.clone());
-                                                    }
-                                                    diff
-                                                } else if this.hovered_project_key.as_deref()
-                                                    == Some(hover_key.as_str())
-                                                {
-                                                    this.hovered_project_key = None;
-                                                    true
-                                                } else {
-                                                    false
-                                                };
-                                                if changed {
-                                                    cx.notify();
-                                                }
-                                            },
-                                        ))
                                         .child(
                                             div()
                                                 .id(SharedString::from(format!(
@@ -597,35 +652,60 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                         )),
                                                 ),
                                         )
-                                        .child(if is_hovered {
-                                            if let Some(cwd_path) = new_in_cwd {
-                                                icon_btn(theme, 22.0)
-                                                    .id(SharedString::from(format!(
-                                                        "sb-grp-new-{cwd_path}"
-                                                    )))
-                                                    .on_click(cx.listener(
-                                                        move |this, _ev, _win, cx| {
-                                                            this.new_chat(
-                                                                Some(cwd_path.clone()),
-                                                                None,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child(icon("plus", 12.5, theme.muted))
-                                                    .into_any_element()
-                                            } else {
-                                                div().into_any_element()
-                                            }
-                                        } else {
+                                        .child(
                                             div()
-                                                .pr(em(2.0))
-                                                .text_size(em(10.5))
-                                                .text_color(theme.subtle)
+                                                .flex()
+                                                .items_center()
+                                                .gap(em(2.0))
                                                 .flex_shrink_0()
-                                                .child(SharedString::from(count.to_string()))
-                                                .into_any_element()
-                                        }),
+                                                .when_some(new_in_cwd, |slot, cwd_path| {
+                                                    slot.child(
+                                                        div()
+                                                            .opacity(0.0)
+                                                            .group_hover(row_group.clone(), |s| {
+                                                                s.opacity(1.0)
+                                                            })
+                                                            .child(
+                                                                icon_btn(theme, 20.0)
+                                                                    .id(SharedString::from(format!(
+                                                                        "sb-grp-new-{cwd_path}"
+                                                                    )))
+                                                                    .tooltip(simple_tooltip(
+                                                                        *theme,
+                                                                        tr(
+                                                                            lang,
+                                                                            "Neuer Chat in diesem Projekt",
+                                                                        ),
+                                                                        None,
+                                                                    ))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _ev, _win, cx| {
+                                                                            this.new_chat(
+                                                                                Some(
+                                                                                    cwd_path
+                                                                                        .clone(),
+                                                                                ),
+                                                                                None,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                                    .child(icon_for_btn(
+                                                                        "plus", 12.0, theme,
+                                                                    )),
+                                                            ),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .pr(em(2.0))
+                                                        .text_size(em(10.5))
+                                                        .text_color(theme.subtle)
+                                                        .child(SharedString::from(
+                                                            count.to_string(),
+                                                        )),
+                                                ),
+                                        ),
                                 )
                             })
                             .when(!collapsed, |list| {
@@ -691,11 +771,16 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                 .child(
                     icon_btn(theme, 32.0)
                         .id("sb-settings-btn")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(lang, "Einstellungen"),
+                            Some("Ctrl+,"),
+                        ))
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.tools_menu_open = false;
                             this.open_settings(SettingsTab::General, cx);
                         }))
-                        .child(icon("settings-2", 15.0, theme.muted)),
+                        .child(icon_for_btn("settings-2", 15.0, theme)),
                 ),
         )
         .into_any_element()
@@ -707,19 +792,50 @@ fn render_chat_row(
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
+    let lang = app.lang;
     let active = app.store.route == Route::Chat
         && app.store.active_session_id.as_deref() == Some(session.id.as_str());
     let running = app.store.is_session_running(&session.id);
     let pinned = session.pinned.unwrap_or(false);
-    let hovered = app.hovered_chat_id.as_deref() == Some(session.id.as_str());
-    let sid_hover = session.id.clone();
+    let is_renaming = app.renaming_chat_id.as_deref() == Some(session.id.as_str());
+    let row_group = SharedString::from(format!("chat-g-{}", session.id));
     let sid_open = session.id.clone();
     let sid_tab = session.id.clone();
     let sid_pin = session.id.clone();
+    let sid_rename = session.id.clone();
     let sid_del = session.id.clone();
+
+    if is_renaming {
+        return div()
+            .id(SharedString::from(format!("chat-rename-{}", session.id)))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(em(6.0))
+            .px(em(8.0))
+            .py(em(4.5))
+            .rounded(theme.radius_sm)
+            .bg(theme.input)
+            .border_1()
+            .border_color(theme.accent)
+            .child(provider_mark(&session.provider, 12.0))
+            .child(div().flex_1().min_w_0().child(app.rename_input.clone()))
+            .child(
+                icon_btn(theme, 20.0)
+                    .id(SharedString::from(format!("rename-ok-{}", session.id)))
+                    .on_click(cx.listener(|this, _ev, win, cx| {
+                        let title = this.rename_input.read(cx).text().to_owned();
+                        this.commit_chat_rename(&title, win, cx);
+                    }))
+                    .child(icon("check", 12.0, theme.ok)),
+            )
+            .into_any_element();
+    }
 
     div()
         .id(SharedString::from(format!("chat-item-{}", session.id)))
+        .group(row_group.clone())
+        .relative()
         .w_full()
         .flex()
         .items_center()
@@ -733,23 +849,6 @@ fn render_chat_row(
             gpui::transparent_black()
         })
         .hover(|s| s.bg(if active { theme.active } else { theme.hover }))
-        .on_hover(cx.listener(move |this, is_hovered: &bool, _win, cx| {
-            let changed = if *is_hovered {
-                let diff = this.hovered_chat_id.as_deref() != Some(sid_hover.as_str());
-                if diff {
-                    this.hovered_chat_id = Some(sid_hover.clone());
-                }
-                diff
-            } else if this.hovered_chat_id.as_deref() == Some(sid_hover.as_str()) {
-                this.hovered_chat_id = None;
-                true
-            } else {
-                false
-            };
-            if changed {
-                cx.notify();
-            }
-        }))
         .child(
             div()
                 .id(SharedString::from(format!("chat-row-{}", session.id)))
@@ -778,67 +877,100 @@ fn render_chat_row(
                         .child(SharedString::from(session.title.clone())),
                 ),
         )
-        .when(hovered, |row| {
-            row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(em(1.0))
-                    .flex_shrink_0()
-                    .child(
-                        icon_btn(theme, 22.0)
-                            .id(SharedString::from(format!("pin-row-{}", session.id)))
-                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                this.store.toggle_pin(&sid_pin);
-                                cx.notify();
-                            }))
-                            .child(icon(
-                                if pinned { "pin-off" } else { "pin" },
-                                12.0,
-                                if pinned { theme.accent } else { theme.subtle },
-                            )),
-                    )
-                    .child(
-                        icon_btn(theme, 22.0)
-                            .id(SharedString::from(format!("tab-row-{}", session.id)))
-                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                this.select_chat(&sid_tab, true, cx);
-                            }))
-                            .child(icon("panel-top", 12.0, theme.subtle)),
-                    )
-                    .child(
-                        icon_btn_danger(theme, 22.0)
-                            .id(SharedString::from(format!("del-row-{}", session.id)))
-                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                this.delete_chat(&sid_del, cx);
-                            }))
-                            .child(icon("trash-2", 12.0, theme.subtle)),
-                    ),
-            )
-        })
-        .when(!hovered && running, |row| {
-            row.child(pulsing_dot(
-                SharedString::from(format!("sb-run-dot-{}", session.id)),
-                theme.accent,
-                em(6.0),
-            ))
-        })
-        .when(!hovered && !running, |row| {
-            row.when(pinned, |r| r.child(icon("pin", 11.0, theme.accent)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(em(4.0))
+                .flex_shrink_0()
+                .group_hover(row_group.clone(), |s| s.opacity(0.0))
+                .when(running, |row| {
+                    row.child(pulsing_dot(
+                        SharedString::from(format!("sb-run-dot-{}", session.id)),
+                        theme.accent,
+                        em(6.0),
+                    ))
+                })
+                .when(!running, |row| {
+                    row.when(pinned, |r| r.child(icon("pin", 11.0, theme.accent)))
+                        .child(
+                            div()
+                                .text_size(em(10.5))
+                                .text_color(theme.subtle)
+                                .flex_shrink_0()
+                                .child(SharedString::from(format_ago(session.updated_at))),
+                        )
+                }),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(em(4.0))
+                .top(em(3.0))
+                .bottom(em(3.0))
+                .px(em(3.0))
+                .rounded(theme.radius_sm)
+                .bg(if active { theme.active } else { theme.hover })
+                .flex()
+                .items_center()
+                .gap(em(1.0))
+                .opacity(0.0)
+                .group_hover(row_group, |s| s.opacity(1.0))
                 .child(
-                    div()
-                        .text_size(em(10.5))
-                        .text_color(theme.subtle)
-                        .flex_shrink_0()
-                        .child(SharedString::from(format_ago(session.updated_at))),
+                    icon_btn(theme, 22.0)
+                        .id(SharedString::from(format!("pin-row-{}", session.id)))
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            if pinned {
+                                tr(lang, "Lösen")
+                            } else {
+                                tr(lang, "Anheften")
+                            },
+                            None,
+                        ))
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.store.toggle_pin(&sid_pin);
+                            cx.notify();
+                        }))
+                        .child(icon(
+                            if pinned { "pin-off" } else { "pin" },
+                            11.5,
+                            if pinned { theme.accent } else { theme.subtle },
+                        )),
                 )
-        })
+                .child(
+                    icon_btn(theme, 22.0)
+                        .id(SharedString::from(format!("ren-row-{}", session.id)))
+                        .tooltip(simple_tooltip(*theme, tr(lang, "Umbenennen"), None))
+                        .on_click(cx.listener(move |this, _ev, win, cx| {
+                            this.start_chat_rename(&sid_rename, win, cx);
+                        }))
+                        .child(icon_for_btn("pencil", 11.5, theme)),
+                )
+                .child(
+                    icon_btn(theme, 22.0)
+                        .id(SharedString::from(format!("tab-row-{}", session.id)))
+                        .tooltip(simple_tooltip(*theme, tr(lang, "In Tab öffnen"), None))
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.select_chat(&sid_tab, true, cx);
+                        }))
+                        .child(icon_for_btn("panel-top", 11.5, theme)),
+                )
+                .child(
+                    icon_btn_danger(theme, 22.0)
+                        .id(SharedString::from(format!("del-row-{}", session.id)))
+                        .tooltip(simple_tooltip(*theme, tr(lang, "Löschen"), None))
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.delete_chat(&sid_del, cx);
+                        }))
+                        .child(icon_for_danger_btn("trash-2", 11.5, theme)),
+                ),
+        )
         .into_any_element()
 }
 
 fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
-    let lang = app.lang;
     let group_by = app
         .store
         .data
@@ -978,22 +1110,6 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                                             Some(next.to_owned());
                                         this.store.mark_sessions_dirty();
                                         cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(div().my(em(4.0)).child(h_divider(theme)))
-                            .child(
-                                menu_option_row(
-                                    theme,
-                                    "sb-menu-import".to_owned(),
-                                    "download",
-                                    tr(lang, "Sessions importieren"),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _ev, _win, cx| {
-                                        this.sidebar_view_menu_open = false;
-                                        this.open_import_modal(cx);
                                     },
                                 )),
                             ),
@@ -1258,7 +1374,7 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                     .px(em(8.0))
                     .py(em(6.0))
                     .on_click(cx.listener(|this, _ev, _win, cx| {
-                        this.open_settings(SettingsTab::General, cx);
+                        this.open_threed_tools_modal(cx);
                     }))
                     .child(
                         div()

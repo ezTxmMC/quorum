@@ -368,13 +368,14 @@ impl Render for PopoutTerminalWindow {
         let font_size = self.settings.font_size.unwrap_or(13.0);
         let line_height = self.settings.line_height.unwrap_or(1.35);
         let cursor_style = self.settings.cursor_style.as_deref().unwrap_or("block");
-        let cursor_blink = self.settings.cursor_blink.unwrap_or(true);
+        let cursor_blink = self.settings.cursor_blink.unwrap_or(true) && window.is_window_active();
+        let max_visible = self.settings.scrollback.unwrap_or(2000).clamp(200, 1200) as usize;
         let focused = self.focus.is_focused(window);
         let active_tab = self.state.active_tab();
         let active_id = active_tab.map(|t| t.id.clone());
         let active_exited = active_tab.is_some_and(|t| t.exited);
         let lines = active_tab
-            .map(|t| t.buffer.visible_lines(300))
+            .map(|t| t.buffer.visible_lines(max_visible))
             .unwrap_or_default();
 
         let measurer = build_grid_measurer(

@@ -42,8 +42,8 @@ impl Service {
         thread::spawn(move || {
             for line in BufReader::new(output).lines() {
                 let Ok(line) = line else { break };
-                let Ok(frame) = serde_json::from_str::<Value>(&line) else {
-                    break;
+                let Ok(mut frame) = serde_json::from_str::<Value>(&line) else {
+                    continue;
                 };
                 if frame["channel"].is_string() {
                     event(frame);
@@ -57,9 +57,14 @@ impl Service {
                     .ok()
                     .and_then(|mut p| p.as_mut()?.remove(&id));
                 if let Some(sender) = sender {
-                    let reply = match frame["error"].as_str() {
-                        Some(message) => Err(message.to_owned()),
-                        None => Ok(frame["result"].clone()),
+                    let reply = if let Some(message) = frame["error"].as_str() {
+                        Err(message.to_owned())
+                    } else {
+                        let result = frame
+                            .as_object_mut()
+                            .and_then(|obj| obj.remove("result"))
+                            .unwrap_or(Value::Null);
+                        Ok(result)
                     };
                     let _ = sender.send(reply);
                 }

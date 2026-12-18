@@ -1,6 +1,7 @@
 use crate::app::QuorumApp;
 use crate::theme::em;
 use crate::ui::icons::icon;
+use crate::ui::motion::spinning_icon;
 use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, section_card};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
@@ -73,8 +74,22 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                             .on_click(cx.listener(|this, _ev, _win, cx| {
                                                 this.refresh_local_models(cx);
                                             }))
-                                            .child(icon("refresh-cw", 13.0, theme.muted))
-                                            .child("Aktualisieren"),
+                                            .child(if app.models_busy {
+                                                spinning_icon(
+                                                    "models-refresh-spin",
+                                                    "refresh-cw",
+                                                    13.0,
+                                                    theme.muted,
+                                                )
+                                                .into_any_element()
+                                            } else {
+                                                icon("refresh-cw", 13.0, theme.muted)
+                                            })
+                                            .child(if app.models_busy {
+                                                "Lädt …"
+                                            } else {
+                                                "Aktualisieren"
+                                            }),
                                     )
                                     .when(!py_ready, |d| {
                                         d.child(
@@ -117,9 +132,31 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
                                             this.search_hf_models(cx);
                                         }))
-                                        .child(icon("search", 13.0, theme.accent_fg))
-                                        .child("Suchen"),
+                                        .child(if app.models_busy {
+                                            spinning_icon(
+                                                "hf-search-spin",
+                                                "loader-circle",
+                                                13.0,
+                                                theme.accent_fg,
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            icon("search", 13.0, theme.accent_fg)
+                                        })
+                                        .child(if app.models_busy { "Sucht …" } else { "Suchen" }),
                                 ),
+                        )
+                        .when(
+                            app.hf_searched && app.hf_results.is_empty() && !app.models_busy,
+                            |d| {
+                                d.child(
+                                    div()
+                                        .py(em(10.0))
+                                        .text_size(em(12.0))
+                                        .text_color(theme.subtle)
+                                        .child("Keine passenden Modelle auf Hugging Face gefunden."),
+                                )
+                            },
                         )
                         .children(app.hf_results.iter().take(15).map(|item| {
                             let repo = item["id"].as_str().unwrap_or_default().to_owned();
@@ -203,6 +240,18 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 .or_else(|| m["id"].as_str())
                                 .unwrap_or("Modell")
                                 .to_owned();
+                            let kind = m["kind"].as_str().unwrap_or_default().to_owned();
+                            let size_bytes = m["sizeBytes"].as_u64().unwrap_or(0);
+                            let subtitle = if size_bytes > 0 {
+                                let gb = size_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                                if kind.is_empty() {
+                                    format!("{gb:.2} GB")
+                                } else {
+                                    format!("{kind} · {gb:.2} GB")
+                                }
+                            } else {
+                                kind
+                            };
                             let del_id = id.clone();
                             div()
                                 .w_full()
@@ -215,11 +264,27 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap(em(8.0))
                                 .child(
                                     div()
-                                        .text_size(em(12.5))
-                                        .text_color(theme.text)
-                                        .child(SharedString::from(name)),
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(em(12.5))
+                                                .text_color(theme.text)
+                                                .truncate()
+                                                .child(SharedString::from(name)),
+                                        )
+                                        .when(!subtitle.is_empty(), |col| {
+                                            col.child(
+                                                div()
+                                                    .text_size(em(11.0))
+                                                    .text_color(theme.subtle)
+                                                    .child(SharedString::from(subtitle)),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     btn_danger(theme)

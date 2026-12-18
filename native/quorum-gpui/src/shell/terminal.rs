@@ -1,4 +1,5 @@
 use crate::app::QuorumApp;
+use crate::i18n::tr;
 use crate::state::store::{Route, TerminalState};
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::ansi::{
@@ -7,10 +8,13 @@ use crate::ui::ansi::{
 };
 use crate::ui::icons::icon;
 use crate::ui::motion::{SPRING_SMOOTH, chevron_indicator, spring_phase};
-use crate::ui::primitives::{anchored_above_popover, badge, h_divider, icon_btn, island_float};
+use crate::ui::primitives::{
+    anchored_above_popover, badge, h_divider, icon_btn, icon_for_btn, island_float, simple_tooltip,
+};
 use gpui::{
-    AnimationExt, AnyElement, Context, Empty, Font, FontWeight, KeyDownEvent, MouseButton,
-    ScrollHandle, SharedString, Window, canvas, div, prelude::*, px,
+    AnimationExt, AnyElement, Context, Empty, Font, FontStyle, FontWeight, HighlightStyle,
+    KeyDownEvent, MouseButton, MouseDownEvent, ScrollEvent, ScrollHandle, SharedString, StyledText,
+    UnderlineStyle, Window, canvas, div, prelude::*, px,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -71,14 +75,15 @@ pub fn render_terminal_drawer(
     let font_size = term_settings.font_size.unwrap_or(13.0);
     let line_height = term_settings.line_height.unwrap_or(1.35);
     let cursor_style = term_settings.cursor_style.as_deref().unwrap_or("block");
-    let cursor_blink = term_settings.cursor_blink.unwrap_or(true);
+    let cursor_blink = term_settings.cursor_blink.unwrap_or(true) && window.is_window_active();
+    let max_visible = term_settings.scrollback.unwrap_or(2000).clamp(200, 1200) as usize;
     let active_tab = term.active_tab();
     let active_tab_id = active_tab.map(|t| t.id.clone());
     let active_exited = active_tab.is_some_and(|t| t.exited);
     let active_exit_code = active_tab.and_then(|t| t.exit_code);
     let focused = app.terminal_focus.is_focused(window);
     let lines: Vec<StyledLine> = active_tab
-        .map(|tab| tab.buffer.visible_lines(300))
+        .map(|tab| tab.buffer.visible_lines(max_visible))
         .unwrap_or_default();
 
     let measurer = build_grid_measurer(
@@ -109,7 +114,7 @@ pub fn render_terminal_drawer(
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .child(render_resize_handle(theme, app.terminal_resizing))
+        .child(render_resize_handle(theme, app.terminal_resizing, cx))
         .child(render_terminal_header(
             app,
             term,
@@ -128,6 +133,16 @@ pub fn render_terminal_drawer(
                 .bg(resolved_theme.bg)
                 .cursor_text()
                 .track_focus(&app.terminal_focus)
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _win, _cx| {
+                    let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
+                    let max_off: f32 = this.terminal_scroll.max_offset().y.into();
+                    let cur_off: f32 = this.terminal_scroll.offset().y.into();
+                    this.terminal_follow_bottom = if dy > 0.5 && max_off > 10.0 {
+                        false
+                    } else {
+                        max_off <= 4.0 || (max_off + cur_off - dy) <= 48.0
+                    };
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _ev, win, cx| {
@@ -177,26 +192,42 @@ pub fn render_terminal_drawer(
         .into_any_element()
 }
 
-fn render_resize_handle(theme: &Theme, resizing: bool) -> AnyElement {
+fn render_resize_handle(theme: &Theme, resizing: bool, cx: &mut Context<QuorumApp>) -> AnyElement {
     let accent = theme.accent;
     div()
         .id("term-resize-handle")
         .group("term-resize-edge")
         .absolute()
-        .top(px(-3.0))
+        .top_0()
         .left_0()
         .right_0()
-        .h(px(7.0))
+        .h(px(6.0))
         .cursor_row_resize()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, ev: &MouseDownEvent, _win, cx| {
+                cx.stop_propagation();
+                if ev.click_count >= 2 {
+                    this.terminal_height = 260.0;
+                    this.terminal_resizing = false;
+                    this.store.data.settings.terminal_height = Some(260.0);
+                    this.store.mark_dirty();
+                    cx.notify();
+                    return;
+                }
+                this.terminal_resizing = true;
+                cx.notify();
+            }),
+        )
         .on_drag(TerminalResizeDrag, |_drag, _offset, _win, cx| {
             cx.new(|_| Empty)
         })
         .flex()
-        .items_center()
+        .items_start()
         .child(
             div()
                 .w_full()
-                .h(px(1.5))
+                .h(px(2.0))
                 .bg(if resizing {
                     with_alpha(accent, 0.75)
                 } else {
@@ -240,8 +271,10 @@ fn render_terminal_header(
         .child(div().mx(em(2.0)).h(em(16.0)).w(px(1.0)).bg(theme.border))
         .child(
             div()
+                .id("term-tabs-strip")
                 .flex_1()
                 .min_w_0()
+                .overflow_x_scroll()
                 .flex()
                 .items_center()
                 .gap(em(3.0))
@@ -369,35 +402,90 @@ fn render_terminal_header(
                 .flex_shrink_0()
                 .child(
                     icon_btn(theme, 24.0)
+                        .id("term-copy-btn")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(app.lang, "Ausgabe kopieren"),
+                            Some("Ctrl+Shift+C"),
+                        ))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.copy_active_terminal_output(cx);
+                        }))
+                        .child(icon_for_btn("copy", 12.0, theme)),
+                )
+                .child(
+                    icon_btn(theme, 24.0)
+                        .id("term-paste-btn")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(app.lang, "Einfügen"),
+                            Some("Ctrl+Shift+V"),
+                        ))
+                        .on_click(cx.listener(|this, _ev, win, cx| {
+                            win.focus(&this.terminal_focus, cx);
+                            this.paste_into_active_terminal(cx);
+                        }))
+                        .child(icon_for_btn("clipboard-check", 12.0, theme)),
+                )
+                .child(
+                    icon_btn(theme, 24.0)
+                        .id("term-clear-btn")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(app.lang, "Leeren"),
+                            Some("Ctrl+Shift+K"),
+                        ))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.clear_active_terminal(cx);
+                        }))
+                        .child(icon_for_btn("trash-2", 12.0, theme)),
+                )
+                .child(
+                    icon_btn(theme, 24.0)
                         .id("term-restart")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(app.lang, "Terminal neu starten"),
+                            None,
+                        ))
                         .on_click(cx.listener(|this, _ev, win, cx| {
                             this.restart_active_terminal_tab(win, cx);
                         }))
-                        .child(icon(
+                        .child(icon_for_btn(
                             if active_exited {
                                 "rotate-ccw"
                             } else {
                                 "refresh-cw"
                             },
                             12.0,
-                            theme.muted,
+                            theme,
                         )),
                 )
                 .child(
                     icon_btn(theme, 24.0)
                         .id("term-popout")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(app.lang, "In eigenem Fenster öffnen"),
+                            None,
+                        ))
                         .on_click(cx.listener(|this, _ev, _win, cx| {
                             this.open_terminal_popout_window(cx);
                         }))
-                        .child(icon("app-window", 13.0, theme.muted)),
+                        .child(icon_for_btn("app-window", 13.0, theme)),
                 )
                 .child(
                     icon_btn(theme, 24.0)
                         .id("term-close")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(app.lang, "Terminal schließen"),
+                            Some("Ctrl+`"),
+                        ))
                         .on_click(cx.listener(|this, _ev, win, cx| {
                             this.toggle_terminal(win, cx);
                         }))
-                        .child(icon("x", 13.0, theme.muted)),
+                        .child(icon_for_btn("x", 13.0, theme)),
                 ),
         )
         .into_any_element()
@@ -614,6 +702,17 @@ fn render_styled_line(
         return div().h(em(row_h)).flex_shrink_0().into_any_element();
     }
 
+    if line.cursor_cell.is_none() {
+        return div()
+            .w_full()
+            .h(em(row_h))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(render_spans_styled_text(&line.before_cursor, term_theme))
+            .into_any_element();
+    }
+
     div()
         .w_full()
         .h(em(row_h))
@@ -622,11 +721,9 @@ fn render_styled_line(
         .flex()
         .items_center()
         .whitespace_nowrap()
-        .children(
-            line.before_cursor
-                .iter()
-                .map(|span| render_span(span, term_theme)),
-        )
+        .when(!line.before_cursor.is_empty(), |row| {
+            row.child(render_spans_styled_text(&line.before_cursor, term_theme))
+        })
         .when_some(line.cursor_cell, |row, cell| {
             row.child(render_cursor_cell(
                 cell,
@@ -637,25 +734,64 @@ fn render_styled_line(
                 row_h,
             ))
         })
-        .children(
-            line.after_cursor
-                .iter()
-                .map(|span| render_span(span, term_theme)),
-        )
+        .when(!line.after_cursor.is_empty(), |row| {
+            row.child(render_spans_styled_text(&line.after_cursor, term_theme))
+        })
         .into_any_element()
 }
 
-fn render_span(span: &StyledSpan, term_theme: &ResolvedTermTheme) -> AnyElement {
-    let (fg, bg) = resolve_cell_colors(span.style, term_theme);
-    div()
-        .whitespace_nowrap()
-        .text_color(fg)
-        .when_some(bg, |d, color| d.bg(color))
-        .when(span.style.bold, |d| d.font_weight(FontWeight::BOLD))
-        .when(span.style.italic, |d| d.italic())
-        .when(span.style.underline, |d| d.underline())
-        .child(SharedString::from(span.text.clone()))
-        .into_any_element()
+fn render_spans_styled_text(spans: &[StyledSpan], term_theme: &ResolvedTermTheme) -> StyledText {
+    let total_len: usize = spans.iter().map(|s| s.text.len()).sum();
+    let mut text = String::with_capacity(total_len);
+    let mut highlights = Vec::new();
+    for span in spans {
+        if span.text.is_empty() {
+            continue;
+        }
+        let start = text.len();
+        text.push_str(&span.text);
+        let end = text.len();
+        let (fg, bg) = resolve_cell_colors(span.style, term_theme);
+        let is_default = fg == term_theme.fg
+            && bg.is_none()
+            && !span.style.bold
+            && !span.style.italic
+            && !span.style.underline;
+        if !is_default {
+            highlights.push((
+                start..end,
+                HighlightStyle {
+                    color: Some(fg),
+                    background_color: bg,
+                    font_weight: if span.style.bold {
+                        Some(FontWeight::BOLD)
+                    } else {
+                        None
+                    },
+                    font_style: if span.style.italic {
+                        Some(FontStyle::Italic)
+                    } else {
+                        None
+                    },
+                    underline: if span.style.underline {
+                        Some(UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(fg),
+                            wavy: false,
+                        })
+                    } else {
+                        None
+                    },
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    let styled = StyledText::new(SharedString::from(text));
+    if highlights.is_empty() {
+        return styled;
+    }
+    styled.with_highlights(highlights)
 }
 
 fn resolve_cell_colors(
@@ -733,9 +869,8 @@ fn render_cursor_cell(
                 "term-live-cursor",
                 gpui::Animation::new(Duration::from_millis(1060))
                     .repeat()
-                    .with_easing(gpui::pulsating_between(0.28, 1.0))
-                    .with_max_fps(20.0),
-                |el, alpha| el.opacity(alpha.clamp(0.28, 1.0)),
+                    .with_steps(2),
+                |el, step| el.opacity(if step < 0.5 { 1.0 } else { 0.25 }),
             )
             .into_any_element();
     }

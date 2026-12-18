@@ -12,11 +12,22 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
     let settings = &app.store.data.settings;
     let is_dark = app.theme.mode == ThemeMode::Dark;
     let shortcuts = [
-        ("Strg+B", "Seitenleiste ein-/ausblenden"),
+        ("Strg+K", "Befehlspalette & Chat-Schnellwechsel"),
         ("Strg+N", "Neuer Chat"),
-        ("Strg+`", "Terminal des Chats"),
+        ("Strg+T / Strg+W", "Neuer Tab / Tab schließen"),
+        ("Strg+Tab / Strg+1–9", "Zwischen Chat-Tabs wechseln"),
+        ("Strg+M", "Modellauswahl öffnen"),
+        ("Strg+L", "Chat-Eingabe fokussieren"),
+        ("Strg+F", "Chats durchsuchen"),
+        ("Strg+B", "Seitenleiste ein-/ausblenden"),
+        ("Strg+`", "Terminal des Chats umschalten"),
+        (
+            "Strg+Umschalt+C / V / K",
+            "Terminal: Kopieren / Einfügen / Leeren",
+        ),
+        ("Strg++ / − / 0", "Oberfläche skalieren / zurücksetzen"),
         ("Strg+,", "Einstellungen öffnen"),
-        ("Esc", "Dialog oder Menü schließen"),
+        ("Esc", "Menü / Dialog schließen oder Lauf stoppen"),
     ];
     let entity_theme = cx.entity().downgrade();
     let entity_lang = cx.entity().downgrade();
@@ -278,7 +289,7 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     cx.listener(|this, _ev, _win, cx| {
                         let next = !this.store.data.settings.show_older_models.unwrap_or(false);
                         this.store.data.settings.show_older_models = Some(next);
-                        this.store.dirty_profile = true;
+                        this.store.mark_settings_dirty();
                         cx.notify();
                     }),
                 ))
@@ -297,7 +308,7 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                             .show_usage_in_composer
                             .unwrap_or(true);
                         this.store.data.settings.show_usage_in_composer = Some(next);
-                        this.store.dirty_profile = true;
+                        this.store.mark_settings_dirty();
                         cx.notify();
                     }),
                 ))
@@ -311,7 +322,7 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     cx.listener(|this, _ev, _win, cx| {
                         let next = !this.store.data.settings.remember_last_chat.unwrap_or(true);
                         this.store.data.settings.remember_last_chat = Some(next);
-                        this.store.dirty_profile = true;
+                        this.store.mark_settings_dirty();
                         cx.notify();
                     }),
                 )),
@@ -329,7 +340,7 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     cx.listener(|this, _ev, _win, cx| {
                         this.store.data.settings.auto_import =
                             !this.store.data.settings.auto_import;
-                        this.store.dirty_profile = true;
+                        this.store.mark_settings_dirty();
                         cx.notify();
                     }),
                 )),

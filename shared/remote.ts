@@ -39,6 +39,7 @@ export interface RemoteConnectedClient {
   deviceName: string;
   via: 'direct' | 'relay';
   connectedAt: number;
+  selectedSessionId?: string;
 }
 
 export interface RemoteHostStatus {

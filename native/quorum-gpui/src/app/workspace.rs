@@ -2,7 +2,7 @@ use super::QuorumApp;
 use crate::state::{
     backend::Backend,
     models::{ThreeDProjectInfo, WorkflowDef, WorkflowNode},
-    store::now_ms,
+    store::{ToastTone, now_ms},
 };
 use crate::views::threed::ThreeDDetail;
 use gpui::Context;
@@ -45,19 +45,62 @@ impl QuorumApp {
                     backend.call("3d:create", &[Value::String("Neues 3D-Modell".to_owned())])
                 })
                 .await;
-            if let Ok(val) = res
-                && let Some(id) = val["id"].as_str().map(ToOwned::to_owned)
-            {
-                let _ = this.update(cx, |app, cx| {
-                    app.refresh_threed_projects(cx);
-                    app.load_threed_project(&id, cx);
-                });
-            }
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(val) => {
+                    if let Some(id) = val["id"].as_str().map(ToOwned::to_owned) {
+                        app.refresh_threed_projects(cx);
+                        app.load_threed_project(&id, cx);
+                        app.set_toast_tone("3D-Projekt angelegt.", ToastTone::Ok, cx);
+                    }
+                }
+                Err(err) => app.set_toast_tone(format!("3D-Projekt: {err}"), ToastTone::Bad, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_threed_tools_modal(&mut self, cx: &mut Context<Self>) {
+        self.threed_tools_open = true;
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("3d:tools", &[]) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Ok(val) = res {
+                    app.threed_tools_status = Some(val);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn open_threed_external(&mut self, channel: &'static str, cx: &mut Context<Self>) {
+        let Some(project_id) = self.store.active_threed_id.clone() else {
+            self.set_toast_tone("Kein aktives 3D-Projekt ausgewählt.", ToastTone::Warn, cx);
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call(channel, &[Value::String(project_id)]) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => app.set_toast_tone("Externes 3D-Programm gestartet.", ToastTone::Ok, cx),
+                Err(err) => app.set_toast_tone(format!("3D-Programm: {err}"), ToastTone::Bad, cx),
+            });
         })
         .detach();
     }
 
     pub fn load_threed_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.store.active_threed_id.as_deref() != Some(id) {
+            self.threed.log.clear();
+        }
         self.store.active_threed_id = Some(id.to_owned());
         let id_owned = id.to_owned();
         let backend = Arc::clone(&self.backend);
@@ -108,33 +151,50 @@ impl QuorumApp {
         let id_owned = id.to_owned();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let _ = cx
+            let res = cx
                 .background_executor()
                 .spawn(async move { backend.call("3d:delete", &[Value::String(id_owned)]) })
                 .await;
-            let _ = this.update(cx, |app, cx| {
-                app.threed.active = None;
-                app.store.active_threed_id = None;
-                app.refresh_threed_projects(cx);
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.threed.active = None;
+                    app.threed.log.clear();
+                    app.store.active_threed_id = None;
+                    app.refresh_threed_projects(cx);
+                    app.set_toast_tone("3D-Projekt gelöscht.", ToastTone::Info, cx);
+                }
+                Err(err) => app.set_toast_tone(format!("Löschen: {err}"), ToastTone::Bad, cx),
             });
         })
         .detach();
     }
 
     pub fn run_threed_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.threed.running {
+            self.set_toast_tone("Ein 3D-Lauf ist bereits aktiv.", ToastTone::Warn, cx);
+            return;
+        }
         let prompt = self.threed_prompt.read(cx).text().trim().to_owned();
         if prompt.is_empty() {
             return;
         }
         let Some(project_id) = self.store.active_threed_id.clone() else {
-            self.set_toast("Bitte zuerst ein 3D-Projekt anlegen.", cx);
+            self.set_toast_tone("Bitte zuerst ein 3D-Projekt anlegen.", ToastTone::Warn, cx);
             return;
         };
         self.threed_prompt.update(cx, |i, cx| i.clear(cx));
         self.threed_prompt_has_text = false;
         self.threed.running = true;
         self.threed.log.push(format!("> {prompt}"));
-        let provider = self.store.data.settings.default_provider.clone();
+        let (provider, model) = self
+            .store
+            .active_session()
+            .map(|s| (s.provider.clone(), s.options.model.clone()))
+            .unwrap_or_else(|| (self.store.data.settings.default_provider.clone(), None));
+        let mut opts = json!({ "provider": provider });
+        if let Some(m) = model {
+            opts["model"] = Value::String(m);
+        }
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -145,7 +205,7 @@ impl QuorumApp {
                         &[
                             Value::String(project_id),
                             Value::String(prompt),
-                            json!({ "provider": provider }),
+                            opts,
                             json!(3),
                         ],
                     )
@@ -154,7 +214,7 @@ impl QuorumApp {
             if let Err(err) = res {
                 let _ = this.update(cx, |app, cx| {
                     app.threed.running = false;
-                    app.set_toast(format!("3D-Fehler: {err}"), cx);
+                    app.set_toast_tone(format!("3D-Fehler: {err}"), ToastTone::Bad, cx);
                 });
             }
         })
@@ -221,6 +281,10 @@ impl QuorumApp {
 
     pub fn create_workflow(&mut self, cx: &mut Context<Self>) {
         let id = Uuid::new_v4().to_string();
+        let input_id = Uuid::new_v4().to_string();
+        let llm_id = Uuid::new_v4().to_string();
+        let output_id = Uuid::new_v4().to_string();
+        let provider = cli_workflow_provider(&self.store.data.settings.default_provider);
         let wf = WorkflowDef {
             id: id.clone(),
             name: format!("Workflow {}", self.store.workflows.len() + 1),
@@ -228,32 +292,123 @@ impl QuorumApp {
             updated_at: now_ms(),
             nodes: vec![
                 WorkflowNode {
-                    id: Uuid::new_v4().to_string(),
+                    id: input_id.clone(),
                     kind: "input".to_owned(),
                     label: "Eingabe".to_owned(),
-                    config: json!({}),
+                    config: json!({ "value": "" }),
                     inputs: Vec::new(),
                 },
                 WorkflowNode {
-                    id: Uuid::new_v4().to_string(),
+                    id: llm_id.clone(),
                     kind: "llm".to_owned(),
                     label: "KI-Antwort".to_owned(),
-                    config: json!({ "provider": self.store.data.settings.default_provider }),
-                    inputs: Vec::new(),
+                    config: json!({
+                        "engine": { "type": "cli", "provider": provider },
+                        "system": "",
+                    }),
+                    inputs: vec![json!({ "from": input_id })],
                 },
                 WorkflowNode {
-                    id: Uuid::new_v4().to_string(),
+                    id: output_id,
                     kind: "output".to_owned(),
                     label: "Ausgabe".to_owned(),
                     config: json!({}),
-                    inputs: Vec::new(),
+                    inputs: vec![json!({ "from": llm_id })],
                 },
             ],
         };
         self.store.workflows.insert(0, wf);
         self.store.active_workflow_id = Some(id.clone());
+        self.select_wf_node(&llm_id, cx);
         self.save_workflow(&id, cx);
         cx.notify();
+    }
+
+    pub fn select_wf_node(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        self.wf_selected_node_id = Some(node_id.to_owned());
+        let active_wf = self
+            .store
+            .active_workflow_id
+            .as_deref()
+            .and_then(|wid| self.store.workflows.iter().find(|w| w.id == wid));
+        if let Some(node) = active_wf.and_then(|wf| wf.nodes.iter().find(|n| n.id == node_id)) {
+            let label = node.label.clone();
+            let prompt = match node.kind.as_str() {
+                "template" => node.config["template"].as_str(),
+                "condition" => node.config["pattern"].as_str(),
+                "input" => node.config["value"].as_str(),
+                _ => node.config["system"]
+                    .as_str()
+                    .or_else(|| node.config["prompt"].as_str()),
+            }
+            .unwrap_or_default()
+            .to_owned();
+            self.wf_node_label_input
+                .update(cx, |i, cx| i.set_text(label, cx));
+            self.wf_node_prompt_input
+                .update(cx, |i, cx| i.set_text(prompt, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn update_selected_wf_node_label(&mut self, label: &str, cx: &mut Context<Self>) {
+        let Some(wid) = self.store.active_workflow_id.clone() else {
+            return;
+        };
+        let Some(nid) = self.wf_selected_node_id.clone() else {
+            return;
+        };
+        if let Some(wf) = self.store.workflows.iter_mut().find(|w| w.id == wid)
+            && let Some(node) = wf.nodes.iter_mut().find(|n| n.id == nid)
+        {
+            node.label = label.to_owned();
+            wf.updated_at = now_ms();
+            self.wf_dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub fn update_selected_wf_node_prompt(&mut self, prompt: &str, cx: &mut Context<Self>) {
+        let Some(wid) = self.store.active_workflow_id.clone() else {
+            return;
+        };
+        let Some(nid) = self.wf_selected_node_id.clone() else {
+            return;
+        };
+        if let Some(wf) = self.store.workflows.iter_mut().find(|w| w.id == wid)
+            && let Some(node) = wf.nodes.iter_mut().find(|n| n.id == nid)
+        {
+            let key = match node.kind.as_str() {
+                "template" => "template",
+                "condition" => "pattern",
+                "input" => "value",
+                _ => "system",
+            };
+            node.config[key] = Value::String(prompt.to_owned());
+            wf.updated_at = now_ms();
+            self.wf_dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub fn update_selected_wf_node_provider(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let Some(wid) = self.store.active_workflow_id.clone() else {
+            return;
+        };
+        let Some(nid) = self.wf_selected_node_id.clone() else {
+            return;
+        };
+        if let Some(wf) = self.store.workflows.iter_mut().find(|w| w.id == wid)
+            && let Some(node) = wf.nodes.iter_mut().find(|n| n.id == nid)
+        {
+            node.config["engine"] = json!({
+                "type": "cli",
+                "provider": cli_workflow_provider(provider),
+            });
+            wf.updated_at = now_ms();
+            self.wf_dirty = true;
+            cx.notify();
+        }
     }
 
     pub fn add_workflow_node(
@@ -263,22 +418,83 @@ impl QuorumApp {
         label: &str,
         cx: &mut Context<Self>,
     ) {
+        let new_id = Uuid::new_v4().to_string();
+        let default_prov = cli_workflow_provider(&self.store.data.settings.default_provider);
         if let Some(wf) = self.store.workflows.iter_mut().find(|w| w.id == wf_id) {
-            wf.nodes.push(WorkflowNode {
-                id: Uuid::new_v4().to_string(),
-                kind: kind.to_owned(),
-                label: label.to_owned(),
-                config: json!({}),
-                inputs: Vec::new(),
-            });
+            let prev = wf
+                .nodes
+                .iter()
+                .rev()
+                .find(|n| n.kind != "output")
+                .map(|n| (n.id.clone(), n.kind.clone()));
+            let config = match kind {
+                "llm" => json!({
+                    "engine": { "type": "cli", "provider": default_prov },
+                    "system": "",
+                }),
+                "template" => json!({ "template": "{{in}}" }),
+                "condition" => json!({ "mode": "contains", "pattern": "" }),
+                "input" => json!({ "value": "" }),
+                _ => json!({}),
+            };
+            let inputs = if kind == "input" {
+                Vec::new()
+            } else if let Some((prev_id, prev_kind)) = prev {
+                if prev_kind == "condition" && kind != "condition" {
+                    vec![json!({ "from": prev_id, "port": "true" })]
+                } else if prev_kind != "condition" {
+                    vec![json!({ "from": prev_id })]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            let insert_pos = wf
+                .nodes
+                .iter()
+                .position(|n| n.kind == "output")
+                .unwrap_or(wf.nodes.len());
+            wf.nodes.insert(
+                insert_pos,
+                WorkflowNode {
+                    id: new_id.clone(),
+                    kind: kind.to_owned(),
+                    label: label.to_owned(),
+                    config,
+                    inputs,
+                },
+            );
+            // Re-wire output node to take the newly added step if present.
+            if kind != "output"
+                && let Some(out_node) = wf.nodes.iter_mut().find(|n| n.kind == "output")
+            {
+                let link = if kind == "condition" {
+                    json!({ "from": new_id, "port": "true" })
+                } else {
+                    json!({ "from": new_id })
+                };
+                out_node.inputs = vec![link];
+            }
             wf.updated_at = now_ms();
+            self.wf_dirty = true;
         }
+        self.select_wf_node(&new_id, cx);
         cx.notify();
     }
 
     pub fn remove_workflow_node(&mut self, wf_id: &str, node_id: &str, cx: &mut Context<Self>) {
         if let Some(wf) = self.store.workflows.iter_mut().find(|w| w.id == wf_id) {
             wf.nodes.retain(|n| n.id != node_id);
+            for node in &mut wf.nodes {
+                node.inputs
+                    .retain(|inp| inp["from"].as_str() != Some(node_id));
+            }
+            wf.updated_at = now_ms();
+            self.wf_dirty = true;
+        }
+        if self.wf_selected_node_id.as_deref() == Some(node_id) {
+            self.wf_selected_node_id = None;
         }
         cx.notify();
     }
@@ -297,8 +513,13 @@ impl QuorumApp {
                 .spawn(async move { backend.call("wf:save", &[val]) })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok(_) => app.set_toast("Workflow gespeichert.", cx),
-                Err(err) => app.set_toast(format!("Workflow-Speichern: {err}"), cx),
+                Ok(_) => {
+                    app.wf_dirty = false;
+                    app.set_toast_tone("Workflow gespeichert.", ToastTone::Ok, cx);
+                }
+                Err(err) => {
+                    app.set_toast_tone(format!("Workflow-Speichern: {err}"), ToastTone::Bad, cx);
+                }
             });
         })
         .detach();
@@ -309,20 +530,46 @@ impl QuorumApp {
         self.store.workflows.retain(|w| w.id != id);
         if self.store.active_workflow_id.as_deref() == Some(wf_id) {
             self.store.active_workflow_id = self.store.workflows.first().map(|w| w.id.clone());
+            self.wf_selected_node_id = None;
         }
         let backend = Arc::clone(&self.backend);
-        thread::spawn(move || {
-            let _ = backend.call("wf:delete", &[Value::String(id)]);
-        });
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("wf:delete", &[Value::String(id)]) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => app.set_toast_tone("Workflow gelöscht.", ToastTone::Info, cx),
+                Err(err) => {
+                    app.set_toast_tone(format!("Workflow-Löschen: {err}"), ToastTone::Bad, cx)
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
     pub fn run_workflow(&mut self, wf_id: &str, cx: &mut Context<Self>) {
+        if self.wf_running_id.is_some() {
+            self.set_toast_tone("Workflow läuft bereits.", ToastTone::Warn, cx);
+            return;
+        }
         let Some(wf) = self.store.workflows.iter().find(|w| w.id == wf_id).cloned() else {
             return;
         };
         let input_text = self.wf_input.read(cx).text().to_owned();
         let target_id = wf.id.clone();
+        let mut inputs_map = serde_json::Map::new();
+        for node in &wf.nodes {
+            if node.kind == "input" {
+                inputs_map.insert(node.id.clone(), Value::String(input_text.clone()));
+            }
+        }
+        let dirty_snapshot = if self.wf_dirty {
+            serde_json::to_value(&wf).ok()
+        } else {
+            None
+        };
         self.wf_events.clear();
         self.wf_events
             .push(format!("Starte Workflow „{}“ …", wf.name));
@@ -331,14 +578,18 @@ impl QuorumApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    if let Some(val) = dirty_snapshot {
+                        let _ = backend.call("wf:save", &[val]);
+                    }
                     backend.call(
                         "wf:run",
-                        &[Value::String(target_id), json!({ "input": input_text })],
+                        &[Value::String(target_id), Value::Object(inputs_map)],
                     )
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(val) => {
+                    app.wf_dirty = false;
                     if let Some(rid) = val.as_str() {
                         app.wf_running_id = Some(rid.to_owned());
                     }
@@ -347,7 +598,7 @@ impl QuorumApp {
                 Err(err) => {
                     app.wf_running_id = None;
                     app.wf_events.push(format!("Fehler: {err}"));
-                    cx.notify();
+                    app.set_toast_tone(format!("Workflow-Start: {err}"), ToastTone::Bad, cx);
                 }
             });
         })
@@ -362,23 +613,27 @@ impl QuorumApp {
             let _ = backend.call("wf:cancel", &[Value::String(rid)]);
         });
         self.wf_running_id = None;
-        cx.notify();
+        self.set_toast_tone("Workflow gestoppt.", ToastTone::Warn, cx);
     }
 
     pub fn refresh_local_models(&mut self, cx: &mut Context<Self>) {
+        self.models_busy = true;
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let py = backend.call("py:status", &[]).ok();
-                    let list = backend.call("models:list", &[]).ok();
+                    let py = backend.call("py:status", &[]);
+                    let list = backend.call("models:list", &[]);
                     (py, list)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.py_status = res.0;
-                if let Some(val) = res.1
+                app.models_busy = false;
+                if let Ok(py) = res.0 {
+                    app.py_status = Some(py);
+                }
+                if let Ok(val) = res.1
                     && let Some(arr) = val.as_array()
                 {
                     app.local_models = arr.clone();
@@ -387,21 +642,26 @@ impl QuorumApp {
             });
         })
         .detach();
+        cx.notify();
     }
 
     pub fn setup_python_env(&mut self, cx: &mut Context<Self>) {
+        self.models_busy = true;
         let backend = Arc::clone(&self.backend);
-        self.set_toast("Python-Laufzeit wird eingerichtet …", cx);
+        self.set_toast_tone("Python-Laufzeit wird eingerichtet …", ToastTone::Info, cx);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { backend.call("py:setup", &[]) })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                app.models_busy = false;
                 app.refresh_local_models(cx);
                 match res {
-                    Ok(_) => app.set_toast("Python-Laufzeit bereit.", cx),
-                    Err(err) => app.set_toast(format!("Setup-Fehler: {err}"), cx),
+                    Ok(_) => app.set_toast_tone("Python-Laufzeit bereit.", ToastTone::Ok, cx),
+                    Err(err) => {
+                        app.set_toast_tone(format!("Setup-Fehler: {err}"), ToastTone::Bad, cx)
+                    }
                 }
             });
         })
@@ -413,38 +673,51 @@ impl QuorumApp {
         if query.is_empty() {
             return;
         }
+        self.models_busy = true;
+        self.hf_searched = true;
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { backend.call("models:search", &[Value::String(query)]) })
                 .await;
-            if let Ok(val) = res
-                && let Some(arr) = val.as_array()
-            {
-                let items = arr.clone();
-                let _ = this.update(cx, |app, cx| {
-                    app.hf_results = items;
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |app, cx| {
+                app.models_busy = false;
+                match res {
+                    Ok(val) => {
+                        app.hf_results = val.as_array().cloned().unwrap_or_default();
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        app.set_toast_tone(
+                            format!("Suche fehlgeschlagen: {err}"),
+                            ToastTone::Bad,
+                            cx,
+                        );
+                    }
+                }
+            });
         })
         .detach();
+        cx.notify();
     }
 
     pub fn download_hf_model(&mut self, repo_id: &str, cx: &mut Context<Self>) {
         let repo = repo_id.to_owned();
+        self.models_busy = true;
         let backend = Arc::clone(&self.backend);
-        self.set_toast(format!("Download gestartet: {repo}"), cx);
+        self.set_toast_tone(format!("Download gestartet: {repo}"), ToastTone::Info, cx);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { backend.call("models:download", &[json!({ "repoId": repo })]) })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                app.models_busy = false;
                 app.refresh_local_models(cx);
-                if let Err(err) = res {
-                    app.set_toast(format!("Download: {err}"), cx);
+                match res {
+                    Ok(_) => app.set_toast_tone("Modell heruntergeladen.", ToastTone::Ok, cx),
+                    Err(err) => app.set_toast_tone(format!("Download: {err}"), ToastTone::Bad, cx),
                 }
             });
         })
@@ -455,18 +728,40 @@ impl QuorumApp {
         let mid = id.to_owned();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let _ = cx
+            let res = cx
                 .background_executor()
                 .spawn(async move { backend.call("models:delete", &[Value::String(mid)]) })
                 .await;
-            let _ = this.update(cx, |app, cx| app.refresh_local_models(cx));
+            let _ = this.update(cx, |app, cx| {
+                app.refresh_local_models(cx);
+                match res {
+                    Ok(_) => app.set_toast_tone("Modell gelöscht.", ToastTone::Info, cx),
+                    Err(err) => app.set_toast_tone(format!("Löschen: {err}"), ToastTone::Bad, cx),
+                }
+            });
         })
         .detach();
+    }
+
+    pub fn run_tools_command(&mut self, cx: &mut Context<Self>) {
+        let raw = self.tools_cmd_input.read(cx).text().trim().to_owned();
+        if raw.is_empty() {
+            self.set_toast_tone(
+                "Bitte Argumente eingeben (z. B. --version).",
+                ToastTone::Warn,
+                cx,
+            );
+            return;
+        }
+        let args = split_shell_args(&raw);
+        let prov = self.tools_provider.clone();
+        self.run_cli_tool(&prov, args, cx);
     }
 
     pub fn run_cli_tool(&mut self, provider: &str, args: Vec<String>, cx: &mut Context<Self>) {
         let prov = provider.to_owned();
         let cwd = self.store.data.settings.default_cwd.clone();
+        self.tools_running = true;
         self.tools_output = format!("Führe {prov} {} aus …", args.join(" "));
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
@@ -479,28 +774,65 @@ impl QuorumApp {
                     )
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(val) => {
-                    let out = val["stdout"].as_str().unwrap_or_default();
-                    let err = val["stderr"].as_str().unwrap_or_default();
-                    app.tools_output = if err.is_empty() {
-                        out.to_owned()
-                    } else if out.is_empty() {
-                        err.to_owned()
-                    } else {
-                        format!("{out}\n--- stderr ---\n{err}")
-                    };
-                    cx.notify();
-                }
-                Err(err) => {
-                    app.tools_output = format!("Fehler: {err}");
-                    cx.notify();
+            let _ = this.update(cx, |app, cx| {
+                app.tools_running = false;
+                match res {
+                    Ok(val) => {
+                        let out = val["stdout"].as_str().unwrap_or_default();
+                        let err = val["stderr"].as_str().unwrap_or_default();
+                        app.tools_output = if err.is_empty() {
+                            out.to_owned()
+                        } else if out.is_empty() {
+                            err.to_owned()
+                        } else {
+                            format!("{out}\n--- stderr ---\n{err}")
+                        };
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        app.tools_output = format!("Fehler: {err}");
+                        cx.notify();
+                    }
                 }
             });
         })
         .detach();
         cx.notify();
     }
+}
+
+fn cli_workflow_provider(provider: &str) -> &'static str {
+    match provider {
+        "claude" => "claude",
+        "codex" => "codex",
+        "antigravity" => "antigravity",
+        "kimi" => "kimi",
+        "opencode" => "opencode",
+        _ => "claude",
+    }
+}
+
+fn split_shell_args(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in raw.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    args.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    args
 }
 
 fn json_string_vec(val: &Value) -> Vec<String> {

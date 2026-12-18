@@ -73,14 +73,15 @@ impl Backend {
         let mut command = Command::new(resolve_node_binary());
         command.arg(&script).arg(&resource_dir);
         let event_tx = tx.clone();
-        match Service::spawn(&mut command, move |frame| {
-            let Some(channel) = frame["channel"].as_str() else {
+        match Service::spawn(&mut command, move |mut frame| {
+            let Some(obj) = frame.as_object_mut() else {
                 return;
             };
-            event_tx.send(BackendEvent {
-                channel: channel.to_owned(),
-                payload: frame["payload"].clone(),
-            });
+            let Some(Value::String(channel)) = obj.remove("channel") else {
+                return;
+            };
+            let payload = obj.remove("payload").unwrap_or(Value::Null);
+            event_tx.send(BackendEvent { channel, payload });
         }) {
             Ok(service) => (
                 Arc::new(Self {
@@ -133,13 +134,32 @@ impl Backend {
         Ok(default_data)
     }
 
-    pub fn save_profile(&self, data: &PersistedData) -> Result<(), String> {
+    pub fn save_profile(&self, data: &PersistedData, adopt_settings: bool) -> Result<(), String> {
         let serialized = serde_json::to_string(data).map_err(|e| e.to_string())?;
         let db = self.profile.lock().map_err(|e| e.to_string())?;
         db.save_raw(&serialized).map_err(|e| e.to_string())?;
         drop(db);
-        let _ = self.adopt_settings(data);
+        if adopt_settings {
+            let _ = self.adopt_settings(data);
+        }
         Ok(())
+    }
+
+    pub fn ack_completed_runs(&self, completed: &[(String, String, String)]) {
+        if completed.is_empty() {
+            return;
+        }
+        let entries: Vec<Value> = completed
+            .iter()
+            .map(|(chat_id, message_id, run_id)| {
+                json!({
+                    "chatId": chat_id,
+                    "messageId": message_id,
+                    "runId": run_id,
+                })
+            })
+            .collect();
+        let _ = self.call("store:ack", &[json!({ "completed": entries })]);
     }
 
     pub fn adopt_settings(&self, data: &PersistedData) -> Result<(), String> {

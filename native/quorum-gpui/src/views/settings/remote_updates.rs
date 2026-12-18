@@ -1,4 +1,4 @@
-use super::{card_title, inline_toggle, tab_header};
+use super::{card_title, field_caption, inline_toggle, tab_header};
 use crate::app::QuorumApp;
 use crate::state::store::Route;
 use crate::state::usage::format_time_hm;
@@ -57,8 +57,9 @@ pub(super) fn render_remote_settings_tab(
             cx.listener(|this, _ev, _win, cx| {
                 let next = !this.store.data.settings.remote.enabled.unwrap_or(false);
                 this.store.data.settings.remote.enabled = Some(next);
-                this.store.dirty_profile = true;
+                this.store.mark_settings_dirty();
                 this.apply_remote_host_config(cx);
+                cx.notify();
             }),
         )))
         .child(
@@ -72,16 +73,39 @@ pub(super) fn render_remote_settings_tab(
                     div()
                         .flex()
                         .gap(em(8.0))
-                        .child(div().w(em(110.0)).child(app.host_port_input.clone()))
-                        .child(div().flex_1().child(app.host_relay_url_input.clone()))
-                        .child(div().w(em(150.0)).child(app.host_relay_code_input.clone())),
+                        .child(
+                            div()
+                                .w(em(110.0))
+                                .flex()
+                                .flex_col()
+                                .child(field_caption(theme, "LAN-Port"))
+                                .child(app.host_port_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(field_caption(theme, "Relay-URL"))
+                                .child(app.host_relay_url_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(em(150.0))
+                                .flex()
+                                .flex_col()
+                                .child(field_caption(theme, "Relay-Code"))
+                                .child(app.host_relay_code_input.clone()),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(inline_toggle(
+                        .gap(em(8.0))
+                        .child(div().flex_1().min_w_0().child(inline_toggle(
                             theme,
                             "set-remote-relay-toggle",
                             "Relay-Bridge aktiv",
@@ -97,10 +121,11 @@ pub(super) fn render_remote_settings_tab(
                                     .relay_enabled
                                     .unwrap_or(false);
                                 this.store.data.settings.remote.relay_enabled = Some(next);
-                                this.store.dirty_profile = true;
+                                this.store.mark_settings_dirty();
                                 this.apply_remote_host_config(cx);
+                                cx.notify();
                             }),
-                        ))
+                        )))
                         .child(
                             btn(theme)
                                 .id("set-remote-save-net")
@@ -411,14 +436,14 @@ pub(super) fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
                     cx.listener(|this, _ev, _win, cx| {
                         this.store.data.settings.auto_check_update =
                             !this.store.data.settings.auto_check_update;
-                        this.store.mark_dirty();
+                        this.store.mark_settings_dirty();
                         cx.notify();
                     }),
                 )),
         )
         .child(render_update_status_card(app, cx))
         .when(downloading, |d| {
-            let pct = upd.progress.unwrap_or(35.0);
+            let pct = upd.progress.unwrap_or(0.0);
             d.child(tab_enter(
                 "upd-dl-progress-card",
                 section_card(theme)

@@ -7,12 +7,13 @@ use crate::state::catalog::{
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
+use crate::ui::markdown::cached_image_exists;
 use crate::ui::motion::{
     SPRING_SNAPPY, backdrop_in, chevron_indicator, pop_in, run_beam, spring_phase,
 };
 use crate::ui::primitives::{
     anchored_above_popover, badge, btn, btn_ghost, btn_primary, composer_shell, icon_btn,
-    island_float,
+    island_float, section_card, simple_tooltip,
 };
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, FontWeight, Hsla, MouseButton, MouseDownEvent,
@@ -142,7 +143,14 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
     let state = &app.threed;
 
     if state.active.is_none() && !state.show_demo_viewport {
-        return render_threed_empty_hero(app, cx);
+        return div()
+            .relative()
+            .size_full()
+            .child(render_threed_empty_hero(app, cx))
+            .when(app.threed_tools_open, |d| {
+                d.child(render_threed_tools_modal(app, cx))
+            })
+            .into_any_element();
     }
 
     let project_name = state
@@ -163,8 +171,8 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
     let has_render = state
         .active
         .as_ref()
-        .and_then(|p| p.render_path.as_ref())
-        .is_some_and(|p| PathBuf::from(p).is_file());
+        .and_then(|p| p.render_path.as_deref())
+        .is_some_and(cached_image_exists);
 
     let tabs = [
         (ThreeDTab::Viewport, "box", "Viewport"),
@@ -480,6 +488,9 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .when(app.threed_open_menu_open, |d| {
             d.child(render_open_in_popover(app, cx))
         })
+        .when(app.threed_tools_open, |d| {
+            d.child(render_threed_tools_modal(app, cx))
+        })
         .into_any_element()
 }
 
@@ -560,6 +571,7 @@ fn render_threed_empty_hero(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
 
 fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
+    let has_project = app.threed.active.is_some();
     backdrop_in(
         "3d-open-bg",
         div()
@@ -575,7 +587,7 @@ fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                     "3d-open-pop",
                     island_float(theme)
                         .id("3d-open-card")
-                        .w(em(200.0))
+                        .w(em(215.0))
                         .p(em(5.0))
                         .rounded(theme.radius)
                         .flex()
@@ -584,9 +596,36 @@ fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         .on_click(|_ev, _win, cx| cx.stop_propagation())
                         .child(
                             btn_ghost(theme)
+                                .id("3d-open-blockbench-btn")
+                                .w_full()
+                                .justify_start()
+                                .when(!has_project, |b| b.opacity(0.45))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.threed_open_menu_open = false;
+                                    this.open_threed_external("3d:open-window", cx);
+                                }))
+                                .child(icon("box", 13.5, theme.accent))
+                                .child("In Blockbench öffnen"),
+                        )
+                        .child(
+                            btn_ghost(theme)
+                                .id("3d-open-blender-btn")
+                                .w_full()
+                                .justify_start()
+                                .when(!has_project, |b| b.opacity(0.45))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.threed_open_menu_open = false;
+                                    this.open_threed_external("3d:open-blender", cx);
+                                }))
+                                .child(icon("cuboid", 13.5, theme.muted))
+                                .child("In Blender öffnen"),
+                        )
+                        .child(
+                            btn_ghost(theme)
                                 .id("3d-open-dir-btn")
                                 .w_full()
                                 .justify_start()
+                                .when(!has_project, |b| b.opacity(0.45))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.threed_open_menu_open = false;
                                     if let Some(dir) =
@@ -605,6 +644,7 @@ fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 .id("3d-export-btn")
                                 .w_full()
                                 .justify_start()
+                                .when(!has_project, |b| b.opacity(0.45))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.threed_open_menu_open = false;
                                     this.export_threed_project(cx);
@@ -614,6 +654,148 @@ fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         ),
                 )),
             ),
+    )
+    .into_any_element()
+}
+
+fn render_threed_tools_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let status = app.threed_tools_status.as_ref();
+    let bb_ok = status
+        .and_then(|v| {
+            v["blockbench"]["installed"]
+                .as_bool()
+                .or_else(|| v["blockbench"].as_bool())
+        })
+        .unwrap_or(false);
+    let bb_path = status
+        .and_then(|v| v["blockbench"]["path"].as_str())
+        .unwrap_or("Nicht erkannt");
+    let bl_ok = status
+        .and_then(|v| {
+            v["blender"]["installed"]
+                .as_bool()
+                .or_else(|| v["blender"].as_bool())
+        })
+        .unwrap_or(false);
+    let bl_path = status
+        .and_then(|v| v["blender"]["path"].as_str())
+        .unwrap_or("Nicht erkannt");
+
+    backdrop_in(
+        "3d-tools-bg",
+        div()
+            .id("3d-tools-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(with_alpha(theme.base, 0.56))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.threed_tools_open = false;
+                cx.notify();
+            }))
+            .child(pop_in(
+                "3d-tools-pop",
+                island_float(theme)
+                    .id("3d-tools-card")
+                    .w(em(460.0))
+                    .p(em(18.0))
+                    .flex()
+                    .flex_col()
+                    .gap(em(12.0))
+                    .on_click(|_ev, _win, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(8.0))
+                                    .child(icon("wrench", 15.0, theme.accent))
+                                    .child(
+                                        div()
+                                            .text_size(em(14.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child("Blockbench & Blender"),
+                                    ),
+                            )
+                            .child(
+                                icon_btn(theme, 26.0)
+                                    .id("3d-tools-close")
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.threed_tools_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(icon("x", 14.0, theme.muted)),
+                            ),
+                    )
+                    .child(
+                        section_card(theme)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(em(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .child("Blockbench"),
+                                    )
+                                    .child(badge(
+                                        theme,
+                                        if bb_ok { "Bereit" } else { "Fehlt" },
+                                        if bb_ok { theme.ok } else { theme.subtle },
+                                        if bb_ok { theme.ok_soft } else { theme.overlay },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(em(11.0))
+                                    .text_color(theme.subtle)
+                                    .truncate()
+                                    .child(SharedString::from(bb_path.to_owned())),
+                            ),
+                    )
+                    .child(
+                        section_card(theme)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(em(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .child("Blender"),
+                                    )
+                                    .child(badge(
+                                        theme,
+                                        if bl_ok { "Bereit" } else { "Fehlt" },
+                                        if bl_ok { theme.ok } else { theme.subtle },
+                                        if bl_ok { theme.ok_soft } else { theme.overlay },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(em(11.0))
+                                    .text_color(theme.subtle)
+                                    .truncate()
+                                    .child(SharedString::from(bl_path.to_owned())),
+                            ),
+                    ),
+            )),
     )
     .into_any_element()
 }
@@ -830,93 +1012,98 @@ fn render_viewport_area(
                         .child("Render"),
                 ),
         )
-        .child(
-            div()
-                .absolute()
-                .top(em(10.0))
-                .right(em(12.0))
-                .p(em(3.0))
-                .rounded_full()
-                .bg(with_alpha(theme.island, 0.85))
-                .border_1()
-                .border_color(theme.border)
-                .flex()
-                .items_center()
-                .gap(em(2.0))
-                .child(preset_btn("iso", "Iso", theme, cx))
-                .child(preset_btn("front", tr(lang, "Vorne"), theme, cx))
-                .child(preset_btn("side", tr(lang, "Seite"), theme, cx))
-                .child(preset_btn("top", tr(lang, "Oben"), theme, cx))
-                .child(
-                    icon_btn(theme, 26.0)
-                        .id("3d-toggle-grid")
-                        .rounded_full()
-                        .bg(if state.show_grid {
-                            theme.active
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            this.threed.show_grid = !this.threed.show_grid;
-                            cx.notify();
-                        }))
-                        .child(icon(
-                            "grid-3x3",
-                            13.0,
-                            if state.show_grid {
-                                theme.text
+        .when(state.view_mode == ThreeDViewMode::Mesh3D, |stage| {
+            stage.child(
+                div()
+                    .absolute()
+                    .top(em(10.0))
+                    .right(em(12.0))
+                    .p(em(3.0))
+                    .rounded_full()
+                    .bg(with_alpha(theme.island, 0.85))
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .gap(em(2.0))
+                    .child(preset_btn("iso", "Iso", theme, cx))
+                    .child(preset_btn("front", tr(lang, "Vorne"), theme, cx))
+                    .child(preset_btn("side", tr(lang, "Seite"), theme, cx))
+                    .child(preset_btn("top", tr(lang, "Oben"), theme, cx))
+                    .child(
+                        icon_btn(theme, 26.0)
+                            .id("3d-toggle-grid")
+                            .rounded_full()
+                            .tooltip(simple_tooltip(*theme, tr(lang, "Gitter"), None))
+                            .bg(if state.show_grid {
+                                theme.active
                             } else {
-                                theme.subtle
-                            },
-                        )),
-                )
-                .child(
-                    icon_btn(theme, 26.0)
-                        .id("3d-toggle-wire")
-                        .rounded_full()
-                        .bg(if state.wireframe {
-                            theme.active
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            this.threed.wireframe = !this.threed.wireframe;
-                            cx.notify();
-                        }))
-                        .child(icon(
-                            "layers",
-                            13.0,
-                            if state.wireframe {
-                                theme.accent
+                                gpui::transparent_black()
+                            })
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.threed.show_grid = !this.threed.show_grid;
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                "grid-3x3",
+                                13.0,
+                                if state.show_grid {
+                                    theme.text
+                                } else {
+                                    theme.subtle
+                                },
+                            )),
+                    )
+                    .child(
+                        icon_btn(theme, 26.0)
+                            .id("3d-toggle-wire")
+                            .rounded_full()
+                            .tooltip(simple_tooltip(*theme, tr(lang, "Drahtgitter"), None))
+                            .bg(if state.wireframe {
+                                theme.active
                             } else {
-                                theme.subtle
-                            },
-                        )),
-                )
-                .child(
-                    icon_btn(theme, 26.0)
-                        .id("3d-toggle-rot")
-                        .rounded_full()
-                        .bg(if state.auto_rotate {
-                            theme.accent_soft
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            this.threed.auto_rotate = !this.threed.auto_rotate;
-                            cx.notify();
-                        }))
-                        .child(icon(
-                            "rotate-3d",
-                            13.0,
-                            if state.auto_rotate {
-                                theme.accent
+                                gpui::transparent_black()
+                            })
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.threed.wireframe = !this.threed.wireframe;
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                "layers",
+                                13.0,
+                                if state.wireframe {
+                                    theme.accent
+                                } else {
+                                    theme.subtle
+                                },
+                            )),
+                    )
+                    .child(
+                        icon_btn(theme, 26.0)
+                            .id("3d-toggle-rot")
+                            .rounded_full()
+                            .tooltip(simple_tooltip(*theme, "Auto-Rotation", None))
+                            .bg(if state.auto_rotate {
+                                theme.accent_soft
                             } else {
-                                theme.subtle
-                            },
-                        )),
-                ),
-        )
+                                gpui::transparent_black()
+                            })
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.threed.auto_rotate = !this.threed.auto_rotate;
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                "rotate-3d",
+                                13.0,
+                                if state.auto_rotate {
+                                    theme.accent
+                                } else {
+                                    theme.subtle
+                                },
+                            )),
+                    ),
+            )
+        })
         .into_any_element()
 }
 
@@ -927,7 +1114,7 @@ fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
         .active
         .as_ref()
         .and_then(|p| p.render_path.clone())
-        .filter(|p| PathBuf::from(p).is_file());
+        .filter(|p| cached_image_exists(p));
 
     let Some(path) = render_path else {
         return div()

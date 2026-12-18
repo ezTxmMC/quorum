@@ -1,0 +1,559 @@
+use super::QuorumApp;
+use crate::state::{
+    catalog::apply_mode_patch,
+    models::Block,
+    store::{DockPanel, ToastTone},
+};
+use gpui::{ClipboardItem, Context, Image, ImageFormat, KeyDownEvent, Window};
+use serde_json::Value;
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[derive(Clone, Debug)]
+pub struct SlashSuggestion {
+    pub cmd: String,
+    pub desc: String,
+}
+
+pub fn builtin_slash_commands() -> [(&'static str, &'static str); 6] {
+    [
+        ("/new", "Neuen Chat starten"),
+        ("/plan", "Plan-/Review-Modus aktivieren"),
+        ("/effort", "Effort setzen (low | medium | high | max)"),
+        ("/diff", "Git-Änderungen im Dock anzeigen"),
+        ("/compact", "Chat-Verlauf kompaktieren"),
+        ("/clear", "Eingabe und Anhänge leeren"),
+    ]
+}
+
+impl QuorumApp {
+    pub fn slash_suggestions(&self, cx: &Context<Self>) -> Vec<SlashSuggestion> {
+        let text = self.composer.read(cx).text();
+        let trimmed = text.trim_start();
+        if !trimmed.starts_with('/') || trimmed.contains('\n') || trimmed.contains(' ') {
+            return Vec::new();
+        }
+        let needle = trimmed.to_lowercase();
+        let mut out = Vec::new();
+        for (cmd, desc) in builtin_slash_commands() {
+            if cmd.starts_with(&needle) {
+                out.push(SlashSuggestion {
+                    cmd: cmd.to_owned(),
+                    desc: desc.to_owned(),
+                });
+            }
+        }
+        for custom in &self.workspace_slash_cmds {
+            let full = if custom.starts_with('/') {
+                custom.clone()
+            } else {
+                format!("/{custom}")
+            };
+            if full.to_lowercase().starts_with(&needle) && !out.iter().any(|item| item.cmd == full)
+            {
+                out.push(SlashSuggestion {
+                    cmd: full,
+                    desc: "Projekt-Befehl".to_owned(),
+                });
+            }
+        }
+        out.truncate(10);
+        out
+    }
+
+    pub fn on_composer_text_changed(&mut self, text: &str, cx: &mut Context<Self>) {
+        let has_text = !text.trim().is_empty();
+        let char_count = text.chars().count();
+        let mut dirty =
+            self.composer_has_text != has_text || self.composer_char_count != char_count;
+        self.composer_has_text = has_text;
+        self.composer_char_count = char_count;
+
+        let trimmed = text.trim_start();
+        let next_slash =
+            trimmed.starts_with('/') && !trimmed.contains(' ') && !trimmed.contains('\n');
+        if self.composer_slash_open != next_slash {
+            self.composer_slash_open = next_slash;
+            self.composer_slash_idx = 0;
+            dirty = true;
+        } else if next_slash {
+            dirty = true;
+        }
+
+        if let Some(at_query) = active_at_mention_query(text) {
+            let changed_query = !self.composer_at_open || self.composer_at_query != at_query;
+            self.composer_at_open = true;
+            self.composer_at_query = at_query.clone();
+            if changed_query {
+                self.composer_at_idx = 0;
+                self.query_at_mention_files(at_query, cx);
+                dirty = true;
+            }
+        } else if self.composer_at_open {
+            self.composer_at_open = false;
+            self.composer_at_query.clear();
+            self.composer_at_files.clear();
+            dirty = true;
+        }
+
+        if dirty {
+            cx.notify();
+        }
+    }
+
+    fn query_at_mention_files(&mut self, query: String, cx: &mut Context<Self>) {
+        let Some(cwd) = self.store.active_session().map(|s| s.cwd.clone()) else {
+            return;
+        };
+        if cwd.is_empty() {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        let expected_query = query.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    backend.call("fs:files", &[Value::String(cwd), Value::String(query)])
+                })
+                .await;
+            let Ok(val) = res else {
+                return;
+            };
+            let files: Vec<String> = val
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            v.as_str()
+                                .or_else(|| v["path"].as_str())
+                                .map(ToOwned::to_owned)
+                        })
+                        .take(10)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                if app.composer_at_open && app.composer_at_query == expected_query {
+                    app.composer_at_files = files;
+                    app.composer_at_idx = 0;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn intercept_composer_key(
+        &mut self,
+        event: &KeyDownEvent,
+        value: &str,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mods = event.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt {
+            return false;
+        }
+        let key = event.keystroke.key.to_ascii_lowercase();
+
+        if self.composer_slash_open {
+            let suggestions = self.slash_suggestions(cx);
+            if !suggestions.is_empty() {
+                match key.as_str() {
+                    "up" => {
+                        self.composer_slash_idx = (self.composer_slash_idx as isize - 1)
+                            .rem_euclid(suggestions.len() as isize)
+                            as usize;
+                        cx.notify();
+                        return true;
+                    }
+                    "down" => {
+                        self.composer_slash_idx = (self.composer_slash_idx + 1) % suggestions.len();
+                        cx.notify();
+                        return true;
+                    }
+                    "tab" | "enter" if !mods.shift => {
+                        if let Some(chosen) = suggestions.get(self.composer_slash_idx) {
+                            let cmd = chosen.cmd.clone();
+                            self.apply_slash_suggestion_deferred(cmd, window, cx);
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if self.composer_at_open && !self.composer_at_files.is_empty() {
+            let count = self.composer_at_files.len();
+            match key.as_str() {
+                "up" => {
+                    self.composer_at_idx =
+                        (self.composer_at_idx as isize - 1).rem_euclid(count as isize) as usize;
+                    cx.notify();
+                    return true;
+                }
+                "down" => {
+                    self.composer_at_idx = (self.composer_at_idx + 1) % count;
+                    cx.notify();
+                    return true;
+                }
+                "tab" | "enter" if !mods.shift => {
+                    if let Some(file) = self.composer_at_files.get(self.composer_at_idx).cloned() {
+                        self.apply_at_suggestion_deferred(file, window, cx);
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Up/Down prompt history when on the first/last line and empty or already browsing history.
+        if !mods.shift && !self.prompt_history.is_empty() {
+            let on_first_line = !value[..cursor.min(value.len())].contains('\n');
+            let on_last_line = !value[cursor.min(value.len())..].contains('\n');
+            if key == "up"
+                && on_first_line
+                && (value.is_empty() || self.prompt_history_idx.is_some())
+            {
+                let next_idx = match self.prompt_history_idx {
+                    None => {
+                        self.prompt_history_draft = value.to_owned();
+                        self.prompt_history.len() - 1
+                    }
+                    Some(i) => i.saturating_sub(1),
+                };
+                self.prompt_history_idx = Some(next_idx);
+                if let Some(entry) = self.prompt_history.get(next_idx).cloned() {
+                    let composer = self.composer.clone();
+                    window.defer(cx, move |_w, cx| {
+                        composer.update(cx, |i, cx| i.set_text(entry, cx));
+                    });
+                    self.composer_has_text = true;
+                    cx.notify();
+                    return true;
+                }
+            }
+            if key == "down"
+                && on_last_line
+                && let Some(cur_idx) = self.prompt_history_idx
+            {
+                let replacement = if cur_idx + 1 < self.prompt_history.len() {
+                    self.prompt_history_idx = Some(cur_idx + 1);
+                    self.prompt_history[cur_idx + 1].clone()
+                } else {
+                    self.prompt_history_idx = None;
+                    std::mem::take(&mut self.prompt_history_draft)
+                };
+                self.composer_has_text = !replacement.trim().is_empty();
+                let composer = self.composer.clone();
+                window.defer(cx, move |_w, cx| {
+                    composer.update(cx, |i, cx| i.set_text(replacement, cx));
+                });
+                cx.notify();
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub fn apply_slash_suggestion(&mut self, cmd: String, cx: &mut Context<Self>) {
+        self.composer_slash_open = false;
+        self.composer_slash_idx = 0;
+        let next = if cmd == "/effort" {
+            format!("{cmd} ")
+        } else {
+            cmd
+        };
+        self.composer_has_text = !next.trim().is_empty();
+        self.composer_char_count = next.chars().count();
+        self.composer.update(cx, |i, cx| i.set_text(next, cx));
+        cx.notify();
+    }
+
+    fn apply_slash_suggestion_deferred(
+        &mut self,
+        cmd: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        window.defer(cx, move |_win, cx| {
+            let _ = weak.update(cx, |app, cx| app.apply_slash_suggestion(cmd, cx));
+        });
+    }
+
+    pub fn apply_at_suggestion(&mut self, file: String, cx: &mut Context<Self>) {
+        self.composer_at_open = false;
+        self.composer_at_idx = 0;
+        self.composer_at_query.clear();
+        self.composer_at_files.clear();
+        let current = self.composer.read(cx).text().to_owned();
+        let replaced = if let Some(pos) = current.rfind('@') {
+            format!("{}@{file} ", &current[..pos])
+        } else {
+            format!("{current}@{file} ")
+        };
+        self.composer_has_text = !replaced.trim().is_empty();
+        self.composer_char_count = replaced.chars().count();
+        self.composer.update(cx, |i, cx| i.set_text(replaced, cx));
+        cx.notify();
+    }
+
+    fn apply_at_suggestion_deferred(
+        &mut self,
+        file: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        window.defer(cx, move |_win, cx| {
+            let _ = weak.update(cx, |app, cx| app.apply_at_suggestion(file, cx));
+        });
+    }
+
+    pub fn attach_pasted_image(&mut self, image: &Image, cx: &mut Context<Self>) {
+        let ext = match image.format() {
+            ImageFormat::Png => "png",
+            ImageFormat::Jpeg => "jpg",
+            ImageFormat::Webp => "webp",
+            ImageFormat::Gif => "gif",
+            _ => "png",
+        };
+        let dir = std::env::temp_dir().join("quorum-clipboard");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let path = dir.join(format!("paste-{}.{ext}", Uuid::new_v4()));
+        if let Err(err) = std::fs::write(&path, image.bytes()) {
+            self.set_toast_tone(
+                format!("Zwischenablage-Bild fehlgeschlagen: {err}"),
+                ToastTone::Bad,
+                cx,
+            );
+            return;
+        }
+        if let Some(path_str) = path.to_str() {
+            self.attachments.push(path_str.to_owned());
+            self.set_toast_tone("Bild aus Zwischenablage angehängt.", ToastTone::Ok, cx);
+        }
+    }
+
+    pub fn attach_external_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        let mut added = 0usize;
+        for p in paths {
+            if p.is_file()
+                && let Some(s) = p.to_str()
+                && !self.attachments.iter().any(|existing| existing == s)
+            {
+                self.attachments.push(s.to_owned());
+                added += 1;
+            }
+        }
+        if added > 0 {
+            let msg = if added == 1 {
+                "1 Datei angehängt.".to_owned()
+            } else {
+                format!("{added} Dateien angehängt.")
+            };
+            self.set_toast_tone(msg, ToastTone::Ok, cx);
+        }
+    }
+
+    pub(super) fn try_slash_command(&mut self, raw: &str, cx: &mut Context<Self>) -> Option<bool> {
+        if !raw.starts_with('/') {
+            return None;
+        }
+        let mut parts = raw.split_whitespace();
+        let cmd = parts.next()?;
+        let arg = parts.next().unwrap_or_default();
+        match cmd {
+            "/new" => {
+                self.new_chat(None, None, cx);
+                Some(true)
+            }
+            "/plan" => {
+                if let Some(prov) = self.store.active_session().map(|s| s.provider.clone()) {
+                    let target = if prov == "antigravity" {
+                        "review"
+                    } else {
+                        "plan"
+                    };
+                    self.store.update_active_options(|opts| {
+                        apply_mode_patch(&prov, target, opts);
+                    });
+                    self.set_toast_tone("Plan-Modus aktiviert.", ToastTone::Ok, cx);
+                }
+                Some(true)
+            }
+            "/effort" => {
+                if arg.is_empty() {
+                    self.set_toast_tone(
+                        "Nutzung: /effort low | medium | high | max",
+                        ToastTone::Info,
+                        cx,
+                    );
+                    return Some(true);
+                }
+                let next = arg.to_owned();
+                self.store.update_active_options(|opts| {
+                    opts.effort = Some(next);
+                });
+                self.set_toast_tone(format!("Effort gesetzt: {arg}"), ToastTone::Ok, cx);
+                Some(true)
+            }
+            "/diff" => {
+                self.toggle_dock(DockPanel::Changes, cx);
+                Some(true)
+            }
+            "/compact" => {
+                self.compact_active_chat(cx);
+                Some(true)
+            }
+            "/clear" => {
+                self.attachments.clear();
+                self.composer.update(cx, |i, cx| i.clear(cx));
+                self.composer_has_text = false;
+                self.composer_char_count = 0;
+                self.set_toast_tone("Eingabe geleert.", ToastTone::Info, cx);
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn copy_message_text(&mut self, session_id: &str, msg_id: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.store.data.sessions.iter().find(|s| s.id == session_id) else {
+            return;
+        };
+        let Some(msg) = session.messages.iter().find(|m| m.id == msg_id) else {
+            return;
+        };
+        let text = extract_message_plain_text(msg);
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.set_toast_tone("Nachricht kopiert.", ToastTone::Ok, cx);
+    }
+
+    pub fn regenerate_message(&mut self, session_id: &str, msg_id: &str, cx: &mut Context<Self>) {
+        if self.store.is_session_running(session_id) {
+            self.set_toast_tone("Aktiver Lauf läuft noch.", ToastTone::Warn, cx);
+            return;
+        }
+        let prompt = {
+            let Some(session) = self
+                .store
+                .data
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+            else {
+                return;
+            };
+            let Some(pos) = session.messages.iter().position(|m| m.id == msg_id) else {
+                return;
+            };
+            let user_pos = (0..pos)
+                .rev()
+                .find(|&idx| session.messages[idx].role == "user");
+            let Some(u_idx) = user_pos else {
+                return;
+            };
+            let prompt_text = extract_message_plain_text(&session.messages[u_idx]);
+            if prompt_text.is_empty() {
+                return;
+            }
+            // Drop from the user message onward so prepare_send re-creates the turn cleanly.
+            session.messages.truncate(u_idx);
+            session.provider_sessions.clear();
+            prompt_text
+        };
+        self.store.mark_sessions_dirty();
+        self.send_to_session(session_id, prompt, Vec::new(), cx);
+    }
+
+    pub fn edit_user_message(
+        &mut self,
+        session_id: &str,
+        msg_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = {
+            let Some(session) = self.store.data.sessions.iter().find(|s| s.id == session_id) else {
+                return;
+            };
+            let Some(msg) = session.messages.iter().find(|m| m.id == msg_id) else {
+                return;
+            };
+            extract_message_plain_text(msg)
+        };
+        if prompt.is_empty() {
+            return;
+        }
+        self.composer_has_text = true;
+        self.composer_char_count = prompt.chars().count();
+        self.composer.update(cx, |i, cx| i.set_text(prompt, cx));
+        self.focus_composer(window, cx);
+        self.set_toast_tone("Nachricht in Eingabe geladen.", ToastTone::Info, cx);
+    }
+
+    pub fn delete_chat_message(&mut self, session_id: &str, msg_id: &str, cx: &mut Context<Self>) {
+        if self.store.delete_message(session_id, msg_id) {
+            self.set_toast_tone("Nachricht entfernt.", ToastTone::Info, cx);
+        }
+    }
+
+    pub fn export_active_chat_markdown(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.store.active_session() else {
+            return;
+        };
+        let mut out = format!("# {}\n\n", session.title);
+        for msg in &session.messages {
+            let role = if msg.role == "user" {
+                "## User"
+            } else {
+                "## Assistant"
+            };
+            out.push_str(role);
+            out.push_str("\n\n");
+            let body = extract_message_plain_text(msg);
+            out.push_str(&body);
+            out.push_str("\n\n");
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(out));
+        self.set_toast_tone("Chat als Markdown kopiert.", ToastTone::Ok, cx);
+    }
+}
+
+pub fn extract_message_plain_text(msg: &crate::state::models::Message) -> String {
+    let mut parts = Vec::new();
+    for block in &msg.blocks {
+        match block {
+            Block::Text { text } | Block::Inject { text } if !text.trim().is_empty() => {
+                parts.push(text.as_str());
+            }
+            _ => {}
+        }
+    }
+    if parts.is_empty()
+        && let Some(err) = &msg.error
+    {
+        return err.clone();
+    }
+    parts.join("\n\n")
+}
+
+fn active_at_mention_query(text: &str) -> Option<String> {
+    let last_token = text.split_whitespace().last()?;
+    let query = last_token.strip_prefix('@')?;
+    if text.ends_with(char::is_whitespace) || query.contains('\n') {
+        return None;
+    }
+    Some(query.to_owned())
+}

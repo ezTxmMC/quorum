@@ -3,7 +3,8 @@ use crate::i18n::Lang;
 use crate::state::{
     catalog::{PROVIDER_ORDER, ordered_providers},
     models::{ProviderStatus, UsageReport},
-    store::{SettingsTab, now_ms},
+    queue::event_channel,
+    store::{SettingsTab, ToastTone, now_ms},
     usage::{merge_known_meters, run_cli_usage_probe_blocking},
 };
 use crate::theme::{Theme, ThemeMode};
@@ -18,6 +19,8 @@ use uuid::Uuid;
 
 impl QuorumApp {
     pub fn detect_providers(&mut self, cx: &mut Context<Self>) {
+        self.providers_detecting = PROVIDER_ORDER.len();
+        cx.notify();
         for pid in PROVIDER_ORDER {
             let backend = Arc::clone(&self.backend);
             let id = pid.to_owned();
@@ -31,16 +34,18 @@ impl QuorumApp {
                         Ok::<(String, ProviderStatus), String>((id, st))
                     })
                     .await;
-                if let Ok((id, st)) = res {
-                    let _ = this.update(cx, |app, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    app.providers_detecting = app.providers_detecting.saturating_sub(1);
+                    if let Ok((id, st)) = res {
                         let installed = st.installed;
                         app.store.statuses.insert(id.clone(), st);
+                        app.store.remote_rev = app.store.remote_rev.wrapping_add(1);
                         if installed && app.store.settings_tab == Some(SettingsTab::Usage) {
                             app.refresh_limits_if_stale(&id, cx);
                         }
-                        cx.notify();
-                    });
-                }
+                    }
+                    cx.notify();
+                });
             })
             .detach();
         }
@@ -68,7 +73,7 @@ impl QuorumApp {
 
     pub fn set_theme_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         self.store.data.settings.theme = mode.to_owned();
-        self.store.dirty_profile = true;
+        self.store.mark_settings_dirty();
         let tm = if mode == "light" {
             ThemeMode::Light
         } else {
@@ -81,7 +86,7 @@ impl QuorumApp {
 
     pub fn set_accent(&mut self, hex: &str, cx: &mut Context<Self>) {
         self.store.data.settings.accent = hex.to_owned();
-        self.store.dirty_profile = true;
+        self.store.mark_settings_dirty();
         self.theme = Theme::build(self.theme.mode, hex);
         self.propagate_theme_to_inputs(cx);
         cx.notify();
@@ -90,7 +95,7 @@ impl QuorumApp {
     pub fn set_language(&mut self, lang: Lang, cx: &mut Context<Self>) {
         self.lang = lang;
         self.store.data.settings.language = lang.code().to_owned();
-        self.store.dirty_profile = true;
+        self.store.mark_settings_dirty();
         cx.notify();
     }
 
@@ -107,7 +112,7 @@ impl QuorumApp {
             .min(order.len().saturating_sub(1));
         order.swap(pos, target);
         self.store.data.settings.provider_order = order;
-        self.store.dirty_profile = true;
+        self.store.mark_settings_dirty();
         cx.notify();
     }
 
@@ -117,8 +122,16 @@ impl QuorumApp {
             list.remove(pos);
         } else {
             list.push(pid.to_owned());
+            if self.store.data.settings.default_provider == pid {
+                let next_default = ordered_providers(&self.store.data.settings.provider_order)
+                    .into_iter()
+                    .find(|candidate| !list.iter().any(|d| d == candidate));
+                if let Some(fallback) = next_default {
+                    self.store.data.settings.default_provider = fallback.to_owned();
+                }
+            }
         }
-        self.store.dirty_profile = true;
+        self.store.mark_settings_dirty();
         cx.notify();
     }
 
@@ -127,6 +140,7 @@ impl QuorumApp {
             return;
         }
         self.usage_loading = true;
+        self.usage_error = None;
         self.limits_last_tried
             .insert("codex".to_owned(), Instant::now());
         let backend = Arc::clone(&self.backend);
@@ -137,13 +151,23 @@ impl QuorumApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.usage_loading = false;
-                if let Ok(val) = res
-                    && let Ok(report) = serde_json::from_value::<UsageReport>(val)
-                {
-                    if report.codex_limits.is_some() {
-                        app.store.codex_limits_at = now_ms();
+                match res {
+                    Ok(val) => match serde_json::from_value::<UsageReport>(val) {
+                        Ok(report) => {
+                            if report.codex_limits.is_some() {
+                                app.store.codex_limits_at = now_ms();
+                            }
+                            app.store.usage_report = Some(report);
+                            app.store.usage_report_rev = app.store.usage_report_rev.wrapping_add(1);
+                            app.usage_error = None;
+                        }
+                        Err(err) => {
+                            app.usage_error = Some(err.to_string());
+                        }
+                    },
+                    Err(err) => {
+                        app.usage_error = Some(err);
                     }
-                    app.store.usage_report = Some(report);
                 }
                 cx.notify();
             });
@@ -159,10 +183,9 @@ impl QuorumApp {
         if self.store.cli_usage_busy.contains(provider) {
             return;
         }
-        let Some(status) = self.store.statuses.get(provider) else {
-            return;
-        };
-        if !status.installed {
+        if let Some(status) = self.store.statuses.get(provider)
+            && !status.installed
+        {
             self.limits_last_tried
                 .insert(provider.to_owned(), Instant::now());
             return;
@@ -183,16 +206,25 @@ impl QuorumApp {
         let probes_ref = Arc::clone(&self.usage_probes);
         let probe_id_cleanup = probe_id.clone();
 
+        // Run blocking PTY probe on a dedicated OS thread instead of pinning a GPUI executor worker.
+        let (done_tx, done_rx) = event_channel();
+        let _ = std::thread::Builder::new()
+            .name(format!("quorum-probe-{prov}"))
+            .spawn(move || {
+                let res = run_cli_usage_probe_blocking(backend, probe_id, prov, cwd, buf);
+                done_tx.send(res);
+            });
+
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    run_cli_usage_probe_blocking(backend, probe_id, prov.clone(), cwd, buf)
-                })
-                .await;
+            let Some(mut results) = done_rx.recv_batch().await else {
+                return;
+            };
             if let Ok(mut probes) = probes_ref.lock() {
                 probes.remove(&probe_id_cleanup);
             }
+            let Some(result) = results.pop() else {
+                return;
+            };
             let _ = this.update(cx, |app, cx| {
                 let prov_key = result.provider.clone();
                 app.store.cli_usage_busy.remove(&prov_key);
@@ -202,6 +234,7 @@ impl QuorumApp {
                 let had_ok = app.store.cli_usage.get(&prov_key).is_some_and(|c| c.ok);
                 if merged.ok || !had_ok {
                     app.store.cli_usage.insert(prov_key, merged);
+                    app.store.remote_rev = app.store.remote_rev.wrapping_add(1);
                 }
                 cx.notify();
             });
@@ -212,8 +245,8 @@ impl QuorumApp {
 
     pub fn refresh_limits_if_stale(&mut self, provider: &str, cx: &mut Context<Self>) {
         let interval = match provider {
-            "codex" => Duration::from_secs(10),
-            "claude" | "antigravity" | "kimi" => Duration::from_secs(60),
+            "codex" => Duration::from_secs(30),
+            "claude" | "antigravity" | "kimi" => Duration::from_secs(90),
             _ => return,
         };
         let stale = self
@@ -243,12 +276,23 @@ impl QuorumApp {
         self.store.updater.status = "idle".to_owned();
         self.store.updater.error = None;
         self.store.updater.progress = None;
-        self.store.mark_dirty();
+        self.store.mark_settings_dirty();
         let ch = channel.to_owned();
         let backend = Arc::clone(&self.backend);
-        std::thread::spawn(move || {
-            let _ = backend.call("update:setChannel", &[Value::String(ch)]);
-        });
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("update:setChannel", &[Value::String(ch)]) })
+                .await;
+            if let Err(err) = res {
+                let _ = this.update(cx, |app, cx| {
+                    app.store.updater.error = Some(err);
+                    app.store.updater.status = "error".to_owned();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -273,6 +317,9 @@ impl QuorumApp {
                         if let Some(ver) = val["latestVersion"].as_str() {
                             app.store.updater.latest_version = Some(ver.to_owned());
                         }
+                        if let Some(notes) = val["notes"].as_str() {
+                            app.store.updater.notes = Some(notes.to_owned());
+                        }
                     }
                     Err(err) => {
                         app.store.updater.error = Some(err);
@@ -287,18 +334,66 @@ impl QuorumApp {
     }
 
     pub fn download_update(&mut self, cx: &mut Context<Self>) {
-        let backend = Arc::clone(&self.backend);
-        std::thread::spawn(move || {
-            let _ = backend.call("update:download", &[]);
-        });
         self.store.updater.status = "downloading".to_owned();
+        self.store.updater.error = None;
+        self.store.updater.progress = Some(0.0);
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("update:download", &[]) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(val) => {
+                        if let Some(st) = val["status"].as_str() {
+                            app.store.updater.status = st.to_owned();
+                        }
+                        if val["status"].as_str() == Some("ready") {
+                            app.store.updater.progress = Some(100.0);
+                            app.set_toast_tone(
+                                "Update bereit zur Installation.",
+                                ToastTone::Ok,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        app.store.updater.error = Some(err.clone());
+                        app.store.updater.status = "error".to_owned();
+                        app.set_toast_tone(err, ToastTone::Bad, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
-    pub fn install_update(&mut self, _cx: &mut Context<Self>) {
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
-        std::thread::spawn(move || {
-            let _ = backend.call("update:install", &[]);
-        });
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.call("update:install", &[]) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(val) => {
+                    if let Some(msg) = val["message"].as_str() {
+                        app.set_toast_tone(msg.to_owned(), ToastTone::Info, cx);
+                    }
+                    if val["openedUrl"].as_str().is_some() {
+                        app.store.updater.status = "available".to_owned();
+                    }
+                }
+                Err(err) => {
+                    app.store.updater.error = Some(err.clone());
+                    app.store.updater.status = "error".to_owned();
+                    app.set_toast_tone(err, ToastTone::Bad, cx);
+                }
+            });
+        })
+        .detach();
     }
 }

@@ -132,24 +132,28 @@ pub fn resolve_terminal_theme(theme_id: Option<&str>, app_theme: &Theme) -> Reso
 }
 
 pub fn terminal_font(raw: Option<&str>) -> Font {
-    let primary = primary_terminal_font(raw);
-    let fallbacks = FontFallbacks::from_fonts(vec![
-        "Symbols Nerd Font Mono".to_owned(),
-        "Symbols Nerd Font".to_owned(),
-        "JetBrainsMono Nerd Font Mono".to_owned(),
-        "JetBrainsMono Nerd Font".to_owned(),
-        "FiraCode Nerd Font Mono".to_owned(),
-        "FiraCode Nerd Font".to_owned(),
-        "CaskaydiaMono Nerd Font Mono".to_owned(),
-        "CaskaydiaCove Nerd Font Mono".to_owned(),
-        "MesloLGS Nerd Font Mono".to_owned(),
-        "Hack Nerd Font Mono".to_owned(),
-        "Noto Sans Symbols 2".to_owned(),
-        "Noto Sans Symbols".to_owned(),
-        "Noto Color Emoji".to_owned(),
-    ]);
+    static FALLBACKS: std::sync::OnceLock<FontFallbacks> = std::sync::OnceLock::new();
+    let fallbacks = FALLBACKS
+        .get_or_init(|| {
+            FontFallbacks::from_fonts(vec![
+                "Symbols Nerd Font Mono".to_owned(),
+                "Symbols Nerd Font".to_owned(),
+                "JetBrainsMono Nerd Font Mono".to_owned(),
+                "JetBrainsMono Nerd Font".to_owned(),
+                "FiraCode Nerd Font Mono".to_owned(),
+                "FiraCode Nerd Font".to_owned(),
+                "CaskaydiaMono Nerd Font Mono".to_owned(),
+                "CaskaydiaCove Nerd Font Mono".to_owned(),
+                "MesloLGS Nerd Font Mono".to_owned(),
+                "Hack Nerd Font Mono".to_owned(),
+                "Noto Sans Symbols 2".to_owned(),
+                "Noto Sans Symbols".to_owned(),
+                "Noto Color Emoji".to_owned(),
+            ])
+        })
+        .clone();
     Font {
-        family: SharedString::from(primary),
+        family: SharedString::from(primary_terminal_font(raw)),
         fallbacks: Some(fallbacks),
         ..Default::default()
     }
@@ -394,6 +398,15 @@ impl AnsiTerminalBuffer {
             lines.push(row_to_trimmed_string(row));
         }
         lines.join("\n")
+    }
+
+    pub fn clear_scrollback_and_screen(&mut self) {
+        self.scrollback.clear();
+        for row in &mut self.screen {
+            row.fill(Cell::default());
+        }
+        self.cursor_row = 0;
+        self.cursor_col = 0;
     }
 
     pub fn visible_lines(&self, max_lines: usize) -> Vec<StyledLine> {

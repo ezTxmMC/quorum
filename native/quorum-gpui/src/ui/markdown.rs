@@ -4,18 +4,64 @@ use crate::theme::{Theme, em, with_alpha};
 use crate::ui::icons::icon;
 use crate::ui::motion::spinning_icon;
 use crate::ui::primitives::badge;
-use gpui::{AnyElement, ClipboardItem, FontWeight, SharedString, div, img, prelude::*, px};
+use gpui::{
+    AnyElement, ClipboardItem, FontStyle, FontWeight, HighlightStyle, InteractiveText,
+    SharedString, StrikethroughStyle, StyledText, UnderlineStyle, div, img, prelude::*, px,
+};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-const MAX_MD_CACHE_ENTRIES: usize = 4096;
+const MAX_MD_CACHE_ENTRIES: usize = 2048;
+const MAX_IMAGE_CACHE_ENTRIES: usize = 256;
+const COPY_FLASH_DURATION: Duration = Duration::from_millis(1800);
 
-type MdCacheMap = HashMap<(usize, u64), Arc<Vec<MdNode>>>;
+type MdCacheKey = (usize, u64);
+
+struct BoundedMdCache {
+    map: HashMap<MdCacheKey, (String, Arc<Vec<MdNode>>)>,
+    order: VecDeque<MdCacheKey>,
+}
+
+impl BoundedMdCache {
+    fn new() -> Self {
+        Self {
+            map: HashMap::with_capacity(64),
+            order: VecDeque::with_capacity(64),
+        }
+    }
+
+    fn get(&self, key: MdCacheKey, input: &str) -> Option<Arc<Vec<MdNode>>> {
+        let (stored, nodes) = self.map.get(&key)?;
+        if stored == input {
+            return Some(Arc::clone(nodes));
+        }
+        None
+    }
+
+    fn insert(&mut self, key: MdCacheKey, input: String, nodes: Arc<Vec<MdNode>>) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.map.entry(key) {
+            entry.insert((input, nodes));
+            return;
+        }
+        if self.order.len() >= MAX_MD_CACHE_ENTRIES
+            && let Some(evicted) = self.order.pop_front()
+        {
+            self.map.remove(&evicted);
+        }
+        self.order.push_back(key);
+        self.map.insert(key, (input, nodes));
+    }
+}
 
 thread_local! {
-    static MD_CACHE: RefCell<MdCacheMap> = RefCell::new(HashMap::with_capacity(64));
+    static MD_CACHE: RefCell<BoundedMdCache> = RefCell::new(BoundedMdCache::new());
+    static LIVE_MD_CACHE: RefCell<Option<(String, Arc<Vec<MdNode>>)>> = const { RefCell::new(None) };
+    static IMAGE_EXISTS_CACHE: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::with_capacity(32));
+    static COPIED_FLASH: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::with_capacity(16));
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -27,47 +73,123 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn cached_markdown(input: &str) -> Arc<Vec<MdNode>> {
+fn cached_markdown(input: &str, live: bool) -> Arc<Vec<MdNode>> {
+    if live {
+        if let Some(hit) = LIVE_MD_CACHE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .filter(|(cached, _)| cached == input)
+                .map(|(_, nodes)| Arc::clone(nodes))
+        }) {
+            return hit;
+        }
+        let parsed = Arc::new(parse_markdown(input));
+        LIVE_MD_CACHE.with(|cell| {
+            *cell.borrow_mut() = Some((input.to_owned(), Arc::clone(&parsed)));
+        });
+        return parsed;
+    }
+
     let key = (input.len(), fnv1a_64(input.as_bytes()));
-    if let Some(hit) = MD_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+    if let Some(hit) = MD_CACHE.with(|cache| cache.borrow().get(key, input)) {
         return hit;
     }
     let parsed = Arc::new(parse_markdown(input));
     MD_CACHE.with(|cache| {
-        let mut map = cache.borrow_mut();
-        if map.len() >= MAX_MD_CACHE_ENTRIES {
-            map.clear();
-        }
-        map.insert(key, Arc::clone(&parsed));
+        cache
+            .borrow_mut()
+            .insert(key, input.to_owned(), Arc::clone(&parsed));
     });
     parsed
+}
+
+pub fn cached_image_exists(path: &str) -> bool {
+    if let Some(exists) = IMAGE_EXISTS_CACHE.with(|cache| cache.borrow().get(path).copied()) {
+        return exists;
+    }
+    let exists = PathBuf::from(path).is_file();
+    IMAGE_EXISTS_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= MAX_IMAGE_CACHE_ENTRIES {
+            map.clear();
+        }
+        map.insert(path.to_owned(), exists);
+    });
+    exists
+}
+
+pub fn mark_copied_flash(key: String) {
+    COPIED_FLASH.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let now = Instant::now();
+        map.retain(|_, ts| now.duration_since(*ts) < COPY_FLASH_DURATION);
+        map.insert(key, now);
+    });
+}
+
+pub fn is_copied_flash_active(key: &str) -> bool {
+    COPIED_FLASH.with(|cell| {
+        cell.borrow()
+            .get(key)
+            .is_some_and(|ts| ts.elapsed() < COPY_FLASH_DURATION)
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineKind {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    Link,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedInline {
+    pub text: SharedString,
+    pub spans: Vec<(Range<usize>, InlineKind)>,
+    pub links: Vec<(Range<usize>, SharedString)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeTokenKind {
+    Keyword,
+    String,
+    Comment,
+    Number,
+    TypeName,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeToken {
+    pub range: Range<usize>,
+    pub kind: CodeTokenKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MdNode {
     Heading {
         level: u8,
-        text: String,
+        inline: ParsedInline,
     },
-    Paragraph(String),
+    Paragraph(ParsedInline),
     CodeBlock {
-        lang: String,
-        code: String,
+        lang: SharedString,
+        code: SharedString,
+        tokens: Vec<CodeToken>,
     },
     ListItem {
         ordered: bool,
         index: usize,
-        text: String,
+        indent: usize,
+        inline: ParsedInline,
     },
-    Quote(String),
+    Quote(Vec<ParsedInline>),
+    Table {
+        headers: Vec<ParsedInline>,
+        rows: Vec<Vec<ParsedInline>>,
+    },
     Rule,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum InlineRun {
-    Plain(String),
-    Bold(String),
-    Code(String),
 }
 
 pub fn parse_markdown(input: &str) -> Vec<MdNode> {
@@ -79,7 +201,7 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
         if buf.is_empty() {
             return;
         }
-        out.push(MdNode::Paragraph(buf.join("\n")));
+        out.push(MdNode::Paragraph(parse_inline(&buf.join("\n"))));
         buf.clear();
     };
 
@@ -94,9 +216,13 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
                 }
                 code_lines.push(next_line);
             }
+            let lang_str = fence_lang.trim();
+            let code_str = code_lines.join("\n");
+            let tokens = tokenize_code(&code_str, lang_str);
             nodes.push(MdNode::CodeBlock {
-                lang: fence_lang.trim().to_owned(),
-                code: code_lines.join("\n"),
+                lang: SharedString::from(lang_str.to_owned()),
+                code: SharedString::from(code_str),
+                tokens,
             });
             continue;
         }
@@ -106,42 +232,68 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
             continue;
         }
 
-        if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+        if is_horizontal_rule(trimmed) {
             flush_para(&mut para, &mut nodes);
             nodes.push(MdNode::Rule);
             continue;
         }
 
-        if let Some(rest) = trimmed.strip_prefix("### ") {
+        if let Some((level, rest)) = parse_heading_line(trimmed) {
             flush_para(&mut para, &mut nodes);
             nodes.push(MdNode::Heading {
-                level: 3,
-                text: rest.to_owned(),
-            });
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("## ") {
-            flush_para(&mut para, &mut nodes);
-            nodes.push(MdNode::Heading {
-                level: 2,
-                text: rest.to_owned(),
-            });
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("# ") {
-            flush_para(&mut para, &mut nodes);
-            nodes.push(MdNode::Heading {
-                level: 1,
-                text: rest.to_owned(),
+                level,
+                inline: parse_inline(rest),
             });
             continue;
         }
 
-        if let Some(rest) = trimmed.strip_prefix("> ") {
+        if let Some(rest) = strip_blockquote_prefix(trimmed) {
             flush_para(&mut para, &mut nodes);
-            nodes.push(MdNode::Quote(rest.to_owned()));
+            let mut quote_lines = vec![parse_inline(rest)];
+            while let Some(peeked) = lines.peek() {
+                let Some(next_rest) = strip_blockquote_prefix(peeked.trim()) else {
+                    break;
+                };
+                quote_lines.push(parse_inline(next_rest));
+                lines.next();
+            }
+            nodes.push(MdNode::Quote(quote_lines));
             continue;
         }
+
+        if looks_like_table_row(trimmed)
+            && lines
+                .peek()
+                .is_some_and(|next| is_table_separator(next.trim()))
+        {
+            flush_para(&mut para, &mut nodes);
+            let headers = split_table_cells(trimmed)
+                .into_iter()
+                .map(|c| parse_inline(&c))
+                .collect::<Vec<_>>();
+            lines.next(); // Consume separator line.
+            let mut rows = Vec::new();
+            while let Some(peeked) = lines.peek() {
+                let row_trimmed = peeked.trim();
+                if row_trimmed.is_empty() || !looks_like_table_row(row_trimmed) {
+                    break;
+                }
+                let cells = split_table_cells(row_trimmed)
+                    .into_iter()
+                    .map(|c| parse_inline(&c))
+                    .collect::<Vec<_>>();
+                rows.push(cells);
+                lines.next();
+            }
+            nodes.push(MdNode::Table { headers, rows });
+            continue;
+        }
+
+        let leading_spaces = raw_line
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .fold(0usize, |acc, c| acc + if c == '\t' { 2 } else { 1 });
+        let indent = (leading_spaces / 2).min(4);
 
         if let Some(rest) = trimmed
             .strip_prefix("- ")
@@ -152,7 +304,8 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
             nodes.push(MdNode::ListItem {
                 ordered: false,
                 index: 0,
-                text: rest.to_owned(),
+                indent,
+                inline: parse_inline(rest),
             });
             continue;
         }
@@ -166,7 +319,8 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
             nodes.push(MdNode::ListItem {
                 ordered: true,
                 index,
-                text: rest.to_owned(),
+                indent,
+                inline: parse_inline(rest),
             });
             continue;
         }
@@ -178,95 +332,659 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
     nodes
 }
 
-fn parse_inline(text: &str) -> Vec<InlineRun> {
-    let mut runs = Vec::new();
-    let mut rest = text;
-    let mut plain = String::new();
-
-    let flush_plain = |buf: &mut String, out: &mut Vec<InlineRun>| {
-        if !buf.is_empty() {
-            out.push(InlineRun::Plain(std::mem::take(buf)));
-        }
+fn is_horizontal_rule(trimmed: &str) -> bool {
+    if trimmed.len() < 3 {
+        return false;
+    }
+    let Some(first) = trimmed.chars().next() else {
+        return false;
     };
+    matches!(first, '-' | '*' | '_') && trimmed.chars().all(|c| c == first || c == ' ')
+}
+
+fn parse_heading_line(trimmed: &str) -> Option<(u8, &str)> {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = trimmed.get(hashes..)?.strip_prefix(' ')?;
+    Some((hashes as u8, rest.trim()))
+}
+
+fn strip_blockquote_prefix(trimmed: &str) -> Option<&str> {
+    trimmed
+        .strip_prefix("> ")
+        .or_else(|| (trimmed == ">").then_some(""))
+}
+
+fn looks_like_table_row(trimmed: &str) -> bool {
+    trimmed.contains('|') && trimmed.len() >= 3
+}
+
+fn is_table_separator(trimmed: &str) -> bool {
+    if !trimmed.contains('|') || !trimmed.contains('-') {
+        return false;
+    }
+    trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+}
+
+fn split_table_cells(row: &str) -> Vec<String> {
+    let trimmed = row.trim().trim_start_matches('|').trim_end_matches('|');
+    trimmed
+        .split('|')
+        .map(|cell| cell.trim().to_owned())
+        .collect()
+}
+
+pub fn parse_inline(input: &str) -> ParsedInline {
+    let mut text = String::with_capacity(input.len());
+    let mut spans = Vec::new();
+    let mut links = Vec::new();
+    let mut rest = input;
 
     while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix('`')
             && let Some(end) = after.find('`')
+            && end > 0
         {
-            flush_plain(&mut plain, &mut runs);
-            runs.push(InlineRun::Code(after[..end].to_owned()));
+            let start = text.len();
+            text.push_str(&after[..end]);
+            spans.push((start..text.len(), InlineKind::Code));
             rest = &after[end + 1..];
+            continue;
+        }
+        if let Some((label, url, consumed)) = parse_md_link(rest) {
+            let start = text.len();
+            text.push_str(label);
+            let range = start..text.len();
+            spans.push((range.clone(), InlineKind::Link));
+            links.push((range, SharedString::from(url.to_owned())));
+            rest = &rest[consumed..];
+            continue;
+        }
+        if let Some((url, consumed)) = parse_bare_url(rest) {
+            let start = text.len();
+            text.push_str(url);
+            let range = start..text.len();
+            spans.push((range.clone(), InlineKind::Link));
+            links.push((range, SharedString::from(url.to_owned())));
+            rest = &rest[consumed..];
             continue;
         }
         if let Some(after) = rest.strip_prefix("**")
             && let Some(end) = after.find("**")
+            && end > 0
         {
-            flush_plain(&mut plain, &mut runs);
-            runs.push(InlineRun::Bold(after[..end].to_owned()));
+            let start = text.len();
+            text.push_str(&after[..end]);
+            spans.push((start..text.len(), InlineKind::Bold));
             rest = &after[end + 2..];
             continue;
         }
+        if let Some(after) = rest.strip_prefix("~~")
+            && let Some(end) = after.find("~~")
+            && end > 0
+        {
+            let start = text.len();
+            text.push_str(&after[..end]);
+            spans.push((start..text.len(), InlineKind::Strike));
+            rest = &after[end + 2..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('*')
+            && !after.starts_with('*')
+            && !after.starts_with(' ')
+            && let Some(end) = after.find('*')
+            && end > 0
+            && !after[..end].ends_with(' ')
+        {
+            let start = text.len();
+            text.push_str(&after[..end]);
+            spans.push((start..text.len(), InlineKind::Italic));
+            rest = &after[end + 1..];
+            continue;
+        }
         if let Some(ch) = rest.chars().next() {
-            plain.push(ch);
+            text.push(ch);
             rest = &rest[ch.len_utf8()..];
         }
     }
 
-    flush_plain(&mut plain, &mut runs);
-    runs
+    ParsedInline {
+        text: SharedString::from(text),
+        spans,
+        links,
+    }
 }
 
-fn render_inline(theme: &Theme, text: &str) -> AnyElement {
-    let runs = parse_inline(text);
-    if runs.len() == 1
-        && let InlineRun::Plain(s) = &runs[0]
-    {
-        return div()
-            .w_full()
-            .text_size(em(14.0))
-            .line_height(em(23.0))
-            .text_color(theme.text)
-            .child(SharedString::from(s.clone()))
-            .into_any_element();
+fn parse_md_link(input: &str) -> Option<(&str, &str, usize)> {
+    let after_open = input.strip_prefix('[')?;
+    let close_bracket = after_open.find("](")?;
+    let label = &after_open[..close_bracket];
+    if label.is_empty() || label.contains('\n') {
+        return None;
     }
+    let after_paren = &after_open[close_bracket + 2..];
+    let close_paren = after_paren.find(')')?;
+    let url = after_paren[..close_paren].trim();
+    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
+        return None;
+    }
+    let consumed = 1 + close_bracket + 2 + close_paren + 1;
+    Some((label, url, consumed))
+}
+
+fn parse_bare_url(input: &str) -> Option<(&str, usize)> {
+    if !(input.starts_with("https://") || input.starts_with("http://")) {
+        return None;
+    }
+    let mut end = input
+        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
+        .unwrap_or(input.len());
+    while end > 0 && matches!(input.as_bytes()[end - 1], b'.' | b',' | b';' | b')' | b']') {
+        end -= 1;
+    }
+    if end <= "https://".len() {
+        return None;
+    }
+    Some((&input[..end], end))
+}
+
+fn tokenize_code(code: &str, lang: &str) -> Vec<CodeToken> {
+    let lang_l = lang.to_ascii_lowercase();
+    let hash_comments = matches!(
+        lang_l.as_str(),
+        "py" | "python" | "sh" | "bash" | "zsh" | "shell" | "yaml" | "yml" | "toml" | "rb" | "ruby"
+    );
+    let slash_comments = !hash_comments || matches!(lang_l.as_str(), "c" | "cpp" | "rust" | "rs");
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut tokens = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if slash_comments && b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            let start = i;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            tokens.push(CodeToken {
+                range: start..i,
+                kind: CodeTokenKind::Comment,
+            });
+            continue;
+        }
+        if slash_comments && b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            tokens.push(CodeToken {
+                range: start..i,
+                kind: CodeTokenKind::Comment,
+            });
+            continue;
+        }
+        if hash_comments && b == b'#' {
+            let start = i;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            tokens.push(CodeToken {
+                range: start..i,
+                kind: CodeTokenKind::Comment,
+            });
+            continue;
+        }
+        if b == b'"' || b == b'\'' || b == b'`' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            let mut closed = false;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                if bytes[i] == b'\n' && quote != b'`' {
+                    break;
+                }
+                i += 1;
+            }
+            if closed || quote != b'\'' {
+                tokens.push(CodeToken {
+                    range: start..i,
+                    kind: CodeTokenKind::String,
+                });
+            }
+            continue;
+        }
+        if b.is_ascii_digit()
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_')
+        {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_')) {
+                i += 1;
+            }
+            tokens.push(CodeToken {
+                range: start..i,
+                kind: CodeTokenKind::Number,
+            });
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &code[start..i];
+            if is_code_keyword(word) {
+                tokens.push(CodeToken {
+                    range: start..i,
+                    kind: CodeTokenKind::Keyword,
+                });
+            } else if word.len() >= 2
+                && word.as_bytes()[0].is_ascii_uppercase()
+                && word.bytes().any(|c| c.is_ascii_lowercase())
+            {
+                tokens.push(CodeToken {
+                    range: start..i,
+                    kind: CodeTokenKind::TypeName,
+                });
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    tokens
+}
+
+fn is_code_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "fn" | "let"
+            | "mut"
+            | "pub"
+            | "struct"
+            | "enum"
+            | "impl"
+            | "trait"
+            | "use"
+            | "mod"
+            | "match"
+            | "if"
+            | "else"
+            | "for"
+            | "while"
+            | "loop"
+            | "return"
+            | "break"
+            | "continue"
+            | "async"
+            | "await"
+            | "const"
+            | "static"
+            | "where"
+            | "type"
+            | "move"
+            | "ref"
+            | "in"
+            | "as"
+            | "true"
+            | "false"
+            | "self"
+            | "Self"
+            | "function"
+            | "export"
+            | "import"
+            | "from"
+            | "default"
+            | "interface"
+            | "class"
+            | "extends"
+            | "new"
+            | "try"
+            | "catch"
+            | "throw"
+            | "def"
+            | "elif"
+            | "pass"
+            | "with"
+            | "yield"
+            | "lambda"
+            | "None"
+            | "True"
+            | "False"
+            | "SELECT"
+            | "FROM"
+            | "WHERE"
+            | "INSERT"
+            | "UPDATE"
+            | "DELETE"
+            | "CREATE"
+            | "TABLE"
+            | "null"
+            | "undefined"
+            | "void"
+            | "var"
+            | "package"
+            | "func"
+            | "defer"
+            | "go"
+    )
+}
+
+fn render_inline(
+    theme: &Theme,
+    inline: &ParsedInline,
+    base_color: gpui::Hsla,
+    elem_id: SharedString,
+) -> AnyElement {
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> =
+        Vec::with_capacity(inline.spans.len());
+    let mut font_overrides: Vec<(Range<usize>, SharedString)> = Vec::new();
+
+    for (range, kind) in &inline.spans {
+        if range.is_empty() {
+            continue;
+        }
+        let style = match kind {
+            InlineKind::Bold => HighlightStyle {
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..Default::default()
+            },
+            InlineKind::Italic => HighlightStyle {
+                font_style: Some(FontStyle::Italic),
+                ..Default::default()
+            },
+            InlineKind::Strike => HighlightStyle {
+                color: Some(theme.subtle),
+                strikethrough: Some(StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(theme.subtle),
+                }),
+                ..Default::default()
+            },
+            InlineKind::Code => {
+                font_overrides.push((range.clone(), SharedString::from("JetBrains Mono")));
+                HighlightStyle {
+                    color: Some(theme.text),
+                    background_color: Some(with_alpha(theme.overlay, 0.95)),
+                    ..Default::default()
+                }
+            }
+            InlineKind::Link => HighlightStyle {
+                color: Some(theme.accent),
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(with_alpha(theme.accent, 0.7)),
+                    wavy: false,
+                }),
+                ..Default::default()
+            },
+        };
+        highlights.push((range.clone(), style));
+    }
+
+    let mut styled = StyledText::new(inline.text.clone());
+    if !highlights.is_empty() {
+        styled = styled.with_highlights(highlights);
+    }
+    if !font_overrides.is_empty() {
+        styled = styled.with_font_family_overrides(font_overrides);
+    }
+
+    let content = if inline.links.is_empty() {
+        styled.into_any_element()
+    } else {
+        let ranges = inline.links.iter().map(|(r, _)| r.clone()).collect();
+        let urls: Vec<SharedString> = inline.links.iter().map(|(_, u)| u.clone()).collect();
+        InteractiveText::new(elem_id, styled)
+            .on_click(ranges, move |idx, _window, cx| {
+                if let Some(url) = urls.get(idx) {
+                    cx.open_url(url.as_ref());
+                }
+            })
+            .into_any_element()
+    };
 
     div()
         .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_y(em(2.0))
         .text_size(em(14.0))
-        .line_height(em(22.0))
-        .text_color(theme.text)
-        .children(runs.into_iter().map(|run| {
-            match run {
-                InlineRun::Plain(s) => div().child(SharedString::from(s)).into_any_element(),
-                InlineRun::Bold(s) => div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(s))
-                    .into_any_element(),
-                InlineRun::Code(s) => div()
-                    .mx(em(2.0))
-                    .px(em(5.0))
-                    .py(em(1.0))
-                    .rounded(em(5.0))
-                    .bg(theme.overlay)
-                    .border_1()
-                    .border_color(theme.border)
-                    .font_family("JetBrains Mono")
-                    .text_size(em(12.0))
-                    .line_height(em(16.0))
-                    .text_color(theme.text)
-                    .child(SharedString::from(s))
-                    .into_any_element(),
-            }
-        }))
+        .line_height(em(22.5))
+        .text_color(base_color)
+        .child(content)
         .into_any_element()
 }
 
-pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -> AnyElement {
-    let nodes = cached_markdown(text);
+fn render_code_block(
+    theme: &Theme,
+    lang: Lang,
+    code_lang: &SharedString,
+    code: &SharedString,
+    tokens: &[CodeToken],
+    block_uid: &str,
+    idx: usize,
+) -> AnyElement {
+    let copy_key = format!("copy-code-{block_uid}-{idx}");
+    let copied = is_copied_flash_active(&copy_key);
+    let copy_payload = code.to_string();
+    let copy_label = if copied {
+        tr(lang, "Kopiert")
+    } else {
+        tr(lang, "Kopieren")
+    };
+    let lang_label = if code_lang.is_empty() {
+        SharedString::from("code")
+    } else {
+        code_lang.clone()
+    };
+
+    let palette = theme.code_palette();
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = tokens
+        .iter()
+        .filter(|tok| !tok.range.is_empty() && tok.range.end <= code.len())
+        .map(|tok| {
+            let color = match tok.kind {
+                CodeTokenKind::Keyword => palette.keyword,
+                CodeTokenKind::String => palette.string,
+                CodeTokenKind::Comment => palette.comment,
+                CodeTokenKind::Number => palette.number,
+                CodeTokenKind::TypeName => palette.type_name,
+            };
+            let font_style = if tok.kind == CodeTokenKind::Comment {
+                Some(FontStyle::Italic)
+            } else {
+                None
+            };
+            (
+                tok.range.clone(),
+                HighlightStyle {
+                    color: Some(color),
+                    font_style,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+
+    let mut styled_code = StyledText::new(code.clone());
+    if !highlights.is_empty() {
+        styled_code = styled_code.with_highlights(highlights);
+    }
+
+    let copy_key_click = copy_key.clone();
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .overflow_hidden()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(em(12.0))
+                .py(em(6.0))
+                .border_b_1()
+                .border_color(with_alpha(theme.border, 0.7))
+                .bg(with_alpha(theme.base, 0.3))
+                .child(
+                    div()
+                        .text_size(em(11.0))
+                        .font_family("JetBrains Mono")
+                        .text_color(theme.subtle)
+                        .child(lang_label),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(copy_key))
+                        .px(em(7.5))
+                        .py(em(2.5))
+                        .rounded(em(5.0))
+                        .flex()
+                        .items_center()
+                        .gap(em(4.5))
+                        .text_size(em(11.0))
+                        .text_color(if copied { theme.ok } else { theme.muted })
+                        .when(copied, |d| d.bg(theme.ok_soft))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                        .on_click(move |_ev, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_payload.clone()));
+                            mark_copied_flash(copy_key_click.clone());
+                            window.refresh();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    cx.background_executor().timer(COPY_FLASH_DURATION).await;
+                                    let _ = cx.update(|window, _| window.refresh());
+                                })
+                                .detach();
+                        })
+                        .child(icon(
+                            if copied { "check" } else { "copy" },
+                            11.5,
+                            if copied { theme.ok } else { theme.muted },
+                        ))
+                        .child(copy_label),
+                ),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("code-scroll-{block_uid}-{idx}")))
+                .w_full()
+                .overflow_x_scroll()
+                .px(em(13.0))
+                .py(em(11.0))
+                .font_family("JetBrains Mono")
+                .text_size(em(12.5))
+                .line_height(em(19.0))
+                .text_color(theme.text)
+                .child(styled_code),
+        )
+        .into_any_element()
+}
+
+fn render_table(
+    theme: &Theme,
+    headers: &[ParsedInline],
+    rows: &[Vec<ParsedInline>],
+    block_uid: &str,
+    idx: usize,
+) -> AnyElement {
+    let col_count = headers
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+        .max(1);
+    div()
+        .id(SharedString::from(format!("tbl-{block_uid}-{idx}")))
+        .w_full()
+        .overflow_x_scroll()
+        .rounded(theme.radius_sm)
+        .border_1()
+        .border_color(theme.border)
+        .bg(with_alpha(theme.surface, 0.55))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .bg(with_alpha(theme.overlay, 0.7))
+                        .border_b_1()
+                        .border_color(theme.border_strong)
+                        .children((0..col_count).map(|c| {
+                            let cell = headers.get(c);
+                            div()
+                                .flex_1()
+                                .min_w(em(88.0))
+                                .px(em(10.0))
+                                .py(em(6.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when(c > 0, |d| d.border_l_1().border_color(theme.border))
+                                .when_some(cell, |d, inline| {
+                                    d.child(render_inline(
+                                        theme,
+                                        inline,
+                                        theme.text,
+                                        SharedString::from(format!("th-{block_uid}-{idx}-{c}")),
+                                    ))
+                                })
+                        })),
+                )
+                .children(rows.iter().enumerate().map(|(r, row)| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .when(r > 0, |d| d.border_t_1().border_color(theme.border))
+                        .when(r % 2 == 1, |d| d.bg(with_alpha(theme.base, 0.2)))
+                        .children((0..col_count).map(|c| {
+                            let cell = row.get(c);
+                            div()
+                                .flex_1()
+                                .min_w(em(88.0))
+                                .px(em(10.0))
+                                .py(em(5.5))
+                                .when(c > 0, |d| d.border_l_1().border_color(theme.border))
+                                .when_some(cell, |d, inline| {
+                                    d.child(render_inline(
+                                        theme,
+                                        inline,
+                                        theme.text,
+                                        SharedString::from(format!("td-{block_uid}-{idx}-{r}-{c}")),
+                                    ))
+                                })
+                        }))
+                })),
+        )
+        .into_any_element()
+}
+
+pub fn render_markdown(
+    theme: &Theme,
+    lang: Lang,
+    text: &str,
+    block_uid: &str,
+    live: bool,
+) -> AnyElement {
+    let nodes = cached_markdown(text, live);
     div()
         .w_full()
         .flex()
@@ -274,11 +992,13 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
         .gap(em(9.0))
         .children(nodes.iter().enumerate().map(|(idx, node)| {
             match node {
-                MdNode::Heading { level, text } => {
+                MdNode::Heading { level, inline } => {
                     let size = match level {
                         1 => em(19.0),
                         2 => em(16.5),
-                        _ => em(14.5),
+                        3 => em(14.8),
+                        4 => em(13.8),
+                        _ => em(13.0),
                     };
                     div()
                         .w_full()
@@ -286,18 +1006,39 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                         .text_size(size)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
-                        .child(SharedString::from(text.clone()))
+                        .child(render_inline(
+                            theme,
+                            inline,
+                            theme.text,
+                            SharedString::from(format!("hd-{block_uid}-{idx}")),
+                        ))
                         .into_any_element()
                 }
-                MdNode::Paragraph(p) => render_inline(theme, p),
-                MdNode::Quote(q) => div()
+                MdNode::Paragraph(p) => render_inline(
+                    theme,
+                    p,
+                    theme.text,
+                    SharedString::from(format!("p-{block_uid}-{idx}")),
+                ),
+                MdNode::Quote(lines) => div()
                     .w_full()
                     .pl(em(12.0))
-                    .py(em(2.0))
+                    .py(em(4.0))
                     .border_l_2()
-                    .border_color(theme.border_strong)
-                    .text_color(theme.muted)
-                    .child(render_inline(theme, q))
+                    .border_color(theme.accent)
+                    .bg(with_alpha(theme.surface, 0.35))
+                    .rounded_r(theme.radius_sm)
+                    .flex()
+                    .flex_col()
+                    .gap(em(3.0))
+                    .children(lines.iter().enumerate().map(|(li, q)| {
+                        render_inline(
+                            theme,
+                            q,
+                            theme.muted,
+                            SharedString::from(format!("q-{block_uid}-{idx}-{li}")),
+                        )
+                    }))
                     .into_any_element(),
                 MdNode::Rule => div()
                     .w_full()
@@ -308,10 +1049,13 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                 MdNode::ListItem {
                     ordered,
                     index,
-                    text,
+                    indent,
+                    inline,
                 } => {
                     let bullet = if *ordered {
                         format!("{index}.")
+                    } else if *indent > 0 {
+                        "◦".to_owned()
                     } else {
                         "•".to_owned()
                     };
@@ -320,90 +1064,31 @@ pub fn render_markdown(theme: &Theme, lang: Lang, text: &str, block_uid: &str) -
                         .flex()
                         .items_start()
                         .gap(em(8.0))
-                        .pl(em(6.0))
+                        .pl(em(6.0 + (*indent as f32) * 14.0))
                         .child(
                             div()
                                 .text_size(em(13.5))
+                                .line_height(em(22.5))
                                 .text_color(theme.subtle)
                                 .flex_shrink_0()
                                 .child(SharedString::from(bullet)),
                         )
-                        .child(div().flex_1().min_w_0().child(render_inline(theme, text)))
+                        .child(div().flex_1().min_w_0().child(render_inline(
+                            theme,
+                            inline,
+                            theme.text,
+                            SharedString::from(format!("li-{block_uid}-{idx}")),
+                        )))
                         .into_any_element()
+                }
+                MdNode::Table { headers, rows } => {
+                    render_table(theme, headers, rows, block_uid, idx)
                 }
                 MdNode::CodeBlock {
                     lang: code_lang,
                     code,
-                } => {
-                    let copy_payload = code.clone();
-                    let copy_label = tr(lang, "Kopieren");
-                    let lang_label = if code_lang.is_empty() {
-                        "code".to_owned()
-                    } else {
-                        code_lang.clone()
-                    };
-                    let copy_id = SharedString::from(format!("copy-code-{block_uid}-{idx}"));
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.surface)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .px(em(12.0))
-                                .py(em(6.0))
-                                .border_b_1()
-                                .border_color(with_alpha(theme.border, 0.7))
-                                .child(
-                                    div()
-                                        .text_size(em(11.0))
-                                        .font_family("JetBrains Mono")
-                                        .text_color(theme.subtle)
-                                        .child(SharedString::from(lang_label)),
-                                )
-                                .child(
-                                    div()
-                                        .id(copy_id)
-                                        .px(em(7.0))
-                                        .py(em(2.0))
-                                        .rounded(em(5.0))
-                                        .flex()
-                                        .items_center()
-                                        .gap(em(4.0))
-                                        .text_size(em(11.0))
-                                        .text_color(theme.muted)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(theme.hover).text_color(theme.text))
-                                        .on_click(move |_ev, _win, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy_payload.clone(),
-                                            ));
-                                        })
-                                        .child(icon("copy", 11.5, theme.muted))
-                                        .child(copy_label),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .px(em(13.0))
-                                .py(em(11.0))
-                                .font_family("JetBrains Mono")
-                                .text_size(em(12.5))
-                                .line_height(em(19.0))
-                                .text_color(theme.text)
-                                .child(SharedString::from(code.clone())),
-                        )
-                        .into_any_element()
-                }
+                    tokens,
+                } => render_code_block(theme, lang, code_lang, code, tokens, block_uid, idx),
             }
         }))
         .into_any_element()
@@ -419,7 +1104,7 @@ pub fn render_block(
     on_toggle_thinking: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     match block {
-        Block::Text { text } => render_markdown(theme, lang, text, &block_key),
+        Block::Text { text } => render_markdown(theme, lang, text, &block_key, live),
         Block::Inject { text } => div()
             .w_full()
             .px(em(10.0))
@@ -434,6 +1119,7 @@ pub fn render_block(
             .into_any_element(),
         Block::Thinking { text } => {
             let toggle_id = SharedString::from(format!("think-{block_key}"));
+            let char_count = text.chars().count();
             div()
                 .w_full()
                 .flex()
@@ -462,6 +1148,14 @@ pub fn render_block(
                                 .text_color(theme.subtle)
                                 .child(tr(lang, "Gedankengang")),
                         )
+                        .when(char_count > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_size(em(11.0))
+                                    .text_color(with_alpha(theme.subtle, 0.75))
+                                    .child(SharedString::from(format!("({char_count})"))),
+                            )
+                        })
                         .child(icon(
                             if thinking_expanded {
                                 "chevron-down"
@@ -488,8 +1182,6 @@ pub fn render_block(
                 })
                 .into_any_element()
         }
-        // Matches MessageView.tsx:155: finished messages keep tool history in the Agents dock,
-        // only active streaming runs render compact live tool activity inline.
         Block::Tool {
             name,
             running,
@@ -547,15 +1239,15 @@ pub fn render_block(
                 .into_any_element()
         }
         Block::Image { path, engine } => {
-            let p = PathBuf::from(path);
-            let exists = p.is_file();
+            let exists = cached_image_exists(path);
+            let label_prefix = tr(lang, "Bild");
             div()
                 .flex()
                 .flex_col()
                 .gap(em(4.0))
                 .when(exists, |d| {
                     d.child(
-                        img(p)
+                        img(PathBuf::from(path))
                             .max_w(em(420.0))
                             .max_h(em(320.0))
                             .rounded(theme.radius)
@@ -572,7 +1264,7 @@ pub fn render_block(
                             .bg(theme.surface)
                             .text_size(em(11.5))
                             .text_color(theme.subtle)
-                            .child(SharedString::from(format!("Bild: {path}"))),
+                            .child(SharedString::from(format!("{label_prefix}: {path}"))),
                     )
                 })
                 .when_some(engine.clone(), |d, eng| {
@@ -587,7 +1279,7 @@ pub fn render_block(
         }
         Block::Model { project_id } => badge(
             theme,
-            format!("3D-Projekt · {project_id}"),
+            format!("{} · {project_id}", tr(lang, "3D-Projekt")),
             theme.accent,
             theme.accent_soft,
         )
@@ -595,11 +1287,18 @@ pub fn render_block(
     }
 }
 
-pub fn render_compaction(theme: &Theme, info: &CompactionInfo) -> AnyElement {
-    let text = format!(
-        "Kompaktiert · {} Nachr. · {} → {} Tok",
-        info.messages, info.tokens_before, info.tokens_after
-    );
+pub fn render_compaction(theme: &Theme, lang: Lang, info: &CompactionInfo) -> AnyElement {
+    let text = if lang == Lang::En {
+        format!(
+            "Compacted · {} msgs · {} → {} tok",
+            info.messages, info.tokens_before, info.tokens_after
+        )
+    } else {
+        format!(
+            "Kompaktiert · {} Nachr. · {} → {} Tok",
+            info.messages, info.tokens_before, info.tokens_after
+        )
+    };
     badge(theme, text, theme.accent, theme.accent_soft).into_any_element()
 }
 
@@ -625,6 +1324,11 @@ pub fn render_usage_footer(theme: &Theme, usage: &MessageUsage) -> AnyElement {
         && ms > 0
     {
         parts.push(format!("{:.1}s", ms as f64 / 1000.0));
+    }
+    if let Some(turns) = usage.turns
+        && turns > 1
+    {
+        parts.push(format!("{turns}×"));
     }
     div()
         .pt(em(2.0))
@@ -658,12 +1362,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_headings_lists_and_fenced_code_blocks() {
-        let md = "# Titel\n\nHallo **Welt** mit `code`.\n\n- Punkt 1\n- Punkt 2\n\n```rust\nfn main() {}\n```";
+    fn parses_headings_lists_tables_quotes_and_code() {
+        let md = "# Titel\n#### Sub\n\n> Zeile 1\n> Zeile 2\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n- Punkt 1\n  - Kind\n\n```rust\nfn main() { let x = 42; }\n```";
         let nodes = parse_markdown(md);
         assert!(matches!(nodes[0], MdNode::Heading { level: 1, .. }));
-        assert!(matches!(nodes[1], MdNode::Paragraph(_)));
-        assert!(matches!(nodes[2], MdNode::ListItem { ordered: false, .. }));
-        assert!(matches!(nodes[4], MdNode::CodeBlock { ref lang, .. } if lang == "rust"));
+        assert!(matches!(nodes[1], MdNode::Heading { level: 4, .. }));
+        assert!(matches!(nodes[2], MdNode::Quote(ref q) if q.len() == 2));
+        assert!(
+            matches!(nodes[3], MdNode::Table { ref headers, ref rows } if headers.len() == 2 && rows.len() == 1)
+        );
+        assert!(matches!(nodes[4], MdNode::ListItem { indent: 0, .. }));
+        assert!(matches!(nodes[5], MdNode::ListItem { indent: 1, .. }));
+        assert!(
+            matches!(nodes[6], MdNode::CodeBlock { ref lang, ref tokens, .. } if lang == "rust" && !tokens.is_empty())
+        );
+    }
+
+    #[test]
+    fn parses_inline_formatting_and_links() {
+        let parsed = parse_inline(
+            "Hi **bold** *ital* ~~del~~ `code` [Quorum](https://example.com) https://rust-lang.org.",
+        );
+        assert!(parsed.text.contains("Quorum"));
+        assert_eq!(parsed.links.len(), 2);
+        assert_eq!(parsed.links[0].1.as_ref(), "https://example.com");
+        assert_eq!(parsed.links[1].1.as_ref(), "https://rust-lang.org");
+        assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Bold));
+        assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Italic));
+        assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Strike));
+        assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Code));
     }
 }

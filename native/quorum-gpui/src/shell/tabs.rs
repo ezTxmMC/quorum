@@ -1,11 +1,13 @@
 use crate::app::QuorumApp;
+use crate::i18n::tr;
 use crate::state::store::Route;
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
-use crate::ui::icons::icon;
 use crate::ui::motion::pulsing_dot;
-use crate::ui::primitives::{btn_ghost, icon_btn};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use crate::ui::primitives::{
+    btn_ghost, icon_btn, icon_btn_danger, icon_for_btn, icon_for_danger_btn, simple_tooltip,
+};
+use gpui::{AnyElement, Context, FontWeight, MouseButton, SharedString, div, prelude::*};
 
 pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     if app.store.route != Route::Chat {
@@ -48,14 +50,15 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             let running = app.store.is_session_running(&tab_id);
             let select_id = tab_id.clone();
             let close_id = tab_id.clone();
+            let middle_close_id = tab_id.clone();
             let title = if session.messages.is_empty() {
-                "Neuer Chat".to_owned()
+                tr(app.lang, "Neuer Chat").to_owned()
             } else {
                 session.title.clone()
             };
             div()
                 .h(em(32.0))
-                .min_w(em(92.0))
+                .min_w(em(108.0))
                 .max_w(em(220.0))
                 .flex_1()
                 .px(em(10.0))
@@ -81,6 +84,13 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         s.bg(theme.hover).text_color(theme.muted)
                     }
                 })
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _ev, _win, cx| {
+                        this.store.close_tab(&middle_close_id);
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("tab-open-{tab_id}")))
@@ -121,28 +131,31 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                 .child(
                     icon_btn(theme, 20.0)
                         .id(SharedString::from(format!("tab-close-{tab_id}")))
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(app.lang, "Tab schließen"),
+                            Some("Ctrl+W"),
+                        ))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                             this.store.close_tab(&close_id);
                             cx.notify();
                         }))
-                        .child(icon("x", 11.0, theme.subtle)),
+                        .child(icon_for_btn("x", 11.0, theme)),
                 )
         }))
         .child(
             icon_btn(theme, 26.0)
                 .id("chat-tabs-new")
                 .mb(em(3.0))
+                .tooltip(simple_tooltip(
+                    *theme,
+                    tr(app.lang, "Neuer Chat-Tab"),
+                    Some("Ctrl+T"),
+                ))
                 .on_click(cx.listener(|this, _ev, _win, cx| {
-                    let prev = this.store.active_session_id.clone();
-                    let new_id = this.store.create_session(None, None);
-                    if let Some(prev_id) = prev
-                        && !this.store.open_tabs.iter().any(|t| t == &prev_id)
-                    {
-                        this.store.open_tabs.insert(0, prev_id);
-                    }
-                    this.select_chat(&new_id, true, cx);
+                    this.new_chat_in_tab(None, None, cx);
                 }))
-                .child(icon("plus", 13.0, theme.muted)),
+                .child(icon_for_btn("plus", 13.0, theme)),
         )
         .into_any_element()
 }
@@ -178,25 +191,58 @@ pub fn render_process_bar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                     )),
                 )),
         )
-        .child(div().flex().items_center().gap(em(6.0)).children(
-            app.store.runs.values().take(3).map(|run| {
-                let title = app
-                    .store
-                    .data
-                    .sessions
-                    .iter()
-                    .find(|s| s.id == run.session_id)
-                    .map(|s| s.title.clone())
-                    .unwrap_or_else(|| "Chat".to_owned());
-                let sid = run.session_id.clone();
-                btn_ghost(theme)
-                    .id(SharedString::from(format!("proc-jump-{}", run.run_id)))
-                    .bg(theme.overlay)
-                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                        this.select_chat(&sid, true, cx);
-                    }))
-                    .child(SharedString::from(title))
-            }),
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(em(6.0))
+                .children(app.store.runs.values().take(3).map(|run| {
+                    let title = app
+                        .store
+                        .data
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == run.session_id)
+                        .map(|s| s.title.clone())
+                        .unwrap_or_else(|| "Chat".to_owned());
+                    let sid = run.session_id.clone();
+                    let stop_id = run.run_id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(2.0))
+                        .child(
+                            btn_ghost(theme)
+                                .id(SharedString::from(format!("proc-jump-{}", run.run_id)))
+                                .bg(theme.overlay)
+                                .max_w(em(160.0))
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.select_chat(&sid, true, cx);
+                                }))
+                                .child(div().truncate().child(SharedString::from(title))),
+                        )
+                        .child(
+                            icon_btn_danger(theme, 22.0)
+                                .id(SharedString::from(format!("proc-stop-{}", run.run_id)))
+                                .tooltip(simple_tooltip(*theme, tr(app.lang, "Stoppen"), None))
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.stop_run(&stop_id, cx);
+                                }))
+                                .child(icon_for_danger_btn("square", 10.0, theme)),
+                        )
+                }))
+                .when(app.store.runs.len() > 3, |row| {
+                    row.child(
+                        div()
+                            .px(em(6.0))
+                            .py(em(2.0))
+                            .rounded_full()
+                            .bg(theme.overlay)
+                            .text_size(em(10.5))
+                            .text_color(theme.subtle)
+                            .child(SharedString::from(format!("+{}", app.store.runs.len() - 3))),
+                    )
+                }),
+        )
         .into_any_element()
 }

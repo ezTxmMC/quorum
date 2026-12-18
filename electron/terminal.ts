@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { homedir } from 'node:os';
 import { basename, delimiter, join } from 'node:path';
+const writtenHelpers = new Set<string>();
+
 interface TerminalClient { isDestroyed(): boolean; send(channel: string, payload: unknown): void }
 
 // Ein PTY ohne native Module: kleiner Python-Helfer (pty.fork) – läuft auf Linux/macOS.
@@ -175,9 +177,12 @@ export function createTerminal(wc: TerminalClient, id: string, cwd: string, cols
     const sh = shellPath ?? listShells()[0]?.path ?? 'powershell.exe';
     proc = spawn(sh, winShellArgs(sh), { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: utf8Env() });
   } else {
-    mkdirSync(dataDir, { recursive: true });
     const helper = join(dataDir, 'pty-helper.py');
-    writeFileSync(helper, HELPER);
+    if (!writtenHelpers.has(helper) || !existsSync(helper)) {
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(helper, HELPER);
+      writtenHelpers.add(helper);
+    }
     // Interaktive Shell; fish/nu/pwsh brauchen kein -i, vertragen es aber ebenfalls.
     proc = spawn('python3', ['-u', helper, shell, String(cols), String(rows), ...(command ? command.args : ['-i'])], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env: utf8Env() });
   }

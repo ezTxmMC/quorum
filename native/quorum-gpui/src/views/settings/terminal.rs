@@ -458,11 +458,79 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                 ),
                         ),
                 )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(em(6.0))
+                        .child(field_caption(theme, "Schriftart"))
+                        .child(
+                            div().flex().flex_wrap().gap(em(6.0)).children(
+                                [
+                                    ("JetBrains Mono", "JetBrains Mono"),
+                                    ("Fira Code", "Fira Code"),
+                                    ("Cascadia Code", "Cascadia Code"),
+                                    ("System Monospace", "monospace"),
+                                ]
+                                .into_iter()
+                                .map(|(label, family)| {
+                                    let selected = app
+                                        .store
+                                        .data
+                                        .settings
+                                        .terminal
+                                        .font_family
+                                        .as_deref()
+                                        .unwrap_or("JetBrains Mono")
+                                        == family;
+                                    shell_chip(
+                                        theme,
+                                        SharedString::from(format!("term-ff-{family}")),
+                                        label,
+                                        selected,
+                                        cx.listener(move |this, _ev, _win, cx| {
+                                            this.store.data.settings.terminal.font_family =
+                                                Some(family.to_owned());
+                                            this.store.mark_settings_dirty();
+                                            cx.notify();
+                                        }),
+                                    )
+                                }),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(em(6.0))
+                        .child(field_caption(theme, "Verlaufspuffer (Scrollback)"))
+                        .child(div().flex().flex_wrap().gap(em(6.0)).children(
+                            [1000_u64, 2000, 5000, 10000].into_iter().map(|lines| {
+                                let selected =
+                                    app.store.data.settings.terminal.scrollback.unwrap_or(2000)
+                                        == lines;
+                                shell_chip(
+                                    theme,
+                                    SharedString::from(format!("term-sb-{lines}")),
+                                    format!("{lines} Zeilen"),
+                                    selected,
+                                    cx.listener(move |this, _ev, _win, cx| {
+                                        this.store.data.settings.terminal.scrollback = Some(lines);
+                                        this.store.mark_settings_dirty();
+                                        cx.notify();
+                                    }),
+                                )
+                            }),
+                        )),
+                )
                 .child(inline_toggle(
                     theme,
                     "set-term-blink",
                     "Blinkender Cursor",
-                    "Lässt den Eingabe-Cursor im Terminal sanft pulsieren.",
+                    "Lässt den Eingabe-Cursor im Terminal sanft blinken.",
                     cursor_blink,
                     false,
                     cx.listener(|this, _ev, _win, cx| {
@@ -474,7 +542,7 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                             .cursor_blink
                             .unwrap_or(true);
                         this.store.data.settings.terminal.cursor_blink = Some(next);
-                        this.store.mark_dirty();
+                        this.store.mark_settings_dirty();
                         cx.notify();
                     }),
                 )),
@@ -543,9 +611,8 @@ fn render_preview_cursor(
                 "term-prev-caret-block",
                 gpui::Animation::new(std::time::Duration::from_millis(1060))
                     .repeat()
-                    .with_easing(gpui::pulsating_between(0.2, 1.0))
-                    .with_max_fps(20.0),
-                |el, alpha| el.opacity(alpha.clamp(0.2, 1.0)),
+                    .with_steps(2),
+                |el, step| el.opacity(if step < 0.5 { 1.0 } else { 0.2 }),
             )
             .into_any_element();
     }

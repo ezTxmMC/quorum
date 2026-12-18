@@ -170,9 +170,9 @@ pub fn pulsing_dot(id: impl Into<ElementId>, color: Hsla, size: Rems) -> impl In
         .with_animation(
             id,
             Animation::new(Duration::from_millis(1200))
-                .repeat()
+                .repeat_synced()
                 .with_easing(pulsating_between(0.32, 1.0))
-                .with_max_fps(30.0),
+                .with_max_fps(20.0),
             |el, alpha| el.opacity(alpha.clamp(0.2, 1.0)),
         )
 }
@@ -184,9 +184,9 @@ pub fn pulsing_text<E: Styled + IntoElement + 'static>(
     element.with_animation(
         id,
         Animation::new(Duration::from_millis(1400))
-            .repeat()
+            .repeat_synced()
             .with_easing(pulsating_between(0.45, 1.0))
-            .with_max_fps(30.0),
+            .with_max_fps(20.0),
         |el, alpha| el.opacity(alpha.clamp(0.3, 1.0)),
     )
 }
@@ -200,8 +200,8 @@ pub fn spinning_icon(
     icon_svg(name, size, color).with_animation(
         id,
         Animation::new(Duration::from_millis(900))
-            .repeat()
-            .with_max_fps(60.0),
+            .repeat_synced()
+            .with_max_fps(30.0),
         |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
     )
 }
@@ -226,9 +226,9 @@ pub fn run_beam(id: impl Into<ElementId>, accent: Hsla) -> impl IntoElement {
                 .with_animation(
                     id,
                     Animation::new(Duration::from_millis(2100))
-                        .repeat()
+                        .repeat_synced()
                         .with_easing(ease_in_out)
-                        .with_max_fps(60.0),
+                        .with_max_fps(30.0),
                     |bar, t| {
                         // Sweep cleanly from off-left (-0.36) to off-right (+1.0).
                         let x = -0.36 + t * 1.36;
@@ -238,19 +238,20 @@ pub fn run_beam(id: impl Into<ElementId>, accent: Hsla) -> impl IntoElement {
         )
 }
 
+// 2-step blink (~1.9 Hz) eliminates idle 20 FPS full-window redraws while keeping a crisp cursor.
 pub fn blinking_caret(id: impl Into<ElementId>, color: Hsla) -> impl IntoElement {
     div()
         .w(em(1.5))
         .h(em(16.0))
+        .rounded(px(1.0))
         .bg(color)
         .flex_shrink_0()
         .with_animation(
             id,
             Animation::new(Duration::from_millis(1060))
                 .repeat()
-                .with_easing(pulsating_between(0.15, 1.0))
-                .with_max_fps(20.0),
-            |caret, alpha| caret.opacity(alpha.clamp(0.15, 1.0)),
+                .with_steps(2),
+            |caret, step| caret.opacity(if step < 0.5 { 1.0 } else { 0.15 }),
         )
 }
 

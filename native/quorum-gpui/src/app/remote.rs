@@ -5,6 +5,7 @@ use crate::state::{
         RemoteClientEvent, RemoteClientMode, RemoteClientStatus, RemoteConnectRequest,
         SavedRemoteHost,
     },
+    store::ToastTone,
 };
 use crate::views::remote::{RemoteAuthMode, RemoteConnMode};
 use gpui::Context;
@@ -51,7 +52,7 @@ impl QuorumApp {
                 let sid = cmd["sessionId"].as_str().unwrap_or_default();
                 let text = cmd["text"].as_str().unwrap_or_default().to_owned();
                 if !sid.is_empty() && !text.trim().is_empty() {
-                    self.send_to_session(sid, text, cx);
+                    self.send_to_session(sid, text, Vec::new(), cx);
                 }
             }
             "stop" => {
@@ -115,27 +116,45 @@ impl QuorumApp {
         };
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let _ = cx
+            let res = cx
                 .background_executor()
                 .spawn(async move { backend.call(channel, &[Value::String(rid)]) })
                 .await;
-            let _ = this.update(cx, |app, cx| app.refresh_remote_host(cx));
+            let _ = this.update(cx, |app, cx| {
+                app.refresh_remote_host(cx);
+                match res {
+                    Ok(_) => {
+                        let msg = if approve {
+                            "Gerät gekoppelt."
+                        } else {
+                            "Kopplung abgelehnt."
+                        };
+                        app.set_toast_tone(msg, ToastTone::Ok, cx);
+                    }
+                    Err(err) => app.set_toast_tone(format!("Remote: {err}"), ToastTone::Bad, cx),
+                }
+            });
         })
         .detach();
     }
 
     pub fn connect_remote_from_form(&mut self, cx: &mut Context<Self>) {
         let mode = match self.remote_ui.conn_mode {
-            RemoteConnMode::Direct => RemoteClientMode::Direct {
-                host: self.remote_host_input.read(cx).text().trim().to_owned(),
-                port: self
-                    .remote_port_input
-                    .read(cx)
-                    .text()
-                    .trim()
-                    .parse::<u16>()
-                    .unwrap_or(3847),
-            },
+            RemoteConnMode::Direct => {
+                let port_raw = self.remote_port_input.read(cx).text().trim().to_owned();
+                let Ok(port) = port_raw.parse::<u16>() else {
+                    self.set_toast_tone("Ungültiger Port (1–65535).", ToastTone::Warn, cx);
+                    return;
+                };
+                if port == 0 {
+                    self.set_toast_tone("Ungültiger Port (1–65535).", ToastTone::Warn, cx);
+                    return;
+                }
+                RemoteClientMode::Direct {
+                    host: self.remote_host_input.read(cx).text().trim().to_owned(),
+                    port,
+                }
+            }
             RemoteConnMode::Relay => RemoteClientMode::Relay {
                 url: self
                     .remote_relay_url_input
@@ -221,27 +240,63 @@ impl QuorumApp {
         }));
     }
 
+    pub fn send_remote_stop(&mut self, session_id: &str) {
+        self.remote_client.send_command(json!({
+            "kind": "stop",
+            "sessionId": session_id,
+        }));
+    }
+
+    pub fn send_remote_pin(&mut self, session_id: &str) {
+        self.remote_client.send_command(json!({
+            "kind": "pin",
+            "sessionId": session_id,
+        }));
+    }
+
+    pub fn send_remote_delete(&mut self, session_id: &str) {
+        self.remote_client.send_command(json!({
+            "kind": "delete",
+            "sessionId": session_id,
+        }));
+        if self.remote_ui.client_session_id.as_deref() == Some(session_id) {
+            self.remote_ui.client_session_id = None;
+        }
+    }
+
+    pub fn save_remote_password(&mut self, cx: &mut Context<Self>) {
+        let pw = self.host_password_input.read(cx).text().to_owned();
+        self.set_remote_host_password(Some(pw), cx);
+    }
+
     pub fn apply_remote_host_config(&mut self, cx: &mut Context<Self>) {
         let settings = self.store.data.settings.clone();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let _ = cx
+            let res = cx
                 .background_executor()
                 .spawn(async move { backend.adopt_settings_only(&settings) })
                 .await;
-            let _ = this.update(cx, |app, cx| app.refresh_remote_host(cx));
+            let _ = this.update(cx, |app, cx| {
+                app.refresh_remote_host(cx);
+                if let Err(err) = res {
+                    app.set_toast_tone(format!("Remote-Konfiguration: {err}"), ToastTone::Bad, cx);
+                }
+            });
         })
         .detach();
     }
 
     pub fn save_remote_network_settings(&mut self, cx: &mut Context<Self>) {
-        let port = self
-            .host_port_input
-            .read(cx)
-            .text()
-            .trim()
-            .parse::<u16>()
-            .unwrap_or(3847);
+        let port_raw = self.host_port_input.read(cx).text().trim().to_owned();
+        let Ok(port) = port_raw.parse::<u16>() else {
+            self.set_toast_tone("Ungültiger Host-Port (1–65535).", ToastTone::Warn, cx);
+            return;
+        };
+        if port == 0 {
+            self.set_toast_tone("Ungültiger Host-Port (1–65535).", ToastTone::Warn, cx);
+            return;
+        }
         let relay_url = self.host_relay_url_input.read(cx).text().trim().to_owned();
         let relay_code = self.host_relay_code_input.read(cx).text().trim().to_owned();
         self.store.data.settings.remote.port = Some(port);
@@ -255,16 +310,20 @@ impl QuorumApp {
         } else {
             Some(relay_code)
         };
-        self.store.dirty_profile = true;
+        self.store.mark_settings_dirty();
         self.apply_remote_host_config(cx);
-        self.set_toast("Remote-Netzwerk aktualisiert.", cx);
+        self.set_toast_tone("Remote-Netzwerk aktualisiert.", ToastTone::Ok, cx);
     }
 
     pub fn set_remote_host_password(&mut self, pw: Option<String>, cx: &mut Context<Self>) {
         if let Some(ref p) = pw
             && p.len() < 4
         {
-            self.set_toast("Passwort muss mindestens 4 Zeichen haben.", cx);
+            self.set_toast_tone(
+                "Passwort muss mindestens 4 Zeichen haben.",
+                ToastTone::Warn,
+                cx,
+            );
             return;
         }
         self.host_password_input.update(cx, |i, cx| i.clear(cx));
@@ -278,9 +337,11 @@ impl QuorumApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
                     app.refresh_remote_host(cx);
-                    app.set_toast("Host-Passwort aktualisiert.", cx);
+                    app.set_toast_tone("Host-Passwort aktualisiert.", ToastTone::Ok, cx);
                 }
-                Err(err) => app.set_toast(format!("Passwort-Fehler: {err}"), cx),
+                Err(err) => {
+                    app.set_toast_tone(format!("Passwort-Fehler: {err}"), ToastTone::Bad, cx)
+                }
             });
         })
         .detach();
@@ -294,14 +355,20 @@ impl QuorumApp {
             .remote
             .trusted_devices
             .retain(|d| d.id != id_owned);
-        self.store.dirty_profile = true;
+        self.store.mark_settings_dirty();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let _ = cx
+            let res = cx
                 .background_executor()
                 .spawn(async move { backend.call("remote:revoke", &[Value::String(id_owned)]) })
                 .await;
-            let _ = this.update(cx, |app, cx| app.refresh_remote_host(cx));
+            let _ = this.update(cx, |app, cx| {
+                app.refresh_remote_host(cx);
+                match res {
+                    Ok(_) => app.set_toast_tone("Gerätezugriff widerrufen.", ToastTone::Info, cx),
+                    Err(err) => app.set_toast_tone(format!("Widerruf: {err}"), ToastTone::Bad, cx),
+                }
+            });
         })
         .detach();
     }

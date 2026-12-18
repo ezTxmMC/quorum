@@ -1,10 +1,12 @@
 use crate::app::QuorumApp;
-use crate::state::catalog::{PROVIDER_ORDER, cli_commands, provider_meta};
+use crate::state::catalog::{cli_commands, ordered_providers, provider_meta};
+use crate::state::store::ToastTone;
 use crate::theme::em;
 use crate::ui::brand::{provider_dot, provider_mark};
 use crate::ui::icons::icon;
-use crate::ui::primitives::{badge, btn, btn_primary, section_card};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use crate::ui::motion::spinning_icon;
+use crate::ui::primitives::{badge, btn, btn_ghost, btn_primary, section_card, simple_tooltip};
+use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
@@ -19,6 +21,8 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
         .and_then(|s| s.path.clone())
         .unwrap_or_else(|| "Nicht gefunden".to_owned());
     let commands = cli_commands(active_provider);
+    let providers = ordered_providers(&app.store.data.settings.provider_order);
+    let detecting = app.providers_detecting > 0;
 
     div()
         .id("tools-view-scroll")
@@ -36,9 +40,10 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                 .flex_col()
                 .gap(em(16.0))
                 .child(div().flex().flex_wrap().gap(em(6.0)).children(
-                    PROVIDER_ORDER.iter().take(5).map(|&pid| {
+                    providers.into_iter().map(|pid| {
                         let pm = provider_meta(pid);
                         let selected = pid == active_provider;
+                        let is_installed = app.store.statuses.get(pid).is_some_and(|s| s.installed);
                         btn(theme)
                             .id(SharedString::from(format!("tools-prov-{pid}")))
                             .bg(if selected {
@@ -47,6 +52,7 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                 theme.surface
                             })
                             .text_color(if selected { theme.accent } else { theme.text })
+                            .when(!is_installed && !selected, |b| b.opacity(0.65))
                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                 this.tools_provider = pid.to_owned();
                                 cx.notify();
@@ -92,8 +98,22 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
                                             this.detect_providers(cx);
                                         }))
-                                        .child(icon("refresh-cw", 13.0, theme.muted))
-                                        .child("Neu erkennen"),
+                                        .child(if detecting {
+                                            spinning_icon(
+                                                "tools-detect-spin",
+                                                "refresh-cw",
+                                                13.0,
+                                                theme.muted,
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            icon("refresh-cw", 13.0, theme.muted)
+                                        })
+                                        .child(if detecting {
+                                            "Prüft …"
+                                        } else {
+                                            "Neu erkennen"
+                                        }),
                                 ),
                         )
                         .child(
@@ -115,7 +135,22 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                         "cli-quick-{active_provider}-{}",
                                         cmd.id
                                     )))
+                                    .when(!installed, |b| {
+                                        b.opacity(0.55).tooltip(simple_tooltip(
+                                            *theme,
+                                            "CLI nicht installiert",
+                                            None,
+                                        ))
+                                    })
                                     .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        if !installed {
+                                            this.set_toast_tone(
+                                                "Diese CLI ist auf diesem System nicht installiert.",
+                                                ToastTone::Warn,
+                                                cx,
+                                            );
+                                            return;
+                                        }
                                         this.run_cli_tool(&prov, args.clone(), cx);
                                     }))
                                     .child(icon("terminal", 12.5, theme.muted))
@@ -129,15 +164,67 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(em(7.0))
-                                .child(icon("square-terminal", 14.0, theme.muted))
+                                .justify_between()
+                                .gap(em(8.0))
                                 .child(
                                     div()
-                                        .text_size(em(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child("Eigener CLI-Befehl & Ausgabe"),
-                                ),
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(7.0))
+                                        .child(icon("square-terminal", 14.0, theme.muted))
+                                        .child(
+                                            div()
+                                                .text_size(em(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child("Eigener CLI-Befehl & Ausgabe"),
+                                        ),
+                                )
+                                .when(!app.tools_output.is_empty(), |row| {
+                                    let out_copy = app.tools_output.clone();
+                                    row.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(4.0))
+                                            .child(
+                                                btn_ghost(theme)
+                                                    .id("tools-copy-out")
+                                                    .px(em(8.0))
+                                                    .py(em(3.0))
+                                                    .text_size(em(11.5))
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            cx.write_to_clipboard(
+                                                                ClipboardItem::new_string(
+                                                                    out_copy.clone(),
+                                                                ),
+                                                            );
+                                                            this.set_toast_tone(
+                                                                "Ausgabe kopiert.",
+                                                                ToastTone::Ok,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(icon("copy", 12.0, theme.muted))
+                                                    .child("Kopieren"),
+                                            )
+                                            .child(
+                                                btn_ghost(theme)
+                                                    .id("tools-clear-out")
+                                                    .px(em(8.0))
+                                                    .py(em(3.0))
+                                                    .text_size(em(11.5))
+                                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                        this.tools_output.clear();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(icon("trash-2", 12.0, theme.subtle))
+                                                    .child("Leeren"),
+                                            ),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -148,17 +235,24 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                     btn_primary(theme)
                                         .id("tools-run-custom")
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            let raw =
-                                                this.tools_cmd_input.read(cx).text().to_owned();
-                                            let args: Vec<String> = raw
-                                                .split_whitespace()
-                                                .map(ToOwned::to_owned)
-                                                .collect();
-                                            let prov = this.tools_provider.clone();
-                                            this.run_cli_tool(&prov, args, cx);
+                                            this.run_tools_command(cx);
                                         }))
-                                        .child(icon("play", 12.5, theme.accent_fg))
-                                        .child("Ausführen"),
+                                        .child(if app.tools_running {
+                                            spinning_icon(
+                                                "tools-run-spin",
+                                                "loader-circle",
+                                                12.5,
+                                                theme.accent_fg,
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            icon("play", 12.5, theme.accent_fg)
+                                        })
+                                        .child(if app.tools_running {
+                                            "Läuft …"
+                                        } else {
+                                            "Ausführen"
+                                        }),
                                 ),
                         )
                         .child(

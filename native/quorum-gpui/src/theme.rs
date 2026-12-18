@@ -57,11 +57,53 @@ pub struct Theme {
     pub radius_sm: Rems,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct CodePalette {
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub comment: Hsla,
+    pub number: Hsla,
+    pub type_name: Hsla,
+}
+
+impl CodePalette {
+    pub fn for_mode(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Dark => Self {
+                keyword: rgb_u32(0xc792ea).into(),
+                string: rgb_u32(0xa3e635).into(),
+                comment: rgb_u32(0x6b778d).into(),
+                number: rgb_u32(0xf78c6c).into(),
+                type_name: rgb_u32(0x82aaff).into(),
+            },
+            ThemeMode::Light => Self {
+                keyword: rgb_u32(0x7c3aed).into(),
+                string: rgb_u32(0x15803d).into(),
+                comment: rgb_u32(0x64748b).into(),
+                number: rgb_u32(0xc2410c).into(),
+                type_name: rgb_u32(0x1d4ed8).into(),
+            },
+        }
+    }
+}
+
+pub fn contrast_fg(rgb: u32) -> Hsla {
+    let r = ((rgb >> 16) & 0xff) as f32 / 255.0;
+    let g = ((rgb >> 8) & 0xff) as f32 / 255.0;
+    let b = (rgb & 0xff) as f32 / 255.0;
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if luminance > 0.56 {
+        return rgb_u32(0x0c0e14).into();
+    }
+    rgb_u32(0xffffff).into()
+}
+
 impl Theme {
     pub fn build(mode: ThemeMode, accent_hex: &str) -> Self {
         let accent_rgb = parse_hex_rgb(accent_hex).unwrap_or(0x7c8cff);
         let accent: Hsla = rgb_u32(accent_rgb).into();
         let accent_soft = with_alpha(accent, 0.16);
+        let accent_fg = contrast_fg(accent_rgb);
 
         match mode {
             ThemeMode::Dark => {
@@ -86,7 +128,7 @@ impl Theme {
                     subtle: rgb_u32(0x758096).into(),
                     accent,
                     accent_soft,
-                    accent_fg: rgb_u32(0x0c0e14).into(),
+                    accent_fg,
                     ok,
                     ok_soft: with_alpha(ok, 0.15),
                     warn,
@@ -119,11 +161,11 @@ impl Theme {
                     border: rgba(0x0f172a17).into(),
                     border_strong: rgba(0x0f172a2b).into(),
                     text: rgb_u32(0x16181d).into(),
-                    muted: rgb_u32(0x525866).into(),
-                    subtle: rgb_u32(0x868c98).into(),
+                    muted: rgb_u32(0x4b515e).into(),
+                    subtle: rgb_u32(0x646b78).into(),
                     accent,
                     accent_soft,
-                    accent_fg: rgb_u32(0xffffff).into(),
+                    accent_fg,
                     ok,
                     ok_soft: with_alpha(ok, 0.14),
                     warn,
@@ -139,6 +181,10 @@ impl Theme {
                 }
             }
         }
+    }
+
+    pub fn code_palette(&self) -> CodePalette {
+        CodePalette::for_mode(self.mode)
     }
 }
 
@@ -204,5 +250,15 @@ mod tests {
         assert_eq!(rem_size_for_scale(f32::NAN), px(16.0));
         assert_eq!(rem_size_for_scale(0.1), px(12.0));
         assert_eq!(rem_size_for_scale(9.0), px(48.0));
+    }
+
+    #[test]
+    fn contrast_fg_picks_dark_text_on_bright_accents_and_light_on_deep_accents() {
+        let dark_fg: Hsla = rgb_u32(0x0c0e14).into();
+        let light_fg: Hsla = rgb_u32(0xffffff).into();
+        assert_eq!(contrast_fg(0x22d3ee), dark_fg);
+        assert_eq!(contrast_fg(0xf59e0b), dark_fg);
+        assert_eq!(contrast_fg(0x4c8bf5), light_fg);
+        assert_eq!(contrast_fg(0x10a37f), light_fg);
     }
 }

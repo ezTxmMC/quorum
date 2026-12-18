@@ -4,9 +4,9 @@ use crate::state::catalog::{ordered_providers, provider_meta};
 use crate::state::models::{RateWindow, UsageMeter};
 use crate::state::store::now_ms;
 use crate::state::usage::{
-    ProviderUsageSummary, UsageRange, aggregate_by_provider, available_months, build_daily_series,
-    extract_usage_entries, fmt_compact_tokens, fmt_usd, format_date_time, format_month_label,
-    format_time_hm, format_until_reset, local_month_key, quota_meters,
+    DailyProviderUsage, ProviderUsageSummary, UsageRange, aggregate_by_provider, available_months,
+    build_daily_series, extract_usage_entries, fmt_compact_tokens, fmt_usd, format_date_time,
+    format_month_label, format_time_hm, format_until_reset, local_month_key, quota_meters,
 };
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::{provider_color, provider_dot};
@@ -17,11 +17,52 @@ use crate::ui::primitives::{
     segmented_slider,
 };
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
-pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
-    let theme = &app.theme;
-    let now = now_ms();
+#[derive(Clone, PartialEq, Eq)]
+struct UsageMemoKey {
+    sessions_rev: u64,
+    report_rev: u64,
+    range: UsageRange,
+    month: Option<String>,
+    provider_order: Vec<String>,
+}
+
+struct UsageMemoValue {
+    daily: Vec<DailyProviderUsage>,
+    max_day_total: u64,
+    providers: Vec<&'static str>,
+    active_providers: Vec<&'static str>,
+    months: Vec<String>,
+    active_month: String,
+    table_stats: HashMap<&'static str, ProviderUsageSummary>,
+    all_msgs: u64,
+    all_cost: f64,
+}
+
+thread_local! {
+    static USAGE_MEMO: RefCell<Option<(UsageMemoKey, Rc<UsageMemoValue>)>> = const { RefCell::new(None) };
+}
+
+fn memoized_usage_data(app: &QuorumApp, now: u64) -> Rc<UsageMemoValue> {
+    let key = UsageMemoKey {
+        sessions_rev: app.store.sessions_rev,
+        report_rev: app.store.usage_report_rev,
+        range: app.usage_range,
+        month: app.usage_month.clone(),
+        provider_order: app.store.data.settings.provider_order.clone(),
+    };
+    if let Some(hit) = USAGE_MEMO.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| Rc::clone(v))
+    }) {
+        return hit;
+    }
+
     let report = app.store.usage_report.as_ref();
     let entries = extract_usage_entries(&app.store.data);
     let daily = build_daily_series(&entries, report, 14, now);
@@ -66,6 +107,29 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     let (all_msgs, all_cost): (u64, f64) = all_stats
         .values()
         .fold((0, 0.0), |acc, s| (acc.0 + s.msgs, acc.1 + s.cost));
+
+    let computed = Rc::new(UsageMemoValue {
+        daily,
+        max_day_total,
+        providers,
+        active_providers,
+        months,
+        active_month,
+        table_stats,
+        all_msgs,
+        all_cost,
+    });
+    USAGE_MEMO.with(|cell| {
+        *cell.borrow_mut() = Some((key, Rc::clone(&computed)));
+    });
+    computed
+}
+
+pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let now = now_ms();
+    let report = app.store.usage_report.as_ref();
+    let memo = memoized_usage_data(app, now);
 
     let kimi_totals = report.map(|rep| {
         rep.days
@@ -115,19 +179,55 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             this.refresh_cli_usage("antigravity", cx);
                             this.refresh_cli_usage("kimi", cx);
                         }))
-                        .child(if app.usage_loading {
-                            spinning_icon("usage-refresh-spin", "refresh-cw", 13.0, theme.muted)
-                                .into_any_element()
-                        } else {
-                            icon("refresh-cw", 13.0, theme.muted)
-                        })
-                        .child(if app.usage_loading {
-                            "Lädt …"
-                        } else {
-                            "Aktualisieren"
-                        }),
+                        .child(
+                            if app.usage_loading || !app.store.cli_usage_busy.is_empty() {
+                                spinning_icon("usage-refresh-spin", "refresh-cw", 13.0, theme.muted)
+                                    .into_any_element()
+                            } else {
+                                icon("refresh-cw", 13.0, theme.muted)
+                            },
+                        )
+                        .child(
+                            if app.usage_loading || !app.store.cli_usage_busy.is_empty() {
+                                tr(app.lang, "Lädt …")
+                            } else {
+                                tr(app.lang, "Aktualisieren")
+                            },
+                        ),
                 ),
         )
+        .when_some(app.usage_error.clone(), |col, err| {
+            col.child(
+                div()
+                    .w_full()
+                    .px(em(12.0))
+                    .py(em(9.0))
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(with_alpha(theme.bad, 0.4))
+                    .bg(theme.bad_soft)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(em(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(em(12.0))
+                            .text_color(theme.bad)
+                            .child(SharedString::from(format!(
+                                "Usage-Scan fehlgeschlagen: {err}"
+                            ))),
+                    )
+                    .child(
+                        btn(theme)
+                            .id("usage-retry-btn")
+                            .on_click(cx.listener(|this, _ev, _win, cx| this.refresh_usage(cx)))
+                            .child(tr(app.lang, "Erneut prüfen")),
+                    ),
+            )
+        })
         .child(render_codex_limits_card(app, now))
         .child(render_cli_limits_card(app, "claude", cx))
         .child(render_cli_limits_card(app, "antigravity", cx))
@@ -135,24 +235,24 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .child(render_kimi_usage_card(theme, report.is_some(), kimi_totals))
         .child(render_daily_stacked_chart(
             theme,
-            &daily,
-            max_day_total,
-            &active_providers,
+            &memo.daily,
+            memo.max_day_total,
+            &memo.active_providers,
         ))
         .child(render_provider_summary_grid(
             theme,
-            &daily,
-            &active_providers,
+            &memo.daily,
+            &memo.active_providers,
         ))
         .child(render_hub_usage_table_card(
             app,
             HubUsageTableProps {
-                providers: &providers,
-                months: &months,
-                active_month: &active_month,
-                table_stats: &table_stats,
-                all_msgs,
-                all_cost,
+                providers: &memo.providers,
+                months: &memo.months,
+                active_month: &memo.active_month,
+                table_stats: &memo.table_stats,
+                all_msgs: memo.all_msgs,
+                all_cost: memo.all_cost,
             },
             cx,
         ))
@@ -192,12 +292,20 @@ fn render_codex_limits_card(app: &QuorumApp, now: u64) -> AnyElement {
                     )
                 }),
         )
-        .when(report.is_none(), |card| {
+        .when(report.is_none() && app.usage_error.is_none(), |card| {
             card.child(
                 div()
                     .text_size(em(12.0))
                     .text_color(theme.muted)
                     .child("Lade Codex-Limits …"),
+            )
+        })
+        .when(report.is_none() && app.usage_error.is_some(), |card| {
+            card.child(
+                div()
+                    .text_size(em(12.0))
+                    .text_color(theme.subtle)
+                    .child("Codex-Limits derzeit nicht verfügbar."),
             )
         })
         .when(report.is_some() && lim.is_none(), |card| {

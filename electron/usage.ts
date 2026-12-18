@@ -1,5 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { UsageReport, UsageTokens } from '../shared/types';
@@ -9,12 +8,24 @@ const day = (t: number | string) => { const d = new Date(t); return `${d.getFull
 const zero = (): UsageTokens => ({ input: 0, output: 0, cached: 0, sessions: 0 });
 
 type FileInfo = { path: string; mtime: number; size: number };
-function walk(dir: string, match: (n: string) => boolean, since: number, out: FileInfo[] = [], depth = 0): FileInfo[] {
-  if (!existsSync(dir) || depth > 5) return out;
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
+async function walk(dir: string, match: (n: string) => boolean, since: number, out: FileInfo[] = [], depth = 0): Promise<FileInfo[]> {
+  if (depth > 5) return out;
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
     const p = join(dir, e.name);
-    if (e.isDirectory()) walk(p, match, since, out, depth + 1);
-    else if (match(e.name)) { try { const st = statSync(p); if (st.mtimeMs >= since) out.push({ path: p, mtime: st.mtimeMs, size: st.size }); } catch { /* weg */ } }
+    if (e.isDirectory()) {
+      await walk(p, match, since, out, depth + 1);
+    } else if (match(e.name)) {
+      try {
+        const st = await stat(p);
+        if (st.mtimeMs >= since) out.push({ path: p, mtime: st.mtimeMs, size: st.size });
+      } catch { /* weg */ }
+    }
   }
   return out;
 }
@@ -34,8 +45,16 @@ export async function scanUsage(): Promise<UsageReport> {
   let limits: UsageReport['codexLimits'] = null;
   let limitsAt = 0;
 
+  const seenPaths = new Set<string>();
+  const [claudeFiles, codexFiles, kimiFiles] = await Promise.all([
+    walk(join(homedir(), '.claude', 'projects'), (n) => n.endsWith('.jsonl'), since),
+    walk(join(homedir(), '.codex', 'sessions'), (n) => n.startsWith('rollout-') && n.endsWith('.jsonl'), since),
+    walk(join(homedir(), '.kimi-code', 'sessions'), (n) => n === 'wire.jsonl', since),
+  ]);
+
   // Claude Code: usage je Assistant-Nachricht (eine Nachricht kann über mehrere Zeilen verteilt sein -> je ID das Maximum)
-  for (const f of walk(join(homedir(), '.claude', 'projects'), (n) => n.endsWith('.jsonl'), since)) {
+  for (const f of claudeFiles) {
+    seenPaths.add(f.path);
     let msgs = fresh(f)?.claude;
     if (!msgs) {
     msgs = new Map<string, ClaudeMsg>();
@@ -64,7 +83,8 @@ export async function scanUsage(): Promise<UsageReport> {
   }
 
   // Codex: Summe der letzten token_count je Session/Tag, plus aktuelle Rate-Limits
-  for (const f of walk(join(homedir(), '.codex', 'sessions'), (n) => n.startsWith('rollout-') && n.endsWith('.jsonl'), since)) {
+  for (const f of codexFiles) {
+    seenPaths.add(f.path);
     let info = fresh(f)?.codex;
     if (!info) {
     const perDay = new Map<string, ClaudeMsg>(); // letzter kumulativer Stand je lokalem Tag
@@ -108,7 +128,8 @@ export async function scanUsage(): Promise<UsageReport> {
   }
 
   // Kimi Code: usage.record-Einträge aus ~/.kimi-code/sessions/**/wire.jsonl
-  for (const f of walk(join(homedir(), '.kimi-code', 'sessions'), (n) => n === 'wire.jsonl', since)) {
+  for (const f of kimiFiles) {
+    seenPaths.add(f.path);
     let perDay = fresh(f)?.kimi;
     if (!perDay) {
       perDay = new Map<string, KimiDay>();
@@ -141,6 +162,11 @@ export async function scanUsage(): Promise<UsageReport> {
     }
   }
 
+  for (const cachedPath of fileCache.keys()) {
+    if (!seenPaths.has(cachedPath)) {
+      fileCache.delete(cachedPath);
+    }
+  }
   const days = Object.entries(byDay).sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date, ...v }));
   return { days, codexLimits: limits };
 }

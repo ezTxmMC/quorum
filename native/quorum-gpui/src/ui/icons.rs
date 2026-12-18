@@ -1,8 +1,24 @@
 use crate::theme::em;
 use gpui::{AnyElement, AssetSource, Hsla, Result, SharedString, prelude::*, svg};
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 pub struct QuorumAssets;
+
+static ICON_PATHS: OnceLock<HashMap<&'static str, SharedString>> = OnceLock::new();
+
+fn cached_icon_path(name: &'static str) -> SharedString {
+    let map = ICON_PATHS.get_or_init(|| {
+        LUCIDE_ICONS
+            .iter()
+            .map(|&(key, _)| (key, SharedString::from(format!("icons/{key}.svg"))))
+            .collect()
+    });
+    map.get(name)
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(format!("icons/{name}.svg")))
+}
 
 impl AssetSource for QuorumAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
@@ -22,14 +38,14 @@ impl AssetSource for QuorumAssets {
         }
         Ok(LUCIDE_ICONS
             .iter()
-            .map(|&(name, _)| SharedString::from(format!("icons/{name}.svg")))
+            .map(|&(name, _)| cached_icon_path(name))
             .collect())
     }
 }
 
 pub fn icon_svg(name: &'static str, size: f32, color: Hsla) -> gpui::Svg {
     svg()
-        .path(SharedString::from(format!("icons/{name}.svg")))
+        .path(cached_icon_path(name))
         .size(em(size))
         .flex_shrink_0()
         .text_color(color)
@@ -37,6 +53,18 @@ pub fn icon_svg(name: &'static str, size: f32, color: Hsla) -> gpui::Svg {
 
 pub fn icon(name: &'static str, size: f32, color: Hsla) -> AnyElement {
     icon_svg(name, size, color).into_any_element()
+}
+
+pub fn icon_hover(
+    name: &'static str,
+    size: f32,
+    color: Hsla,
+    hover_color: Hsla,
+    group: impl Into<SharedString>,
+) -> AnyElement {
+    icon_svg(name, size, color)
+        .group_hover(group, move |s| s.text_color(hover_color))
+        .into_any_element()
 }
 
 const LUCIDE_ICONS: &[(&str, &str)] = &[

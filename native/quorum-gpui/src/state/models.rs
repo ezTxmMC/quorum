@@ -138,6 +138,10 @@ pub struct Settings {
     #[serde(default)]
     pub remember_last_chat: Option<bool>,
     #[serde(default)]
+    pub last_active_chat_id: Option<String>,
+    #[serde(default)]
+    pub terminal_height: Option<f32>,
+    #[serde(default)]
     pub provider_order: Vec<String>,
     #[serde(default)]
     pub disabled_providers: Vec<String>,
@@ -178,6 +182,8 @@ impl Default for Settings {
             show_older_models: Some(false),
             show_usage_in_composer: Some(true),
             remember_last_chat: Some(true),
+            last_active_chat_id: None,
+            terminal_height: Some(260.0),
             provider_order: Vec::new(),
             disabled_providers: Vec::new(),
             hidden_models: HashMap::new(),
@@ -576,6 +582,8 @@ pub struct RemoteConnectedClient {
     pub via: String,
     #[serde(default, deserialize_with = "deserialize_js_u64")]
     pub connected_at: u64,
+    #[serde(default)]
+    pub selected_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

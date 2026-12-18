@@ -11,8 +11,8 @@ use crate::shell::frame::CLIENT_INSET;
 use crate::theme::rem_size_for_scale;
 use crate::ui::icons::QuorumAssets;
 use gpui::{
-    App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px,
-    size,
+    App, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
+    prelude::*, px, size,
 };
 
 fn main() {
@@ -50,7 +50,14 @@ fn main() {
                 window.set_client_inset(CLIENT_INSET);
                 window.set_rem_size(rem_size_for_scale(cx.text_scale_factor()));
                 let entity = cx.new(QuorumApp::new);
-                let focus = entity.read(cx).focus_handle.clone();
+                let weak_close = entity.downgrade();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    let _ = weak_close.update(cx, |app, _cx| {
+                        app.flush_profile_on_close();
+                    });
+                    true
+                });
+                let focus = entity.read(cx).composer.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
                 entity
             });

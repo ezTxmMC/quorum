@@ -154,6 +154,10 @@ pub fn local_month_key(ts_ms: u64) -> String {
     format!("{year:04}-{month:02}")
 }
 
+pub fn prime_local_utc_offset() {
+    let _ = local_utc_offset_secs();
+}
+
 fn local_utc_offset_secs() -> i64 {
     static OFFSET: OnceLock<i64> = OnceLock::new();
     *OFFSET.get_or_init(|| {
