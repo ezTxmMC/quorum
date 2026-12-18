@@ -5,6 +5,9 @@ import { openSync, closeSync, readFileSync, chmodSync, existsSync, mkdirSync, mk
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from '../cli/args.ts';
+import { DARK_PALETTE, stripAnsi } from '../cli/tui/ansi.ts';
+import { parseInputChunk } from '../cli/tui/input.ts';
+import { renderMarkdownAnsi } from '../cli/tui/markdown.ts';
 import { applyInbox } from '../shared/inbox.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'quorum-cli-'));
@@ -109,4 +112,18 @@ createInterface({ input: createReadStream(null, { fd: 0 }) }).on('line', (l) => 
   assert.ok(kimiEv.some((e) => e.type === 'session' && e.sessionId === 'kimi-cli-1'));
   console.log('Kimi Code CLI provider passed (fixture).');
 }
-console.log('CLI checks passed: argument parsing, folder/file resolution, chromium switches, prompt words.');
+// Fullscreen Node TUI: raw input parser (keys, bracketed paste, SGR mouse) & TrueColor markdown renderer.
+const parsedKeys = parseInputChunk('\x0b\x1b[A\x1b[<64;12;5M\x1b[200~hello paste\x1b[201~');
+assert.equal(parsedKeys.length, 4, 'parses Ctrl+K, Up, mouse wheel up, and bracketed paste');
+assert.deepEqual(parsedKeys[0], { kind: 'key', name: 'k', ctrl: true, alt: false, shift: false });
+assert.deepEqual(parsedKeys[1], { kind: 'key', name: 'up', ctrl: false, alt: false, shift: false });
+assert.deepEqual(parsedKeys[2], { kind: 'mouse', action: 'wheel_up', x: 11, y: 4 });
+assert.deepEqual(parsedKeys[3], { kind: 'paste', text: 'hello paste' });
+
+const mdLines = renderMarkdownAnsi('# Quorum\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```ts\nconst ok = true;\n```', 60, DARK_PALETTE);
+const mdPlain = mdLines.map(stripAnsi).join('\n');
+assert.match(mdPlain, /Quorum/);
+assert.match(mdPlain, /┌─+┬─+┐/);
+assert.match(mdPlain, /const ok = true;/);
+
+console.log('CLI checks passed: argument parsing, folder/file resolution, TUI input/markdown, prompt words.');

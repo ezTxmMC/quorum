@@ -158,6 +158,7 @@ jobs:
           workspaces: |
             native/chat-host -> .cargo-target
             native/quorum-core -> .cargo-target
+            native/quorum-cli -> .cargo-target
             native/quorum-gpui -> .cargo-target
             native/updater -> .cargo-target
             native/quorum-relay -> .cargo-target
@@ -170,7 +171,7 @@ jobs:
       - run: npm test && npm run test:integration
       - run: npm run build:service && npm run build:worker && npm run build:cli
       - run: |
-          for crate in native/chat-host native/quorum-core native/quorum-gpui native/updater native/quorum-relay mobile/quorum-remote/rust; do
+          for crate in native/chat-host native/quorum-core native/quorum-cli native/quorum-gpui native/updater native/quorum-relay mobile/quorum-remote/rust; do
             cargo fmt --manifest-path "$crate/Cargo.toml" --check
             cargo clippy --locked --manifest-path "$crate/Cargo.toml" --all-targets -- -D warnings
             cargo test --locked --manifest-path "$crate/Cargo.toml"
@@ -216,6 +217,7 @@ jobs:
           workspaces: |
             native/chat-host -> .cargo-target
             native/quorum-core -> .cargo-target
+            native/quorum-cli -> .cargo-target
             native/quorum-gpui -> .cargo-target
             native/updater -> .cargo-target
 
@@ -235,6 +237,7 @@ jobs:
           STAGE="release/quorum-${RELEASE_TAG}-linux-x64"
           mkdir -p "$STAGE/dist-service" "$STAGE/dist-electron" "$STAGE/native/bin" "$STAGE/python" "$STAGE/share/applications" "$STAGE/share/icons/hicolor/512x512/apps"
           cp .cargo-target/release/quorum-gpui "$STAGE/quorum"
+          cp native/bin/quorum-cli "$STAGE/quorum-cli"
           cp dist-service/quorum-service.mjs "$STAGE/dist-service/"
           cp dist-electron/chat-worker.js "$STAGE/dist-electron/"
           cp native/bin/quorum-chat-host native/bin/quorum-3d-engine native/bin/quorum-updater "$STAGE/native/bin/"
@@ -252,6 +255,15 @@ jobs:
           DESKTOP
           tar -czf "release/Quorum-${RELEASE_TAG}-linux-x64.tar.gz" -C release "quorum-${RELEASE_TAG}-linux-x64"
 
+          # Headless terminal & remote-server bundle (zero GUI/Vulkan/Wayland dependencies).
+          CLI_STAGE="release/quorum-cli-${RELEASE_TAG}-linux-x64"
+          mkdir -p "$CLI_STAGE/dist-service" "$CLI_STAGE/dist-electron" "$CLI_STAGE/native/bin"
+          cp native/bin/quorum-cli "$CLI_STAGE/quorum-cli"
+          cp dist-service/quorum-service.mjs "$CLI_STAGE/dist-service/"
+          cp dist-electron/chat-worker.js "$CLI_STAGE/dist-electron/"
+          cp native/bin/quorum-chat-host "$CLI_STAGE/native/bin/"
+          tar -czf "release/Quorum-CLI-${RELEASE_TAG}-linux-x64.tar.gz" -C release "quorum-cli-${RELEASE_TAG}-linux-x64"
+
       - name: Publish Linux Package to Release
         if: needs.meta.outputs.should_publish == 'true'
         env:
@@ -260,8 +272,9 @@ jobs:
         run: |
           set -euo pipefail
           ARCHIVE="release/Quorum-${RELEASE_TAG}-linux-x64.tar.gz"
+          CLI_ARCHIVE="release/Quorum-CLI-${RELEASE_TAG}-linux-x64.tar.gz"
           for attempt in 1 2 3; do
-            if gh release upload "$RELEASE_TAG" "$ARCHIVE" --clobber; then
+            if gh release upload "$RELEASE_TAG" "$ARCHIVE" "$CLI_ARCHIVE" --clobber; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -270,7 +283,7 @@ jobs:
             sleep $((attempt * 5))
           done
 
-          (cd release && sha256sum "Quorum-${RELEASE_TAG}-linux-x64.tar.gz") > checksums-linux-x64.txt
+          (cd release && sha256sum "Quorum-${RELEASE_TAG}-linux-x64.tar.gz" "Quorum-CLI-${RELEASE_TAG}-linux-x64.tar.gz") > checksums-linux-x64.txt
           : > existing-sums.txt
           gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -O existing-sums.txt --clobber 2>/dev/null || true
           cat existing-sums.txt checksums-linux-x64.txt 2>/dev/null | awk 'NF>=2 { sums[$2]=$1 } END { for (f in sums) print sums[f] "  " f }' | sort -k2 > SHA256SUMS.txt
@@ -323,6 +336,7 @@ jobs:
           workspaces: |
             native/chat-host -> .cargo-target
             native/quorum-core -> .cargo-target
+            native/quorum-cli -> .cargo-target
             native/quorum-gpui -> .cargo-target
 
       - name: Install Dependencies
@@ -334,6 +348,7 @@ jobs:
         run: |
           npm run icons
           npm run build:backend-assets
+          npm run build:cli-native
           cargo build --release --locked --manifest-path native/quorum-gpui/Cargo.toml
 
       - name: Package Platform Bundle
@@ -350,9 +365,11 @@ jobs:
           cp python/*.py python/requirements.txt "$STAGE/python/"
           if [ "$MATRIX_NAME" = "windows-x64" ]; then
             cp .cargo-target/release/quorum-gpui.exe "$STAGE/Quorum.exe"
+            cp native/bin/quorum-cli.exe "$STAGE/quorum-cli.exe"
             powershell -Command "Compress-Archive -Path '$STAGE' -DestinationPath 'release/Quorum-${RELEASE_TAG}-windows-x64.zip' -Force"
           else
             cp .cargo-target/release/quorum-gpui "$STAGE/quorum"
+            cp native/bin/quorum-cli "$STAGE/quorum-cli"
             tar -czf "release/Quorum-${RELEASE_TAG}-macos-arm64.tar.gz" -C release "quorum-${RELEASE_TAG}-macos-arm64"
           fi
 

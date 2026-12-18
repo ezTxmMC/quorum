@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "npm run gpui:dev",
-    "build": "npm run typecheck && npm run build:cli && npm run build:backend-assets && npm run build:updater && cargo build --release --locked --manifest-path native/quorum-gpui/Cargo.toml",
+    "build": "npm run typecheck && npm run build:cli && npm run build:cli-native && npm run build:backend-assets && npm run build:updater && cargo build --release --locked --manifest-path native/quorum-gpui/Cargo.toml",
     "typecheck": "tsc -p tsconfig.node.json",
     "lint": "biome lint .",
     "format": "biome format --write .",
@@ -17,6 +17,10 @@
     "release:beta": "node scripts/release.ts beta",
     "release:stable": "node scripts/release.ts release",
     "build:cli": "vite build -c vite.cli.config.ts",
+    "build:cli-native": "node scripts/build-cli-native.mjs",
+    "cli:dev": "npm run build:service && npm run build:worker && cargo run --manifest-path native/quorum-cli/Cargo.toml --",
+    "cli:clippy": "cargo clippy --locked --manifest-path native/quorum-cli/Cargo.toml --all-targets -- -D warnings",
+    "cli:test": "cargo test --locked --manifest-path native/quorum-cli/Cargo.toml",
     "build:service": "vite build -c vite.service.config.ts",
     "build:worker": "vite build -c vite.worker.config.ts",
     "build:updater": "node scripts/build-updater.mjs",
@@ -67,7 +71,8 @@
   },
   "homepage": "https://github.com/ezTxmMC/quorum",
   "bin": {
-    "quorum": "bin/quorum.mjs"
+    "quorum": "bin/quorum.mjs",
+    "quorum-cli": "bin/quorum-cli.mjs"
   },
   "engines": {
     "node": ">=24"

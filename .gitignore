@@ -10,6 +10,7 @@ native/updater/target/
 native/bin/
 
 native/quorum-core/target/
+native/quorum-cli/target/
 native/quorum-desktop/target/
 native/quorum-gpui/target/
 

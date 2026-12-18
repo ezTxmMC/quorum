@@ -22,13 +22,14 @@ npm run dev
 | Component | Path | Role |
 | --- | --- | --- |
 | Native Desktop UI | `native/quorum-gpui` | GPUI 0.3.0 desktop application (Chat, 3D Studio, Remote, Workflows, Terminal, Usage & Limits, Settings) |
+| Fullscreen Terminal CLI | `native/quorum-cli` | Standalone Rust Ratatui fullscreen animated TUI & headless remote-server CLI (zero GUI dependencies) |
 | Core Library & 3D Engine | `native/quorum-core` | SQLite profile store (`quorum.sqlite`), `quorum-3d-engine`, chat job supervision, service RPC bridge |
 | Chat Host Supervisor | `native/chat-host` | Durable per-chat supervisor process with event journal |
 | Linux Updater | `native/updater` | Standalone Rust GUI updater (`eframe`) |
 | Quorum Remote Relay | `native/quorum-relay` | WebSocket relay server for remote desktop connections |
 | Quorum Remote Android | `mobile/quorum-remote` | Rust + Android client (`dev.quorum.remote`) |
 | Provider & Terminal Service | `desktop/service.ts` | Node RPC service bridging CLI runners, PTYs, Git, and Remote Host |
-| CLI | `cli/`, `bin/quorum.mjs` | Command-line and headless runner |
+| CLI & Node TUI | `cli/`, `bin/quorum.mjs`, `bin/quorum-cli.mjs` | Fullscreen animated Node TUI (`--tui`), one-shot runner (`-p`), plans CLI, and native `quorum-cli` launcher |
 
 ## Providers & Usage Limits
 
@@ -37,9 +38,17 @@ Quorum supports **Claude Code**, **GPT Codex**, **Antigravity**, **Kimi Code** (
 - **Live Usage & Limits** are available in **Settings → Nutzung** and directly in the chat composer for **GPT Codex**, **Claude Code**, **Antigravity**, and **Kimi Code**.
 - **Sandboxed provider variants** use `bubblewrap` on Linux only.
 
-## Command line
+## Command line & Remote-Server TUI
 
 ```sh
+# Standalone native Rust fullscreen TUI (zero GUI/Wayland/Vulkan deps)
+npm run cli:dev
+npm run build:cli-native
+node bin/quorum-cli.mjs .                              # Fullscreen animated Quorum TUI
+node bin/quorum-cli.mjs --connect 192.168.1.50:4889    # Connect directly to remote Quorum host
+node bin/quorum-cli.mjs --host --daemon --port 4889    # Headless Remote Host for SSH servers
+
+# Pure Node fullscreen animated TUI & scriptable runner
 npm run build:cli
 node bin/quorum.mjs --tui .
 node bin/quorum.mjs -P acp -m kimi -p "Explain this project" .

@@ -1,0 +1,314 @@
+use crate::backend::models::{ModelInfo, ProviderOptions, ProviderStatus};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProviderMeta {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub color: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModeChoice {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub hint: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CliDiagnostic {
+    pub label: &'static str,
+    pub args: &'static [&'static str],
+}
+
+pub const PROVIDER_ORDER: [&str; 9] = [
+    "claude",
+    "codex",
+    "antigravity",
+    "kimi",
+    "opencode",
+    "acp",
+    "ollama",
+    "local",
+    "api",
+];
+
+pub const PROVIDERS: [ProviderMeta; 9] = [
+    ProviderMeta {
+        id: "claude",
+        name: "Claude Code",
+        color: 0xd97757,
+    },
+    ProviderMeta {
+        id: "codex",
+        name: "GPT Codex",
+        color: 0x10a37f,
+    },
+    ProviderMeta {
+        id: "antigravity",
+        name: "Antigravity",
+        color: 0x4c8bf5,
+    },
+    ProviderMeta {
+        id: "kimi",
+        name: "Kimi Code",
+        color: 0x38bdf8,
+    },
+    ProviderMeta {
+        id: "opencode",
+        name: "OpenCode",
+        color: 0xe6c34a,
+    },
+    ProviderMeta {
+        id: "acp",
+        name: "ACP-Agenten",
+        color: 0x34d399,
+    },
+    ProviderMeta {
+        id: "ollama",
+        name: "Ollama",
+        color: 0xd6d3cd,
+    },
+    ProviderMeta {
+        id: "local",
+        name: "llama.cpp",
+        color: 0x8fb7a8,
+    },
+    ProviderMeta {
+        id: "api",
+        name: "API",
+        color: 0xa78bfa,
+    },
+];
+
+pub fn is_valid_provider(id: &str) -> bool {
+    PROVIDER_ORDER.contains(&id)
+}
+
+pub fn provider_meta(id: &str) -> ProviderMeta {
+    for item in PROVIDERS {
+        if item.id == id {
+            return item;
+        }
+    }
+    PROVIDERS[0]
+}
+
+pub fn ordered_providers(custom_order: &[String]) -> Vec<&'static str> {
+    let mut out = Vec::with_capacity(PROVIDER_ORDER.len());
+    for wanted in custom_order {
+        if let Some(&pid) = PROVIDER_ORDER.iter().find(|&&p| p == wanted)
+            && !out.contains(&pid)
+        {
+            out.push(pid);
+        }
+    }
+    for pid in PROVIDER_ORDER {
+        if !out.contains(&pid) {
+            out.push(pid);
+        }
+    }
+    out
+}
+
+pub fn is_text_only(provider: &str) -> bool {
+    matches!(provider, "ollama" | "local" | "api")
+}
+
+pub fn efforts_for(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "claude" | "codex" | "antigravity" => &["low", "medium", "high", "xhigh", "max"],
+        "kimi" => &["low", "medium", "high"],
+        _ => &[],
+    }
+}
+
+pub fn modes_for(provider: &str) -> &'static [ModeChoice] {
+    const CODING_MODES: [ModeChoice; 5] = [
+        ModeChoice {
+            id: "ask",
+            label: "Fragen",
+            hint: "Fragt vor Änderungen nach",
+        },
+        ModeChoice {
+            id: "edit",
+            label: "Bearbeiten",
+            hint: "Bearbeitet Dateien direkt",
+        },
+        ModeChoice {
+            id: "plan",
+            label: "Plan",
+            hint: "Nur lesend, plant zuerst",
+        },
+        ModeChoice {
+            id: "auto",
+            label: "Auto",
+            hint: "Eigenständige Bearbeitung",
+        },
+        ModeChoice {
+            id: "full",
+            label: "Vollzugriff",
+            hint: "Ohne Rückfragen ausführen",
+        },
+    ];
+    const TEXT_MODES: [ModeChoice; 1] = [ModeChoice {
+        id: "ask",
+        label: "Text",
+        hint: "Reiner Text-Chat ohne Tools",
+    }];
+    if is_text_only(provider) {
+        return &TEXT_MODES;
+    }
+    &CODING_MODES
+}
+
+pub fn apply_mode_patch(provider: &str, mode_id: &str, opts: &mut ProviderOptions) {
+    if provider == "codex" {
+        match mode_id {
+            "plan" => {
+                opts.sandbox = Some("read-only".to_owned());
+                opts.approval_policy = Some("on-request".to_owned());
+            }
+            "full" => {
+                opts.sandbox = Some("danger-full-access".to_owned());
+                opts.approval_policy = Some("never".to_owned());
+            }
+            "auto" => {
+                opts.sandbox = Some("workspace-write".to_owned());
+                opts.approval_policy = Some("on-failure".to_owned());
+            }
+            _ => {
+                opts.sandbox = Some("workspace-write".to_owned());
+                opts.approval_policy = Some("on-request".to_owned());
+            }
+        }
+        opts.permission = Some(mode_id.to_owned());
+        return;
+    }
+    opts.permission = Some(mode_id.to_owned());
+}
+
+pub fn active_mode_id(provider: &str, opts: &ProviderOptions) -> &'static str {
+    if let Some(p) = opts.permission.as_deref() {
+        for choice in modes_for(provider) {
+            if choice.id == p {
+                return choice.id;
+            }
+        }
+    }
+    if provider == "codex" && opts.sandbox.as_deref() == Some("read-only") {
+        return "plan";
+    }
+    "ask"
+}
+
+pub fn fallback_models(provider: &str) -> Vec<ModelInfo> {
+    let pairs: &[(&str, &str)] = match provider {
+        "claude" => &[
+            ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
+            ("claude-opus-4-6", "Claude Opus 4.6"),
+            ("claude-haiku-4-5", "Claude Haiku 4.5"),
+        ],
+        "codex" => &[
+            ("gpt-5.4", "GPT-5.4"),
+            ("gpt-5.3-codex", "GPT-5.3 Codex"),
+            ("o3", "o3"),
+        ],
+        "antigravity" => &[
+            ("gemini-3-pro", "Gemini 3 Pro"),
+            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+            ("claude-sonnet-4-6", "Claude Sonnet 4.6 (AGY)"),
+        ],
+        "kimi" => &[
+            ("kimi-k3.1-pro", "Kimi K3.1 Pro"),
+            ("kimi-k2-thinking", "Kimi K2 Thinking"),
+        ],
+        "opencode" => &[("default", "OpenCode Standard")],
+        "acp" => &[("kimi", "Kimi ACP"), ("claude", "Claude ACP")],
+        _ => &[],
+    };
+    pairs
+        .iter()
+        .map(|(id, label)| ModelInfo {
+            id: (*id).to_owned(),
+            label: (*label).to_owned(),
+            hint: None,
+            efforts: None,
+            legacy: Some(false),
+        })
+        .collect()
+}
+
+pub fn models_for_provider(
+    provider: &str,
+    statuses: &HashMap<String, ProviderStatus>,
+    custom: Option<&[ModelInfo]>,
+) -> Vec<ModelInfo> {
+    let mut out = Vec::new();
+    if let Some(st) = statuses.get(provider)
+        && !st.models.is_empty()
+    {
+        out.extend(st.models.iter().cloned());
+    }
+    if out.is_empty() {
+        out.extend(fallback_models(provider));
+    }
+    if let Some(extra) = custom {
+        for item in extra {
+            if !out.iter().any(|m| m.id == item.id) {
+                out.push(item.clone());
+            }
+        }
+    }
+    out
+}
+
+pub fn cli_diagnostics(provider: &str) -> &'static [CliDiagnostic] {
+    const COMMON: [CliDiagnostic; 2] = [
+        CliDiagnostic {
+            label: "Version",
+            args: &["--version"],
+        },
+        CliDiagnostic {
+            label: "Hilfe",
+            args: &["--help"],
+        },
+    ];
+    const CLAUDE: [CliDiagnostic; 4] = [
+        CliDiagnostic {
+            label: "Version",
+            args: &["--version"],
+        },
+        CliDiagnostic {
+            label: "Auth-Status",
+            args: &["auth", "status"],
+        },
+        CliDiagnostic {
+            label: "MCP-Server",
+            args: &["mcp", "list"],
+        },
+        CliDiagnostic {
+            label: "Agenten",
+            args: &["agents"],
+        },
+    ];
+    const CODEX: [CliDiagnostic; 3] = [
+        CliDiagnostic {
+            label: "Version",
+            args: &["--version"],
+        },
+        CliDiagnostic {
+            label: "Login-Status",
+            args: &["login", "status"],
+        },
+        CliDiagnostic {
+            label: "MCP-Server",
+            args: &["mcp", "list"],
+        },
+    ];
+    match provider {
+        "claude" => &CLAUDE,
+        "codex" => &CODEX,
+        _ => &COMMON,
+    }
+}

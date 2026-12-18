@@ -19,6 +19,7 @@ export interface CliArgs {
   provider?: string;
   model?: string;
   permission?: string;
+  theme?: 'dark' | 'light';
   continueLast: boolean;
   json: boolean;
   /** Übrige Positionsargumente (bei -p: Teil des Prompts). */
@@ -75,6 +76,7 @@ export function parseArgs(argv: string[], cwd: string): CliArgs {
       case '--json': a.json = true; break;
       case '-c': case '--continue': a.continueLast = true; break;
       case '-p': case '--print': { const v = value(); if (v !== undefined) a.print = v; break; }
+      case '--theme': { const v = value(); if (v === 'dark' || v === 'light') a.theme = v; break; }
       default: {
         const key = VALUE_FLAGS[flag];
         if (key) { const v = value(); if (v !== undefined) a[key] = v; }
@@ -111,6 +113,7 @@ Options:
   -P, --provider <id>          claude | codex | antigravity | kimi | opencode | acp | ollama | local | api
   -m, --model <id>             Model id
       --permission <mode>      Provider permission mode (see the in-app mode names)
+      --theme <dark|light>     TUI color theme override
   -c, --continue               TUI: continue the latest chat of the folder
   -n, --new-window             Open a new window even if Quorum is already running
   -r, --reuse-window           Open the folder in the existing window
