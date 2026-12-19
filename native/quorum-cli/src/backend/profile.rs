@@ -7,7 +7,6 @@ use quorum_core::{
     plan::PlanStore,
     workspace::{Workspace, git as core_git},
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::json;
 use std::{
     fs::{self, OpenOptions},
@@ -99,17 +98,7 @@ fn load_from_desktop_db(db: &DesktopProfile, root: &Path) -> PersistedData {
 }
 
 fn load_readonly_snapshot(root: &Path) -> PersistedData {
-    let sqlite_path = root.join("quorum.sqlite");
-    if sqlite_path.is_file()
-        && let Ok(conn) =
-            Connection::open_with_flags(&sqlite_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        && let Ok(Some(raw)) = conn
-            .query_row(
-                "SELECT document FROM desktop_profile WHERE id = 1",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
+    if let Ok(Some(raw)) = DesktopProfile::load_raw_readonly(root)
         && let Ok(parsed) = serde_json::from_str::<PersistedData>(&raw)
     {
         return parsed;

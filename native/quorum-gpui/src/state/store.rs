@@ -1,3 +1,4 @@
+use crate::state::backend::IncrementalSaveSnapshot;
 use crate::state::catalog::{
     default_options_for_provider, default_visible_model, enabled_providers,
 };
@@ -169,6 +170,8 @@ pub struct AppStore {
     pub toast: Option<ToastState>,
     pub dirty_profile: bool,
     pub dirty_since: Option<Instant>,
+    pub dirty_session_ids: HashSet<String>,
+    pub dirty_all_sessions: bool,
     pub sessions_rev: u64,
     pub settings_rev: u64,
     pub remote_rev: u64,
@@ -223,6 +226,8 @@ impl AppStore {
             toast: None,
             dirty_profile: false,
             dirty_since: None,
+            dirty_session_ids: HashSet::new(),
+            dirty_all_sessions: false,
             sessions_rev: 1,
             settings_rev: 1,
             remote_rev: 1,
@@ -243,8 +248,58 @@ impl AppStore {
     }
 
     pub fn mark_sessions_dirty(&mut self) {
+        if let Some(active) = self.active_session_id.clone() {
+            self.dirty_session_ids.insert(active);
+        }
         self.sessions_rev = self.sessions_rev.wrapping_add(1);
         self.mark_dirty();
+    }
+
+    pub fn mark_session_dirty(&mut self, session_id: &str) {
+        self.dirty_session_ids.insert(session_id.to_owned());
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        self.mark_dirty();
+    }
+
+    pub fn is_session_deferred(&self, session_id: &str) -> bool {
+        self.data
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .is_some_and(|s| s.messages_deferred)
+    }
+
+    pub fn has_deferred_sessions(&self) -> bool {
+        self.data.sessions.iter().any(|s| s.messages_deferred)
+    }
+
+    pub fn apply_hydrated_session(&mut self, loaded: ChatSession) -> bool {
+        let Some(existing) = self.data.sessions.iter_mut().find(|s| s.id == loaded.id) else {
+            return false;
+        };
+        if !existing.messages_deferred {
+            return false;
+        }
+        // Preserve header metadata if it was edited before messages finished loading.
+        existing.messages = loaded.messages;
+        existing.messages_deferred = false;
+        existing.deferred_message_count = existing.messages.len();
+        for (k, v) in loaded.extra {
+            existing.extra.entry(k).or_insert(v);
+        }
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        true
+    }
+
+    pub fn take_incremental_save_snapshot(&mut self) -> IncrementalSaveSnapshot {
+        let dirty_ids = std::mem::take(&mut self.dirty_session_ids);
+        let save_all = std::mem::replace(&mut self.dirty_all_sessions, false);
+        IncrementalSaveSnapshot {
+            meta_only: self.data.meta_without_sessions(),
+            sessions: self.data.sessions.clone(),
+            dirty_ids,
+            save_all,
+        }
     }
 
     pub fn insert_files_cache(&mut self, dir: String, entries: Vec<FsEntry>) {
@@ -355,10 +410,12 @@ impl AppStore {
             created_at: now,
             updated_at: now,
             extra: HashMap::new(),
+            messages_deferred: false,
+            deferred_message_count: 0,
         };
         self.data.sessions.insert(0, SharedSession::new(session));
         self.select_session(&id, open_new_tab);
-        self.mark_sessions_dirty();
+        self.mark_session_dirty(&id);
         id
     }
 
@@ -399,7 +456,7 @@ impl AppStore {
         };
         let next = !session.pinned.unwrap_or(false);
         session.pinned = Some(next);
-        self.mark_sessions_dirty();
+        self.mark_session_dirty(session_id);
     }
 
     pub fn rename_session(&mut self, session_id: &str, title: &str) -> bool {
@@ -412,7 +469,7 @@ impl AppStore {
         };
         session.title = trimmed.to_owned();
         session.updated_at = now_ms();
-        self.mark_sessions_dirty();
+        self.mark_session_dirty(session_id);
         true
     }
 
@@ -441,7 +498,7 @@ impl AppStore {
         let id = session.id.clone();
         self.data.sessions.insert(0, session);
         self.select_session(&id, true);
-        self.mark_sessions_dirty();
+        self.mark_session_dirty(&id);
     }
 
     pub fn delete_message(&mut self, session_id: &str, message_id: &str) -> bool {
@@ -456,7 +513,7 @@ impl AppStore {
         let prefix = format!("{message_id}-");
         self.expanded_thinking.retain(|k| !k.starts_with(&prefix));
         session.updated_at = now_ms();
-        self.mark_sessions_dirty();
+        self.mark_session_dirty(session_id);
         true
     }
 
@@ -479,7 +536,7 @@ impl AppStore {
             }
             session.updated_at = now_ms();
         }
-        self.mark_sessions_dirty();
+        self.mark_session_dirty(&route.session_id);
         Some(route.session_id)
     }
 
@@ -629,7 +686,7 @@ impl AppStore {
             message_id: asst_msg_id.clone(),
         };
         self.runs.insert(run_id.clone(), run.clone());
-        self.mark_sessions_dirty();
+        self.mark_session_dirty(session_id);
 
         let prompt_payload = if non_image_notes.is_empty() {
             prompt_text
@@ -682,7 +739,7 @@ impl AppStore {
             if let Some(sid) = event["sessionId"].as_str() {
                 let prov = session.provider.clone();
                 session.provider_sessions.insert(prov, sid.to_owned());
-                self.mark_dirty();
+                self.mark_session_dirty(&route.session_id);
             }
             return None;
         }
@@ -833,13 +890,13 @@ impl AppStore {
                     run_id.to_owned(),
                 ));
                 self.runs.remove(run_id);
-                self.mark_sessions_dirty();
+                self.mark_session_dirty(&route.session_id);
                 return Some(route.session_id);
             }
             _ => {}
         }
         session.updated_at = now_ms();
-        self.mark_dirty();
+        self.mark_session_dirty(&route.session_id);
         None
     }
 
@@ -876,7 +933,7 @@ impl AppStore {
             let ord = match sort_by {
                 "created" => a.created_at.cmp(&b.created_at),
                 "title" => cmp_ignore_case(&a.title, &b.title),
-                "messages" => a.messages.len().cmp(&b.messages.len()),
+                "messages" => a.message_count().cmp(&b.message_count()),
                 _ => a.updated_at.cmp(&b.updated_at),
             };
             if asc { ord } else { ord.reverse() }
@@ -994,7 +1051,7 @@ impl RemoteSnapshotInputs {
                 "pinned": s.pinned.unwrap_or(false),
                 "updatedAt": s.updated_at,
                 "createdAt": s.created_at,
-                "messageCount": s.messages.len(),
+                "messageCount": s.message_count(),
                 "running": running,
                 "compacting": false,
                 "queuedCount": queued_list.len(),
@@ -1128,5 +1185,52 @@ mod tests {
         };
         assert_eq!(session.messages.len(), 2);
         assert_eq!(session.messages[1].blocks.len(), 2);
+    }
+
+    #[test]
+    fn deferred_hydration_preserves_header_edits_and_counts() {
+        let deferred = ChatSession {
+            id: "s-deferred".to_owned(),
+            title: "Original".to_owned(),
+            pinned: Some(false),
+            messages_deferred: true,
+            deferred_message_count: 3,
+            ..Default::default()
+        };
+        let mut data = PersistedData::default();
+        data.sessions.push(SharedSession::new(deferred));
+        let mut store = AppStore::new(data);
+        assert!(store.is_session_deferred("s-deferred"));
+        assert!(store.data.sessions[0].has_messages());
+        assert_eq!(store.data.sessions[0].message_count(), 3);
+
+        // Pin and rename before full messages finish hydrating.
+        store.toggle_pin("s-deferred");
+        assert!(store.rename_session("s-deferred", "Pinned & Renamed"));
+
+        let loaded = ChatSession {
+            id: "s-deferred".to_owned(),
+            title: "Original".to_owned(),
+            pinned: Some(false),
+            messages: vec![
+                Message {
+                    id: "m1".to_owned(),
+                    role: "user".to_owned(),
+                    ..Default::default()
+                },
+                Message {
+                    id: "m2".to_owned(),
+                    role: "assistant".to_owned(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(store.apply_hydrated_session(loaded));
+        assert!(!store.is_session_deferred("s-deferred"));
+        assert_eq!(store.data.sessions[0].title, "Pinned & Renamed");
+        assert_eq!(store.data.sessions[0].pinned, Some(true));
+        assert_eq!(store.data.sessions[0].messages.len(), 2);
+        assert_eq!(store.data.sessions[0].message_count(), 2);
     }
 }

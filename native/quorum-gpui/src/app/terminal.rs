@@ -67,6 +67,9 @@ impl QuorumApp {
         let has_tabs = !state.tabs.is_empty();
         self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
         self.terminal_shell_menu_open = false;
+        if opening && self.store.terminal_shells.is_empty() {
+            self.refresh_terminal_shells(cx);
+        }
         if opening && !has_tabs {
             self.add_terminal_tab_inner(None, cx);
             return true;

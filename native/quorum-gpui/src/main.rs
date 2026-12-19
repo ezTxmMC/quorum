@@ -8,6 +8,7 @@ mod views;
 
 use crate::app::QuorumApp;
 use crate::shell::frame::CLIENT_INSET;
+use crate::state::backend::Backend;
 use crate::theme::rem_size_for_scale;
 use crate::ui::icons::QuorumAssets;
 use gpui::{
@@ -16,9 +17,13 @@ use gpui::{
 };
 
 fn main() {
+    // Begin opening SQLite (fast split snapshot) and spawning the Node service immediately so
+    // boot I/O runs in parallel with Wayland/X11 + Vulkan/Blade initialization.
+    let boot = Backend::start_async();
+
     gpui_platform::application()
         .with_assets(QuorumAssets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             cx.on_text_scale_factor_change(|cx| {
                 let rem = rem_size_for_scale(cx.text_scale_factor());
                 for handle in cx.windows() {
@@ -46,10 +51,10 @@ fn main() {
                 ..Default::default()
             };
 
-            let open_task = cx.open_window(options, |window, cx| {
+            let open_task = cx.open_window(options, move |window, cx| {
                 window.set_client_inset(CLIENT_INSET);
                 window.set_rem_size(rem_size_for_scale(cx.text_scale_factor()));
-                let entity = cx.new(QuorumApp::new);
+                let entity = cx.new(|cx| QuorumApp::new(boot, cx));
                 let weak_close = entity.downgrade();
                 window.on_window_should_close(cx, move |_window, cx| {
                     let _ = weak_close.update(cx, |app, _cx| {

@@ -53,7 +53,7 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             let select_id = tab_id.clone();
             let close_id = tab_id.clone();
             let middle_close_id = tab_id.clone();
-            let title = if session.messages.is_empty() {
+            let title = if !session.has_messages() {
                 tr(app.lang, "Neuer Chat").to_owned()
             } else {
                 session.title.clone()
@@ -89,8 +89,7 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _ev, _win, cx| {
-                        this.store.close_tab(&middle_close_id);
-                        cx.notify();
+                        this.close_chat_tab(&middle_close_id, cx);
                     }),
                 )
                 .child(
@@ -142,8 +141,7 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             Some("Ctrl+W"),
                         ))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            this.store.close_tab(&close_id);
-                            cx.notify();
+                            this.close_chat_tab(&close_id, cx);
                         }))
                         .child(icon_for_btn("x", 11.0, theme)),
                 )

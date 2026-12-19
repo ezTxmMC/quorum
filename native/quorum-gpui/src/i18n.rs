@@ -195,6 +195,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Arbeitsverzeichnis ist sauber." => "Working directory is clean.",
         "BERECHTIGUNGEN FÜR DIESEN CHAT" => "PERMISSIONS FOR THIS CHAT",
         "NEUES TERMINAL MIT …" => "NEW TERMINAL WITH …",
+        "Chats werden geladen …" => "Loading chats …",
+        "Chatverlauf wird geladen …" => "Loading chat history …",
         _ => key,
     }
 }

@@ -64,7 +64,7 @@ impl QuorumApp {
             }
             "pin" => {
                 if let Some(sid) = cmd["sessionId"].as_str() {
-                    self.store.toggle_pin(sid);
+                    self.toggle_pin_chat(sid, cx);
                 }
             }
             "delete" => {

@@ -213,13 +213,62 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         supports_ultracode: meta.supports_ultracode,
         text_only,
         cwd_short: short_path(&session.cwd),
-        msg_count: session.messages.len(),
+        msg_count: session.message_count(),
         chat_tokens,
         running,
         active_run_id,
         can_send,
         goal: session.goal.clone(),
     };
+
+    if session.messages_deferred {
+        return div()
+            .relative()
+            .size_full()
+            .flex()
+            .min_h_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(em(9.0))
+                            .text_size(em(12.5))
+                            .text_color(theme.subtle)
+                            .child(spinning_icon(
+                                "chat-hydrate-spin",
+                                "loader-circle",
+                                15.0,
+                                theme.accent,
+                            ))
+                            .child(tr(app.lang, "Chatverlauf wird geladen …")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .px(em(16.0))
+                            .pb(em(14.0))
+                            .pt(em(4.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .flex_shrink_0()
+                            .child(render_composer_block(app, &composer_meta, false, cx)),
+                    ),
+            )
+            .into_any_element();
+    }
 
     if session.messages.is_empty() {
         let headline = match chat_kind.as_str() {

@@ -11,7 +11,7 @@ pub use terminal::{PopoutTermEvent, TermOp};
 use crate::i18n::{Lang, tr};
 use crate::shell::{dock, frame, sidebar, tabs, terminal as shell_terminal, topbar};
 use crate::state::{
-    backend::{Backend, BackendEvent},
+    backend::{Backend, BackendBoot, BackendEvent, LoadedBootProfile},
     models::{PersistedData, RemoteHostStatus, SharedSession},
     queue::{EventReceiver, EventSender, event_channel},
     remote_client::{RemoteClientController, RemoteClientEvent},
@@ -194,6 +194,12 @@ pub struct QuorumApp {
     pub expanded_dock_tools: HashSet<String>,
     pub dock_preview_file: Option<(String, String)>,
 
+    pub profile_loading: bool,
+    pub hydrating_sessions: HashSet<String>,
+    pub usage_hydrating_sessions: bool,
+    startup_staged: bool,
+    started_at: Instant,
+
     pub save_in_flight: Arc<AtomicBool>,
     pub last_saved_settings_rev: u64,
     pub remote_push_in_flight: Arc<AtomicBool>,
@@ -208,21 +214,89 @@ pub struct QuorumApp {
 }
 
 impl QuorumApp {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let (backend, backend_rx) = Backend::start();
-        let persisted = PersistedData::default();
-        let theme = Theme::build(ThemeMode::Dark, &persisted.settings.accent);
+    pub fn new(boot: BackendBoot, cx: &mut Context<Self>) -> Self {
+        let immediate_boot = boot.try_take_profile();
+        let profile_slot = boot.profile_slot();
+        let profile_ready_rx = boot.profile_ready_rx;
+        let backend = boot.backend;
+        let backend_rx = boot.events_rx;
+
+        let mut profile_loading = false;
+        let mut initial_warning: Option<String> = None;
+        let mut initial_read_only = false;
+        let mut initial_active_id: Option<String> = None;
+
+        let mut persisted = match immediate_boot {
+            Some(Ok(loaded)) => {
+                initial_active_id = loaded.active_session_id;
+                initial_warning = loaded.warning;
+                loaded.data
+            }
+            Some(Err(err)) => {
+                eprintln!("Quorum GPUI load_profile error: {err}");
+                initial_read_only = true;
+                initial_warning = Some(format!("Profil nur lesend (Ladefehler): {err}"));
+                PersistedData::default()
+            }
+            None => {
+                profile_loading = true;
+                PersistedData::default()
+            }
+        };
+
+        if persisted.settings.default_cwd.is_empty()
+            && let Some(home) = env::var_os("HOME")
+        {
+            persisted.settings.default_cwd = home.to_string_lossy().into_owned();
+        }
+        let initial_mode = if persisted.settings.theme.eq_ignore_ascii_case("light") {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        let theme = Theme::build(initial_mode, &persisted.settings.accent);
         let lang = Lang::from_code(&persisted.settings.language);
-        let sidebar_width = 272.0;
-        let sidebar_open = true;
+        let sidebar_width = persisted
+            .settings
+            .sidebar_width
+            .unwrap_or(272.0)
+            .clamp(220.0, 520.0);
+        let terminal_height = persisted
+            .settings
+            .terminal_height
+            .unwrap_or(260.0)
+            .clamp(150.0, 560.0);
+        let sidebar_open = persisted.settings.sidebar_pinned;
         let default_cwd = persisted.settings.default_cwd.clone();
-        let default_shell = String::new();
-        let host_port = "3847".to_owned();
-        let host_relay_url = String::new();
-        let host_relay_code = String::new();
+        let default_shell = persisted
+            .settings
+            .terminal
+            .shell
+            .clone()
+            .unwrap_or_default();
+        let host_port = persisted.settings.remote.port.unwrap_or(3847).to_string();
+        let host_relay_url = persisted
+            .settings
+            .remote
+            .relay_url
+            .clone()
+            .unwrap_or_default();
+        let host_relay_code = persisted
+            .settings
+            .remote
+            .relay_code
+            .clone()
+            .unwrap_or_default();
         let initial_provider = persisted.settings.default_provider.clone();
 
-        let store = AppStore::new(persisted);
+        let mut store = AppStore::new(persisted);
+        store.profile_read_only = initial_read_only;
+        if let Some(active_id) = initial_active_id
+            && store.data.sessions.iter().any(|s| s.id == active_id)
+        {
+            store.active_session_id = Some(active_id.clone());
+            store.open_tabs = vec![active_id];
+        }
         let (remote_tx, remote_rx) = event_channel();
         let weak = cx.entity().downgrade();
 
@@ -594,7 +668,7 @@ impl QuorumApp {
             goal_verifying_chat_id: None,
             system_prompt_input,
             extra_args_input,
-            terminal_height: 260.0,
+            terminal_height,
             terminal_cols: 110,
             terminal_rows: 16,
             terminal_measured_size: Arc::new(Mutex::new((110, 16))),
@@ -658,6 +732,11 @@ impl QuorumApp {
             import_error: None,
             expanded_dock_tools: HashSet::new(),
             dock_preview_file: None,
+            profile_loading,
+            hydrating_sessions: HashSet::new(),
+            usage_hydrating_sessions: false,
+            startup_staged: false,
+            started_at: Instant::now(),
             save_in_flight: Arc::new(AtomicBool::new(false)),
             last_saved_settings_rev: 1,
             remote_push_in_flight: Arc::new(AtomicBool::new(false)),
@@ -671,35 +750,58 @@ impl QuorumApp {
             cli_scale_override: None,
         };
 
+        if !app.profile_loading {
+            app.sync_option_inputs_from_active(cx);
+            app.chat_scroll.scroll_to_bottom();
+        }
+        if let Some(warn) = initial_warning {
+            app.set_toast_tone(warn, ToastTone::Warn, cx);
+        }
         app.apply_cli_overrides(cx);
-        app.load_profile_async(cx);
+        if app.profile_loading {
+            app.await_boot_profile(profile_slot, profile_ready_rx, cx);
+        }
         app.start_backend_listener(backend_rx, cx);
         app.start_remote_listener(remote_rx, cx);
         app.start_housekeeping_loop(cx);
-        app.bootstrap_backend_queries(cx);
+        app.schedule_progressive_startup(cx);
         app
     }
 
-    fn load_profile_async(&self, cx: &mut Context<Self>) {
-        let backend = Arc::clone(&self.backend);
+    fn await_boot_profile(
+        &self,
+        profile_slot: Arc<Mutex<Option<Result<LoadedBootProfile, String>>>>,
+        ready_rx: EventReceiver<()>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.load_profile() })
-                .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(data) => app.hydrate_loaded_profile(data, cx),
-                Err(err) => {
-                    eprintln!("Quorum GPUI load_profile error: {err}");
-                    app.store.profile_read_only = true;
-                    app.set_toast(format!("Profil nur lesend (Ladefehler): {err}"), cx);
+            let mut result = profile_slot.lock().ok().and_then(|mut s| s.take());
+            if result.is_none() {
+                let _ = ready_rx.recv_batch().await;
+                result = profile_slot.lock().ok().and_then(|mut s| s.take());
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.profile_loading = false;
+                match result {
+                    Some(Ok(loaded)) => app.hydrate_loaded_profile(loaded, cx),
+                    Some(Err(err)) => {
+                        eprintln!("Quorum GPUI load_profile error: {err}");
+                        app.store.profile_read_only = true;
+                        app.set_toast(format!("Profil nur lesend (Ladefehler): {err}"), cx);
+                    }
+                    None => {}
                 }
+                cx.notify();
             });
         })
         .detach();
     }
 
-    fn hydrate_loaded_profile(&mut self, mut persisted: PersistedData, cx: &mut Context<Self>) {
+    fn hydrate_loaded_profile(&mut self, loaded: LoadedBootProfile, cx: &mut Context<Self>) {
+        let mut persisted = loaded.data;
+        if let Some(warn) = loaded.warning {
+            self.set_toast_tone(warn, ToastTone::Warn, cx);
+        }
         if persisted.settings.default_cwd.is_empty()
             && let Some(home) = env::var_os("HOME")
         {
@@ -728,12 +830,10 @@ impl QuorumApp {
             .clamp(150.0, 560.0);
         self.sidebar_open = persisted.settings.sidebar_pinned;
         self.picker_provider = persisted.settings.default_provider.clone();
-        let auto_check_update = persisted.settings.auto_check_update;
         let remember_last = persisted.settings.remember_last_chat.unwrap_or(true);
-        let remembered_id = persisted
-            .settings
-            .last_active_chat_id
-            .clone()
+        let remembered_id = loaded
+            .active_session_id
+            .or_else(|| persisted.settings.last_active_chat_id.clone())
             .filter(|id| persisted.sessions.iter().any(|s| &s.id == id));
 
         let default_cwd = persisted.settings.default_cwd.clone();
@@ -795,8 +895,8 @@ impl QuorumApp {
         self.propagate_theme_to_inputs(cx);
         self.chat_scroll.scroll_to_bottom();
 
-        if auto_check_update && self.cli_view_override.is_none() {
-            self.check_updates(cx);
+        if self.store.data.settings.remote.enabled == Some(true) {
+            self.refresh_remote_host(cx);
         }
         if let Some(view) = self.cli_view_override.clone() {
             self.apply_initial_view(&view, cx);
@@ -912,7 +1012,8 @@ impl QuorumApp {
         self.store.dirty_profile = false;
         self.store.dirty_since = None;
         let adopt = self.store.settings_rev != self.last_saved_settings_rev;
-        let _ = self.backend.save_profile(&self.store.data, adopt);
+        let snapshot = self.store.take_incremental_save_snapshot();
+        let _ = self.backend.try_save_profile_on_close(&snapshot, adopt);
         let acks = std::mem::take(&mut self.store.pending_ack_runs);
         self.backend.ack_completed_runs(&acks);
     }
@@ -1000,6 +1101,10 @@ impl QuorumApp {
 
     fn start_housekeeping_loop(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            // Let initial startup frames settle before running background housekeeping ticks.
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
             loop {
                 let next_delay = this
                     .update(cx, |app, cx| app.housekeeping_tick(cx))
@@ -1060,11 +1165,14 @@ impl QuorumApp {
             let adopt_settings = self.store.settings_rev != self.last_saved_settings_rev;
             self.last_saved_settings_rev = self.store.settings_rev;
             let acks = std::mem::take(&mut self.store.pending_ack_runs);
-            let snapshot = self.store.data.clone();
+            let snapshot = self.store.take_incremental_save_snapshot();
             let backend = Arc::clone(&self.backend);
             let in_flight = Arc::clone(&self.save_in_flight);
             thread::spawn(move || {
-                if backend.save_profile(&snapshot, adopt_settings).is_ok() {
+                if backend
+                    .save_profile_incremental(&snapshot, adopt_settings)
+                    .is_ok()
+                {
                     backend.ack_completed_runs(&acks);
                 }
                 in_flight.store(false, Ordering::SeqCst);
@@ -1096,12 +1204,13 @@ impl QuorumApp {
             });
         }
 
-        if self
-            .store
-            .data
-            .settings
-            .show_usage_in_composer
-            .unwrap_or(true)
+        if self.started_at.elapsed() >= Duration::from_secs(2)
+            && self
+                .store
+                .data
+                .settings
+                .show_usage_in_composer
+                .unwrap_or(true)
             && self.store.route == Route::Chat
             && let Some(prov) = self.store.active_session().map(|s| s.provider.clone())
         {
@@ -1124,22 +1233,90 @@ impl QuorumApp {
         Duration::from_millis(750)
     }
 
-    fn bootstrap_backend_queries(&mut self, cx: &mut Context<Self>) {
-        if let Some(err) = self.backend.service_error().map(ToOwned::to_owned) {
-            self.set_toast_tone(err, ToastTone::Bad, cx);
+    fn schedule_progressive_startup(&mut self, cx: &mut Context<Self>) {
+        if self.startup_staged {
             return;
         }
+        self.startup_staged = true;
+
+        // Stage 0 (immediate, background): attach active chat jobs once Node service is ready.
         let backend = Arc::clone(&self.backend);
-        thread::spawn(move || {
-            prime_local_utc_offset();
-            let _ = backend.call("chat:attach", &[json!({})]);
-        });
-        self.detect_providers(cx);
-        self.refresh_terminal_shells(cx);
-        self.refresh_usage(cx);
-        self.refresh_remote_host(cx);
-        self.refresh_threed_projects(cx);
-        self.refresh_workflows(cx);
+        cx.spawn(async move |this, cx| {
+            let service_err = cx
+                .background_executor()
+                .spawn(async move {
+                    prime_local_utc_offset();
+                    match backend.wait_service_ready() {
+                        Ok(_) => {
+                            let _ = backend.call("chat:attach", &[json!({})]);
+                            None
+                        }
+                        Err(err) => Some(err),
+                    }
+                })
+                .await;
+            if let Some(err) = service_err {
+                let _ = this.update(cx, |app, cx| {
+                    app.set_toast_tone(err, ToastTone::Bad, cx);
+                });
+            }
+        })
+        .detach();
+
+        // Stage 1 (+120ms): detect providers after initial frames paint smoothly; 3D, Workflows
+        // and Terminal shells stay strictly lazy until their view or drawer opens.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let ok = this
+                .update(cx, |app, cx| {
+                    if app.backend.service_error().is_some() {
+                        return;
+                    }
+                    app.detect_providers(cx);
+                    if app.store.data.settings.remote.enabled == Some(true) {
+                        app.refresh_remote_host(cx);
+                    }
+                })
+                .is_ok();
+            if !ok {
+                return;
+            }
+
+            // Stage 2 (+1.5s): warm composer usage stats in background without delaying startup.
+            cx.background_executor()
+                .timer(Duration::from_millis(1380))
+                .await;
+            let ok = this
+                .update(cx, |app, cx| {
+                    if app
+                        .store
+                        .data
+                        .settings
+                        .show_usage_in_composer
+                        .unwrap_or(true)
+                        && app.store.usage_report.is_none()
+                    {
+                        app.refresh_usage(cx);
+                    }
+                })
+                .is_ok();
+            if !ok {
+                return;
+            }
+
+            // Stage 3 (+3.0s): low-priority background update check.
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.store.data.settings.auto_check_update && app.cli_view_override.is_none() {
+                    app.check_updates(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn handle_backend_event(&mut self, ev: BackendEvent, cx: &mut Context<Self>) -> bool {
@@ -1150,11 +1327,13 @@ impl QuorumApp {
                 if let Some(arr) = ev.payload.as_array() {
                     for item in arr {
                         if let Some(run_id) = item["runId"].as_str() {
-                            if active_id.is_some()
-                                && self.store.runs.get(run_id).map(|r| &r.session_id)
-                                    == active_id.as_ref()
+                            if let Some(run_sid) =
+                                self.store.runs.get(run_id).map(|r| r.session_id.clone())
                             {
-                                touched_active = true;
+                                self.ensure_session_hydrated_sync(&run_sid);
+                                if active_id.as_deref() == Some(run_sid.as_str()) {
+                                    touched_active = true;
+                                }
                             }
                             if let Some(done_sid) =
                                 self.store.apply_run_event(run_id, &item["event"])
@@ -1173,11 +1352,13 @@ impl QuorumApp {
                             item
                         };
                         if !run_id.is_empty() {
-                            if active_id.is_some()
-                                && self.store.runs.get(run_id).map(|r| &r.session_id)
-                                    == active_id.as_ref()
+                            if let Some(run_sid) =
+                                self.store.runs.get(run_id).map(|r| r.session_id.clone())
                             {
-                                touched_active = true;
+                                self.ensure_session_hydrated_sync(&run_sid);
+                                if active_id.as_deref() == Some(run_sid.as_str()) {
+                                    touched_active = true;
+                                }
                             }
                             if let Some(done_sid) = self.store.apply_run_event(run_id, inner) {
                                 self.on_chat_run_finished(&done_sid, cx);
@@ -1194,8 +1375,11 @@ impl QuorumApp {
                 let Some(run_id) = ev.payload["runId"].as_str() else {
                     return false;
                 };
-                let is_active = self.store.active_session_id.as_ref()
-                    == self.store.runs.get(run_id).map(|r| &r.session_id);
+                let mut is_active = false;
+                if let Some(run_sid) = self.store.runs.get(run_id).map(|r| r.session_id.clone()) {
+                    self.ensure_session_hydrated_sync(&run_sid);
+                    is_active = self.store.active_session_id.as_deref() == Some(run_sid.as_str());
+                }
                 if let Some(done_sid) = self.store.apply_run_event(run_id, &ev.payload["event"]) {
                     self.on_chat_run_finished(&done_sid, cx);
                 }
@@ -1218,12 +1402,21 @@ impl QuorumApp {
                         .iter()
                         .map(|c| c.selected_session_id.clone())
                         .collect();
+                    let deferred_remote_ids: Vec<String> = st
+                        .clients
+                        .iter()
+                        .filter_map(|c| c.selected_session_id.clone())
+                        .filter(|id| self.store.is_session_deferred(id))
+                        .collect();
                     if prev_sel != next_sel
                         || st.clients.len() != self.store.remote_host.clients.len()
                     {
                         self.store.remote_rev = self.store.remote_rev.wrapping_add(1);
                     }
                     self.store.remote_host = st;
+                    for sid in deferred_remote_ids {
+                        self.hydrate_session_async(sid, cx);
+                    }
                     return true;
                 }
                 false
@@ -1609,10 +1802,8 @@ impl QuorumApp {
                 if self.store.open_tabs.len() > 1
                     && let Some(active) = self.store.active_session_id.clone()
                 {
-                    self.store.close_tab(&active);
-                    self.sync_option_inputs_from_active(cx);
+                    self.close_chat_tab(&active, cx);
                     self.focus_composer(window, cx);
-                    cx.notify();
                 }
             }
             "tab" if primary && !mods.alt => {

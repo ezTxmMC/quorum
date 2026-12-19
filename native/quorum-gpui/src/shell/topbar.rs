@@ -50,7 +50,7 @@ pub fn render_topbar(
     };
 
     let header_session = app.store.active_session().map(|s| {
-        let has_messages = !s.messages.is_empty();
+        let has_messages = s.has_messages();
         let text_only = matches!(s.provider.as_str(), "ollama" | "local" | "api");
         (
             s.id.clone(),

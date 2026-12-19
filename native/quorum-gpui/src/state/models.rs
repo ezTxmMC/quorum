@@ -106,6 +106,24 @@ pub struct PersistedData {
     pub extra: HashMap<String, Value>,
 }
 
+impl PersistedData {
+    /// Clones only lightweight profile metadata without session payloads.
+    pub fn meta_without_sessions(&self) -> Self {
+        Self {
+            version: self.version,
+            settings: self.settings.clone(),
+            recent_projects: self.recent_projects.clone(),
+            projects: self.projects.clone(),
+            hidden: self.hidden.clone(),
+            dismissed: self.dismissed.clone(),
+            sessions: Vec::new(),
+            multi_runs: self.multi_runs.clone(),
+            presets: self.presets.clone(),
+            extra: self.extra.clone(),
+        }
+    }
+}
+
 fn default_version() -> u32 {
     1
 }
@@ -352,6 +370,61 @@ pub struct ChatSession {
     pub updated_at: u64,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+    /// True when only session header metadata was loaded at boot and `messages` stay in SQLite until opened.
+    #[serde(skip)]
+    pub messages_deferred: bool,
+    #[serde(skip)]
+    pub deferred_message_count: usize,
+}
+
+impl ChatSession {
+    pub fn message_count(&self) -> usize {
+        if self.messages_deferred {
+            self.deferred_message_count
+        } else {
+            self.messages.len()
+        }
+    }
+
+    pub fn has_messages(&self) -> bool {
+        self.message_count() > 0
+    }
+
+    pub fn serialize_header_json(&self) -> Result<String, String> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SessionHeaderView<'a> {
+            id: &'a str,
+            title: &'a str,
+            cwd: &'a str,
+            provider: &'a str,
+            options: &'a ProviderOptions,
+            pinned: Option<bool>,
+            goal: &'a Option<quorum_core::goal::GoalState>,
+            provider_sessions: &'a HashMap<String, String>,
+            messages: &'static [()],
+            created_at: u64,
+            updated_at: u64,
+            #[serde(flatten)]
+            extra: &'a HashMap<String, Value>,
+        }
+
+        let view = SessionHeaderView {
+            id: &self.id,
+            title: &self.title,
+            cwd: &self.cwd,
+            provider: &self.provider,
+            options: &self.options,
+            pinned: self.pinned,
+            goal: &self.goal,
+            provider_sessions: &self.provider_sessions,
+            messages: &[],
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            extra: &self.extra,
+        };
+        serde_json::to_string(&view).map_err(|e| e.to_string())
+    }
 }
 
 // Copy-on-write wrapper so background profile/remote snapshots clone 100+ sessions in O(1)

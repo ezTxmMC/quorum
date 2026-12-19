@@ -462,6 +462,8 @@ fn rewrite_migrated_sqlite_profile(legacy: &Path, target: &Path) -> usize {
         )
         .is_ok()
     {
+        let _ = conn.execute("DELETE FROM profile_meta", []);
+        let _ = conn.execute("DELETE FROM profile_sessions", []);
         return changes;
     }
     0

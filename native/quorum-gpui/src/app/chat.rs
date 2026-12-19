@@ -73,12 +73,94 @@ impl QuorumApp {
         self.chat_scrolled_up = false;
         self.chat_scroll.scroll_to_bottom();
         self.pending_composer_focus = true;
+        if self.store.is_session_deferred(id) {
+            self.hydrate_session_async(id.to_owned(), cx);
+        }
         self.sync_option_inputs_from_active(cx);
         self.refresh_workspace_slash_commands(cx);
         if let Some(panel) = self.store.active_dock {
             self.refresh_dock(panel, cx);
         }
         cx.notify();
+    }
+
+    pub fn hydrate_session_async(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.store.is_session_deferred(&id) {
+            return;
+        }
+        if self.hydrating_sessions.contains(&id) {
+            return;
+        }
+        self.hydrating_sessions.insert(id.clone());
+        let backend = Arc::clone(&self.backend);
+        let id_for_bg = id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.load_session(&id_for_bg) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.hydrating_sessions.remove(&id);
+                if let Ok(Some(loaded)) = res {
+                    let is_active = app.store.active_session_id.as_deref() == Some(id.as_str());
+                    if app.store.apply_hydrated_session(loaded) && is_active {
+                        app.chat_scroll.scroll_to_bottom();
+                        if let Some(panel) = app.store.active_dock {
+                            app.refresh_dock(panel, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Synchronously loads a deferred session before mutating it (single SQLite PK lookup, <2ms).
+    pub fn ensure_session_hydrated_sync(&mut self, id: &str) {
+        if !self.store.is_session_deferred(id) {
+            return;
+        }
+        if let Ok(Some(loaded)) = self.backend.load_session(id) {
+            self.store.apply_hydrated_session(loaded);
+        }
+        self.hydrating_sessions.remove(id);
+    }
+
+    pub fn toggle_pin_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.ensure_session_hydrated_sync(id);
+        self.store.toggle_pin(id);
+        cx.notify();
+    }
+
+    pub fn hydrate_all_deferred_sessions_async(&mut self, cx: &mut Context<Self>) {
+        if self.usage_hydrating_sessions || !self.store.has_deferred_sessions() {
+            return;
+        }
+        self.usage_hydrating_sessions = true;
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.load_all_sessions() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.usage_hydrating_sessions = false;
+                if let Ok(sessions) = res {
+                    let mut changed = false;
+                    for loaded in sessions {
+                        if app.store.apply_hydrated_session(loaded) {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        app.store.usage_report_rev = app.store.usage_report_rev.wrapping_add(1);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn stash_active_attachments(&mut self) {
@@ -101,7 +183,20 @@ impl QuorumApp {
             .unwrap_or_default();
     }
 
+    pub fn close_chat_tab(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        self.store.close_tab(session_id);
+        if let Some(next_id) = self.store.active_session_id.clone()
+            && self.store.is_session_deferred(&next_id)
+        {
+            self.hydrate_session_async(next_id, cx);
+        }
+        self.sync_option_inputs_from_active(cx);
+        cx.notify();
+    }
+
     pub fn delete_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        // Hydrate before removal so Undo restores the full message history cleanly.
+        self.ensure_session_hydrated_sync(id);
         if let Some(run_id) = self.store.active_run_id(id) {
             self.stop_run(&run_id, cx);
         }
@@ -122,6 +217,11 @@ impl QuorumApp {
             let _ = backend.call("chat:forget", &[Value::String(forget_id)]);
         });
         if let Some(removed) = self.store.delete_session(id) {
+            if let Some(next_id) = self.store.active_session_id.clone()
+                && self.store.is_session_deferred(&next_id)
+            {
+                self.hydrate_session_async(next_id, cx);
+            }
             let title = removed.title.clone();
             self.deleted_session_backup = Some(removed);
             self.set_undo_toast(format!("Chat „{title}“ gelöscht."), "Rückgängig", cx);
@@ -174,6 +274,7 @@ impl QuorumApp {
         let Some(sid) = self.renaming_chat_id.take() else {
             return;
         };
+        self.ensure_session_hydrated_sync(&sid);
         if self.store.rename_session(&sid, title) {
             self.set_toast_tone("Chat umbenannt.", ToastTone::Ok, cx);
         }
@@ -636,6 +737,7 @@ impl QuorumApp {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_session_hydrated_sync(sid);
         let text = prompt_text;
         if let Some(run_id) = self.store.active_run_id(sid) {
             let supports_direct = self
@@ -786,10 +888,11 @@ impl QuorumApp {
         let visible = visible_initial_goal_message(&state);
         let prompt = build_initial_goal_prompt(&state);
 
+        self.ensure_session_hydrated_sync(sid);
         if let Some(sess) = self.store.data.sessions.iter_mut().find(|s| s.id == sid) {
             sess.goal = Some(state);
             sess.updated_at = now_ms();
-            self.store.mark_sessions_dirty();
+            self.store.mark_session_dirty(sid);
         }
         self.goal_popover_open = false;
         self.set_toast_tone(
@@ -801,6 +904,7 @@ impl QuorumApp {
     }
 
     pub fn stop_goal_in_session(&mut self, sid: &str, cx: &mut Context<Self>) {
+        self.ensure_session_hydrated_sync(sid);
         if let Some(sess) = self.store.data.sessions.iter_mut().find(|s| s.id == sid)
             && let Some(goal) = &mut sess.goal
             && goal.status.is_active()
@@ -808,7 +912,7 @@ impl QuorumApp {
             goal.status = GoalStatus::Stopped;
             goal.last_note = Some("Vom Nutzer gestoppt.".to_owned());
             goal.updated_at = now_ms();
-            self.store.mark_sessions_dirty();
+            self.store.mark_session_dirty(sid);
         }
         if let Some(run_id) = self.store.active_run_id(sid) {
             self.stop_run(&run_id, cx);
@@ -818,6 +922,7 @@ impl QuorumApp {
     }
 
     pub fn resume_goal_in_session(&mut self, sid: &str, cx: &mut Context<Self>) {
+        self.ensure_session_hydrated_sync(sid);
         let next_step = {
             let Some(sess) = self.store.data.sessions.iter_mut().find(|s| s.id == sid) else {
                 return;
@@ -844,9 +949,10 @@ impl QuorumApp {
     }
 
     pub fn clear_goal_in_session(&mut self, sid: &str, cx: &mut Context<Self>) {
+        self.ensure_session_hydrated_sync(sid);
         if let Some(sess) = self.store.data.sessions.iter_mut().find(|s| s.id == sid) {
             sess.goal = None;
-            self.store.mark_sessions_dirty();
+            self.store.mark_session_dirty(sid);
             cx.notify();
         }
     }
@@ -1017,6 +1123,7 @@ impl QuorumApp {
     }
 
     pub fn compact_chat(&mut self, sid: &str, cx: &mut Context<Self>) {
+        self.ensure_session_hydrated_sync(sid);
         let Some(session) = self
             .store
             .data
@@ -1052,7 +1159,7 @@ impl QuorumApp {
                         sess.messages = messages;
                         sess.provider_sessions.clear();
                         sess.updated_at = now_ms();
-                        app.store.mark_sessions_dirty();
+                        app.store.mark_session_dirty(&target_id);
                         app.set_toast_tone("Verlauf kompaktiert.", ToastTone::Ok, cx);
                     } else if let Some(note) = val["note"].as_str() {
                         app.set_toast_tone(note.to_owned(), ToastTone::Info, cx);
@@ -1224,7 +1331,7 @@ impl QuorumApp {
                             .insert(0, SharedSession::new(session));
                         app.store.select_session(&id, true);
                         app.store.import_modal_open = false;
-                        app.store.mark_sessions_dirty();
+                        app.store.mark_session_dirty(&id);
                         app.set_toast_tone("Sitzung importiert.", ToastTone::Ok, cx);
                     }
                     Err(err) => {

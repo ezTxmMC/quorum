@@ -58,6 +58,9 @@ impl QuorumApp {
             if self.store.usage_report.is_none() {
                 self.refresh_usage(cx);
             }
+            if self.store.has_deferred_sessions() {
+                self.hydrate_all_deferred_sessions_async(cx);
+            }
             self.refresh_limits_if_stale("claude", cx);
             self.refresh_limits_if_stale("antigravity", cx);
             self.refresh_limits_if_stale("kimi", cx);

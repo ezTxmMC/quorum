@@ -6,7 +6,9 @@ use crate::state::store::{Route, SettingsTab, format_ago, short_path};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::motion::{SPRING_SMOOTH, backdrop_in, pop_in, pulsing_dot, spring_scalar_snapped};
+use crate::ui::motion::{
+    SPRING_SMOOTH, backdrop_in, pop_in, pulsing_dot, spinning_icon, spring_scalar_snapped,
+};
 use crate::ui::primitives::{
     btn, btn_ghost, btn_primary, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
     icon_for_danger_btn, island, island_float, section_eyebrow, simple_tooltip,
@@ -78,7 +80,7 @@ fn cached_sidebar_projection(app: &QuorumApp, query: &str) -> Arc<SidebarProject
         .store
         .filtered_sessions(query)
         .into_iter()
-        .filter(|s| !s.messages.is_empty() || app.store.is_session_running(&s.id))
+        .filter(|s| s.has_messages() || app.store.is_session_running(&s.id))
         .collect();
 
     let pinned: Vec<usize> = sessions
@@ -384,6 +386,29 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                 .flex_col()
                 .gap(em(4.0))
                 .overflow_y_scroll()
+                .when(
+                    app.profile_loading && app.store.data.sessions.is_empty(),
+                    |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .px(em(10.0))
+                                .py(em(14.0))
+                                .flex()
+                                .items_center()
+                                .gap(em(8.0))
+                                .text_size(em(12.0))
+                                .text_color(theme.subtle)
+                                .child(spinning_icon(
+                                    "sb-boot-spin",
+                                    "loader-circle",
+                                    13.0,
+                                    theme.accent,
+                                ))
+                                .child(tr(lang, "Chats werden geladen …")),
+                        )
+                    },
+                )
                 .when(!proj.pinned.is_empty(), |d| {
                     d.child(
                         div()
@@ -945,8 +970,7 @@ fn render_chat_row(
                             None,
                         ))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            this.store.toggle_pin(&sid_pin);
-                            cx.notify();
+                            this.toggle_pin_chat(&sid_pin, cx);
                         }))
                         .child(icon(
                             if pinned { "pin-off" } else { "pin" },
