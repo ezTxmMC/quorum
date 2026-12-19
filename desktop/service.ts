@@ -202,16 +202,16 @@ function pickReleaseAsset(list: GithubReleaseAsset[] | undefined): GithubRelease
   if (!list?.length) return undefined;
   const plat = process.platform;
   if (plat === 'linux') {
-    return list.find((a) => /quorum.*linux.*\.tar\.gz$/i.test(a.name))
+    return list.find((a) => !/^quorum-cli-/i.test(a.name) && /^quorum-.*linux.*\.tar\.gz$/i.test(a.name))
       ?? list.find((a) => /\.AppImage$/i.test(a.name))
       ?? list.find((a) => /\.deb$/i.test(a.name));
   }
   if (plat === 'win32') {
-    return list.find((a) => /quorum.*windows.*\.zip$/i.test(a.name))
+    return list.find((a) => !/^quorum-cli-/i.test(a.name) && /^quorum-.*windows.*\.zip$/i.test(a.name))
       ?? list.find((a) => /\.exe$/i.test(a.name));
   }
   if (plat === 'darwin') {
-    return list.find((a) => /quorum.*macos.*\.(dmg|tar\.gz|zip)$/i.test(a.name));
+    return list.find((a) => !/^quorum-cli-/i.test(a.name) && /^quorum-.*macos.*\.(dmg|tar\.gz|zip)$/i.test(a.name));
   }
   return undefined;
 }

@@ -195,7 +195,11 @@ impl AppStore {
         Self {
             updater: UpdaterViewState {
                 status: "idle".to_owned(),
-                current_version: env!("CARGO_PKG_VERSION").to_owned(),
+                current_version: option_env!("QUORUM_RELEASE_VERSION")
+                    .map(|v| v.trim_start_matches('v'))
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(env!("CARGO_PKG_VERSION"))
+                    .to_owned(),
                 channel: data.settings.update_channel.clone(),
                 ..Default::default()
             },

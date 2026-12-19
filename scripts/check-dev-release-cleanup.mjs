@@ -4,7 +4,12 @@ import { pruneDevReleases } from './prune-dev-releases.mjs';
 const repo = { owner: 'example', repo: 'quorum' };
 const tag = '1.0.0-dev.1234abcd';
 const keep = { id: 7, tag_name: tag, draft: false, published_at: '2026-10-19T12:00:00Z' };
-const assets = ['Quorum.AppImage', 'Quorum.deb', 'SHA256SUMS.txt'].map((name) => ({ name, state: 'uploaded' }));
+const assets = [
+  'Quorum-1.0.0-dev.1234abcd-linux-x64.tar.gz',
+  'Quorum-CLI-1.0.0-dev.1234abcd-linux-x64.tar.gz',
+  'SHA256SUMS.txt',
+].map((name) => ({ name, state: 'uploaded' }));
+const legacyAssets = ['Quorum.AppImage', 'Quorum.deb', 'SHA256SUMS.txt'].map((name) => ({ name, state: 'uploaded' }));
 function fixture(replacement = keep, files = assets, expectedTag = replacement.tag_name) {
   const deleted = [];
   const deletedRefs = [];
@@ -59,7 +64,7 @@ assert.deepEqual(valid.deletedRefs.sort(), [
 
 // A ready beta release also prunes older dev releases and dev tags while keeping beta/release untouched.
 const betaKeep = { id: 9, tag_name: '1.0.0-beta.1', draft: false, published_at: '2026-10-20T12:00:00Z' };
-const betaRun = fixture(betaKeep, assets, '1.0.0-beta.1');
+const betaRun = fixture(betaKeep, legacyAssets, '1.0.0-beta.1');
 await pruneDevReleases(betaRun.github, repo, '1.0.0-beta.1');
 assert.deepEqual(betaRun.deleted, [1, 2]);
 assert.equal(betaRun.deletedRefs.includes('tags/1.0.0-beta.1'), false);

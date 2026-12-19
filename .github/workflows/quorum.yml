@@ -225,6 +225,8 @@ jobs:
         run: npm ci
 
       - name: Build Icons, Backend & Native GPUI Binaries
+        env:
+          QUORUM_RELEASE_VERSION: ${{ needs.meta.outputs.tag }}
         run: |
           npm run icons
           npm run build
@@ -234,8 +236,10 @@ jobs:
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
+          VERSION_CLEAN="${RELEASE_TAG#v}"
           STAGE="release/quorum-${RELEASE_TAG}-linux-x64"
           mkdir -p "$STAGE/dist-service" "$STAGE/dist-electron" "$STAGE/native/bin" "$STAGE/python" "$STAGE/share/applications" "$STAGE/share/icons/hicolor/512x512/apps"
+          printf '{"name":"quorum","version":"%s"}\n' "$VERSION_CLEAN" > "$STAGE/package.json"
           cp .cargo-target/release/quorum-gpui "$STAGE/quorum"
           cp native/bin/quorum-cli "$STAGE/quorum-cli"
           cp dist-service/quorum-service.mjs "$STAGE/dist-service/"
@@ -258,6 +262,7 @@ jobs:
           # Headless terminal & remote-server bundle (zero GUI/Vulkan/Wayland dependencies).
           CLI_STAGE="release/quorum-cli-${RELEASE_TAG}-linux-x64"
           mkdir -p "$CLI_STAGE/dist-service" "$CLI_STAGE/dist-electron" "$CLI_STAGE/native/bin"
+          printf '{"name":"quorum-cli","version":"%s"}\n' "$VERSION_CLEAN" > "$CLI_STAGE/package.json"
           cp native/bin/quorum-cli "$CLI_STAGE/quorum-cli"
           cp dist-service/quorum-service.mjs "$CLI_STAGE/dist-service/"
           cp dist-electron/chat-worker.js "$CLI_STAGE/dist-electron/"
@@ -345,6 +350,7 @@ jobs:
       - name: Build Icons, Backend & Native GPUI Binaries
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+          QUORUM_RELEASE_VERSION: ${{ needs.meta.outputs.tag }}
         run: |
           npm run icons
           npm run build:backend-assets
@@ -357,8 +363,10 @@ jobs:
           MATRIX_NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
+          VERSION_CLEAN="${RELEASE_TAG#v}"
           STAGE="release/quorum-${RELEASE_TAG}-${MATRIX_NAME}"
           mkdir -p "$STAGE/dist-service" "$STAGE/dist-electron" "$STAGE/native/bin" "$STAGE/python"
+          printf '{"name":"quorum","version":"%s"}\n' "$VERSION_CLEAN" > "$STAGE/package.json"
           cp dist-service/quorum-service.mjs "$STAGE/dist-service/"
           cp dist-electron/chat-worker.js "$STAGE/dist-electron/"
           cp native/bin/quorum-chat-host* native/bin/quorum-3d-engine* "$STAGE/native/bin/"
@@ -427,7 +435,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
