@@ -115,6 +115,11 @@ pub struct QuorumApp {
     pub mode_popover_open: bool,
     pub effort_popover_open: bool,
     pub usage_popover_open: bool,
+    pub goal_popover_open: bool,
+    pub goal_mode_armed: bool,
+    pub goal_max_iterations: u32,
+    pub goal_verify_input: Entity<TextInput>,
+    pub goal_verifying_chat_id: Option<String>,
     pub system_prompt_input: Entity<TextInput>,
     pub extra_args_input: Entity<TextInput>,
     pub terminal_height: f32,
@@ -366,6 +371,8 @@ impl QuorumApp {
                 });
             })
         });
+        let goal_verify_input =
+            cx.new(|cx| TextInput::new(cx, theme, "Optional: z. B. npm test && cargo test"));
         let system_prompt_input =
             cx.new(|cx| TextInput::new(cx, theme, "Optionaler System-Prompt"));
         let extra_args_input = cx.new(|cx| TextInput::new(cx, theme, "z. B. --verbose"));
@@ -580,6 +587,11 @@ impl QuorumApp {
             mode_popover_open: false,
             effort_popover_open: false,
             usage_popover_open: false,
+            goal_popover_open: false,
+            goal_mode_armed: false,
+            goal_max_iterations: quorum_core::goal::DEFAULT_GOAL_MAX_ITERATIONS,
+            goal_verify_input,
+            goal_verifying_chat_id: None,
             system_prompt_input,
             extra_args_input,
             terminal_height: 260.0,
@@ -1109,7 +1121,7 @@ impl QuorumApp {
                             if let Some(done_sid) =
                                 self.store.apply_run_event(run_id, &item["event"])
                             {
-                                self.drain_next_queued(&done_sid, cx);
+                                self.on_chat_run_finished(&done_sid, cx);
                             }
                         }
                     }
@@ -1130,7 +1142,7 @@ impl QuorumApp {
                                 touched_active = true;
                             }
                             if let Some(done_sid) = self.store.apply_run_event(run_id, inner) {
-                                self.drain_next_queued(&done_sid, cx);
+                                self.on_chat_run_finished(&done_sid, cx);
                             }
                         }
                     }
@@ -1147,7 +1159,7 @@ impl QuorumApp {
                 let is_active = self.store.active_session_id.as_ref()
                     == self.store.runs.get(run_id).map(|r| &r.session_id);
                 if let Some(done_sid) = self.store.apply_run_event(run_id, &ev.payload["event"]) {
-                    self.drain_next_queued(&done_sid, cx);
+                    self.on_chat_run_finished(&done_sid, cx);
                 }
                 if is_active && self.chat_follow_bottom {
                     self.chat_scroll.scroll_to_bottom();
@@ -1486,6 +1498,7 @@ impl QuorumApp {
             &self.rename_input,
             &self.composer,
             &self.picker_search,
+            &self.goal_verify_input,
             &self.system_prompt_input,
             &self.extra_args_input,
             &self.threed_prompt,

@@ -123,6 +123,13 @@ pub enum AsyncResult {
         error: String,
     },
     SandboxZipDone(Result<quorum_core::workspace::sandbox_zip::SandboxZipReport, String>),
+    GoalVerified {
+        session_id: String,
+        assistant_text: String,
+        run_ok: bool,
+        run_error: Option<String>,
+        verify: quorum_core::goal::VerifyOutput,
+    },
 }
 
 pub struct QuorumTuiApp {
@@ -148,6 +155,7 @@ pub struct QuorumTuiApp {
     pub running_sessions: HashMap<String, String>,
     pub run_to_session: HashMap<String, (String, String)>,
     pub queued_prompts: HashMap<String, Vec<String>>,
+    pub goal_verifying_session: Option<String>,
     pub sidebar_open: bool,
     pub sidebar_target_w: f32,
     pub sidebar_anim_width: f32,
@@ -254,6 +262,7 @@ impl QuorumTuiApp {
             running_sessions: HashMap::new(),
             run_to_session: HashMap::new(),
             queued_prompts: HashMap::new(),
+            goal_verifying_session: None,
             sidebar_open,
             sidebar_target_w: if sidebar_open { 28.0 } else { 0.0 },
             sidebar_anim_width: if sidebar_open { 28.0 } else { 0.0 },
@@ -349,6 +358,17 @@ impl QuorumTuiApp {
         self.refresh_dock_data();
         self.detect_providers();
         self.refresh_remote_host();
+
+        if let Some(goal) = &cfg.initial_goal
+            && let Some(sid) = self.active_session_id.clone()
+        {
+            self.start_goal_in_session(
+                &sid,
+                goal.objective.clone(),
+                Some(goal.max_iterations),
+                goal.verify_cmd.clone(),
+            );
+        }
 
         if cfg.host.enable {
             if let Some(ref pw) = cfg.host.password {
@@ -446,6 +466,7 @@ impl QuorumTuiApp {
     fn pump_channels(&mut self) {
         while let Ok(ev) = self.backend_rx.try_recv() {
             match ev.channel.as_str() {
+                "hub:batch" => self.handle_hub_batch(&ev.payload),
                 "hub:event" => self.handle_hub_event(&ev.payload),
                 "remote:status" => {
                     if let Ok(st) = serde_json::from_value::<RemoteHostStatus>(ev.payload) {
@@ -554,6 +575,24 @@ impl QuorumTuiApp {
                     }
                     Err(err) => self.set_toast(format!("Sandbox-ZIP: {err}"), ToastTone::Bad),
                 },
+                AsyncResult::GoalVerified {
+                    session_id,
+                    assistant_text,
+                    run_ok,
+                    run_error,
+                    verify,
+                } => {
+                    if self.goal_verifying_session.as_deref() == Some(session_id.as_str()) {
+                        self.goal_verifying_session = None;
+                    }
+                    self.apply_goal_step(
+                        &session_id,
+                        &assistant_text,
+                        run_ok,
+                        run_error.as_deref(),
+                        Some(&verify),
+                    );
+                }
             }
         }
     }

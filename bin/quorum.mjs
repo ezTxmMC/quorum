@@ -10,6 +10,7 @@ const args = process.argv.slice(2);
 const terminal =
   args[0] === 'plan' ||
   args[0] === 'zip' ||
+  args[0] === 'goal' ||
   args.some(
     (a) =>
       a === '--tui' ||

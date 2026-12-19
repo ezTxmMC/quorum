@@ -341,6 +341,8 @@ pub struct ChatSession {
     #[serde(default)]
     pub pinned: Option<bool>,
     #[serde(default)]
+    pub goal: Option<quorum_core::goal::GoalState>,
+    #[serde(default)]
     pub provider_sessions: HashMap<String, String>,
     #[serde(default)]
     pub messages: Vec<Message>,

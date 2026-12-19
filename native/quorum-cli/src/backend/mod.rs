@@ -33,6 +33,7 @@ impl BackendBridge {
         let (service, service_error) = match spawn_node_service(event_tx) {
             Ok(svc) => {
                 let _ = svc.call("store:adopt", &[json!({ "settings": data.settings })]);
+                let _ = svc.call("chat:attach", &[json!({})]);
                 (Some(Arc::new(svc)), None)
             }
             Err(err) => (None, Some(err)),

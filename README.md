@@ -46,6 +46,7 @@ npm run cli:dev
 npm run build:cli-native
 node bin/quorum-cli.mjs .                              # Fullscreen animated Quorum TUI
 node bin/quorum-cli.mjs zip . --name snapshot          # Isolated .quorum sandbox ZIP export
+node bin/quorum-cli.mjs goal "Fix all tests" --verify "npm test" .  # Autonomous goal loop until verified
 node bin/quorum-cli.mjs --connect 192.168.1.50:4889    # Connect directly to remote Quorum host
 node bin/quorum-cli.mjs --host --daemon --port 4889    # Headless Remote Host for SSH servers
 
@@ -53,6 +54,7 @@ node bin/quorum-cli.mjs --host --daemon --port 4889    # Headless Remote Host fo
 npm run build:cli
 node bin/quorum.mjs --tui .
 node bin/quorum.mjs zip . --name snapshot
+node bin/quorum.mjs goal "Fix all tests" --verify "npm test" .
 node bin/quorum.mjs -P acp -m kimi -p "Explain this project" .
 ```
 

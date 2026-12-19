@@ -1,6 +1,6 @@
 use super::QuorumApp;
 use crate::i18n::{Lang, tr};
-use crate::state::store::{DockPanel, Route, SettingsTab};
+use crate::state::store::{DockPanel, Route, SettingsTab, ToastTone};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
@@ -24,6 +24,8 @@ pub enum PaletteAction {
     CompactChat,
     ExportChatMarkdown,
     ExportWorkspaceZip,
+    ToggleGoalMode,
+    StopGoal,
     SelectChat(String),
 }
 
@@ -139,6 +141,28 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
             provider_dot_id: None,
             shortcut: None,
             action: PaletteAction::ExportWorkspaceZip,
+        },
+        PaletteItem {
+            id: "cmd-toggle-goal".into(),
+            label: tr(lang, "Zielmodus umschalten (/goal)").into(),
+            subtitle: tr(
+                lang,
+                "KI arbeitet autonom weiter, bis das genaue Ziel erreicht ist",
+            )
+            .into(),
+            icon_name: "flag",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::ToggleGoalMode,
+        },
+        PaletteItem {
+            id: "cmd-stop-goal".into(),
+            label: tr(lang, "Aktives Ziel stoppen").into(),
+            subtitle: tr(lang, "Laufende Ziel-Schleife im aktuellen Chat anhalten").into(),
+            icon_name: "square",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::StopGoal,
         },
         PaletteItem {
             id: "cmd-dock-files".into(),
@@ -339,6 +363,21 @@ impl QuorumApp {
             PaletteAction::CompactChat => self.compact_active_chat(cx),
             PaletteAction::ExportChatMarkdown => self.export_active_chat_markdown(cx),
             PaletteAction::ExportWorkspaceZip => self.export_workspace_zip(cx),
+            PaletteAction::ToggleGoalMode => {
+                self.goal_mode_armed = !self.goal_mode_armed;
+                let msg = if self.goal_mode_armed {
+                    "Zielmodus bereit: nächste Nachricht startet die Ziel-Schleife."
+                } else {
+                    "Zielmodus deaktiviert."
+                };
+                self.set_toast_tone(msg, ToastTone::Info, cx);
+                self.focus_composer(window, cx);
+            }
+            PaletteAction::StopGoal => {
+                if let Some(sid) = self.store.active_session_id.clone() {
+                    self.stop_goal_in_session(&sid, cx);
+                }
+            }
             PaletteAction::SelectChat(id) => {
                 self.select_chat(&id, false, cx);
                 self.focus_composer(window, cx);

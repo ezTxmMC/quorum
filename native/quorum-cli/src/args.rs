@@ -13,9 +13,17 @@ pub struct ZipCliArg {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoalCliArg {
+    pub objective: String,
+    pub max_iterations: u32,
+    pub verify_cmd: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandMode {
     Tui,
     Print(String),
+    Goal(GoalCliArg),
     DaemonHost,
     Plan(Vec<String>),
     Zip(ZipCliArg),
@@ -56,6 +64,7 @@ pub struct CliConfig {
     pub json: bool,
     pub theme_override: Option<String>,
     pub start_tab: Option<String>,
+    pub initial_goal: Option<GoalCliArg>,
     pub connect: Option<RemoteConnectArg>,
     pub host: HostServerArg,
     pub rest: Vec<String>,
@@ -69,6 +78,8 @@ Usage:
   quorum-cli [folder]                        Launch fullscreen animated Quorum TUI
   quorum-cli -c [folder]                     Resume the latest chat for this folder
   quorum-cli -p \"prompt\" [folder]            One-shot answer on stdout (\"-p -\" reads stdin)
+  quorum-cli goal \"<objective>\" [folder]     Autonomous goal loop until exact objective is achieved
+  quorum-cli --goal \"<objective>\" [folder]   Launch fullscreen TUI and start goal loop immediately
   quorum-cli --connect <host:port>           Connect TUI directly to a remote Quorum host
   quorum-cli --relay <url> --relay-code <c>  Connect TUI through a Quorum Relay server
   quorum-cli --host [--daemon]               Run Quorum Remote Host (in TUI or headless daemon)
@@ -96,7 +107,10 @@ Options:
       --permission <mode>    Permission mode (ask | edit | plan | auto | noask | full)
   -c, --continue             Continue the most recent chat in the working directory
   -p, --print <prompt>       Non-interactive one-shot mode (use '-' to read from stdin)
-      --json                 With -p: stream raw JSONL events
+      --goal <objective>     Start autonomous goal loop in TUI (or headless with `goal` subcommand)
+      --max-iterations <N>   Max goal rounds (default: 12, 0 = unlimited)
+      --verify <command>     Shell command that must exit 0 before goal is accepted
+      --json                 With -p / goal: stream raw JSONL events
       --theme <dark|light>   Override TUI color theme
       --tab <name>           Start view: chat | remote | workflows | usage | plans | tools | settings
       --connect <host:port>  Remote LAN host to connect to on startup
@@ -129,6 +143,7 @@ pub fn parse_args(argv: &[String], base_cwd: &Path) -> CliConfig {
         json: false,
         theme_override: None,
         start_tab: None,
+        initial_goal: None,
         connect: None,
         host: HostServerArg {
             enable: false,
@@ -162,6 +177,10 @@ pub fn parse_args(argv: &[String], base_cwd: &Path) -> CliConfig {
                 parse_zip_subcommand(&mut cfg, &argv[1..], base_cwd);
                 return cfg;
             }
+            "goal" => {
+                parse_goal_subcommand(&mut cfg, &argv[1..], base_cwd);
+                return cfg;
+            }
             _ => {}
         }
     }
@@ -176,6 +195,9 @@ pub fn parse_args(argv: &[String], base_cwd: &Path) -> CliConfig {
     let mut folder_explicit: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut print_prompt: Option<String> = None;
+    let mut goal_objective: Option<String> = None;
+    let mut goal_max_iterations = quorum_core::goal::DEFAULT_GOAL_MAX_ITERATIONS;
+    let mut goal_verify_cmd: Option<String> = None;
 
     let mut idx = 0;
     while idx < argv.len() {
@@ -218,6 +240,28 @@ pub fn parse_args(argv: &[String], base_cwd: &Path) -> CliConfig {
             "-p" | "--print" => {
                 if let Some(v) = take_value(flag, &mut cfg.errors) {
                     print_prompt = Some(v);
+                }
+            }
+            "--goal" => {
+                if let Some(v) = take_value(flag, &mut cfg.errors) {
+                    goal_objective = Some(v);
+                }
+            }
+            "--max" | "--max-iterations" => {
+                if let Some(raw) = take_value(flag, &mut cfg.errors) {
+                    match raw.parse::<u32>() {
+                        Ok(n) => goal_max_iterations = n,
+                        Err(_) => cfg.errors.push(format!("Invalid max-iterations: {raw}")),
+                    }
+                }
+            }
+            "--unlimited" => goal_max_iterations = 0,
+            "--verify" | "--check" => {
+                if let Some(v) = take_value(flag, &mut cfg.errors) {
+                    let trimmed = v.trim();
+                    if !trimmed.is_empty() {
+                        goal_verify_cmd = Some(trimmed.to_owned());
+                    }
                 }
             }
             "-C" | "--cwd" | "--folder" => {
@@ -264,8 +308,23 @@ pub fn parse_args(argv: &[String], base_cwd: &Path) -> CliConfig {
 
     cfg.rest = positional;
 
+    if let Some(obj) = goal_objective {
+        let arg = GoalCliArg {
+            objective: obj,
+            max_iterations: goal_max_iterations,
+            verify_cmd: goal_verify_cmd,
+        };
+        if print_prompt.is_some() {
+            cfg.mode = CommandMode::Goal(arg);
+        } else {
+            cfg.initial_goal = Some(arg);
+        }
+    }
+
     if let Some(prompt) = print_prompt {
-        cfg.mode = CommandMode::Print(prompt);
+        if !matches!(cfg.mode, CommandMode::Goal(_)) {
+            cfg.mode = CommandMode::Print(prompt);
+        }
     } else if daemon {
         cfg.host.enable = true;
         cfg.mode = CommandMode::DaemonHost;
@@ -314,6 +373,98 @@ fn split_flag(arg: &str) -> (&str, Option<&str>) {
         Some((flag, value)) => (flag, Some(value)),
         None => (arg, None),
     }
+}
+
+fn parse_goal_subcommand(cfg: &mut CliConfig, argv: &[String], base_cwd: &Path) {
+    let mut max_iterations = quorum_core::goal::DEFAULT_GOAL_MAX_ITERATIONS;
+    let mut verify_cmd: Option<String> = None;
+    let mut folder_explicit: Option<String> = None;
+    let mut objective_parts: Vec<String> = Vec::new();
+
+    let mut idx = 0usize;
+    while idx < argv.len() {
+        let raw = &argv[idx];
+        if raw == "-h" || raw == "--help" {
+            cfg.mode = CommandMode::Help;
+            return;
+        }
+        if raw == "--json" {
+            cfg.json = true;
+            idx += 1;
+            continue;
+        }
+        if raw == "--unlimited" || raw == "--infinite" {
+            max_iterations = 0;
+            idx += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(raw);
+        let mut take_val = |flag_name: &str, errors: &mut Vec<String>| -> Option<String> {
+            if let Some(v) = inline {
+                return Some(v.to_owned());
+            }
+            let Some(next) = argv.get(idx + 1) else {
+                errors.push(format!("{flag_name} needs a value"));
+                return None;
+            };
+            idx += 1;
+            Some(next.clone())
+        };
+        match flag {
+            "-C" | "--cwd" | "--folder" => folder_explicit = take_val(flag, &mut cfg.errors),
+            "-P" | "--provider" => cfg.provider = take_val(flag, &mut cfg.errors),
+            "-m" | "--model" => cfg.model = take_val(flag, &mut cfg.errors),
+            "--effort" => cfg.effort = take_val(flag, &mut cfg.errors),
+            "--permission" => cfg.permission = take_val(flag, &mut cfg.errors),
+            "--max" | "--max-iterations" => {
+                if let Some(val) = take_val(flag, &mut cfg.errors) {
+                    match val.parse::<u32>() {
+                        Ok(n) => max_iterations = n,
+                        Err(_) => cfg.errors.push(format!("Invalid max-iterations: {val}")),
+                    }
+                }
+            }
+            "--verify" | "--check" => {
+                if let Some(val) = take_val(flag, &mut cfg.errors) {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        verify_cmd = Some(trimmed.to_owned());
+                    }
+                }
+            }
+            other if other.starts_with('-') => {
+                cfg.errors.push(format!("Unknown goal option: {other}"));
+            }
+            positional => objective_parts.push(positional.to_owned()),
+        }
+        idx += 1;
+    }
+
+    if let Some(folder) = folder_explicit {
+        apply_folder(cfg, &folder, base_cwd);
+    } else if objective_parts.len() >= 2
+        && let Some(last) = objective_parts.last()
+    {
+        let candidate = resolve_path(last, base_cwd);
+        if candidate.is_dir() {
+            cfg.cwd = candidate;
+            objective_parts.pop();
+        }
+    }
+
+    let objective = objective_parts.join(" ").trim().to_owned();
+    if objective.is_empty() {
+        cfg.errors.push(
+            "goal requires an objective (e.g. quorum-cli goal \"Alle Tests reparieren\")"
+                .to_owned(),
+        );
+        return;
+    }
+    cfg.mode = CommandMode::Goal(GoalCliArg {
+        objective,
+        max_iterations,
+        verify_cmd,
+    });
 }
 
 fn parse_zip_subcommand(cfg: &mut CliConfig, argv: &[String], base_cwd: &Path) {
@@ -533,5 +684,41 @@ mod tests {
         assert_eq!(zip.archive_name.as_deref(), Some("release-snap"));
         assert_eq!(zip.excludes, vec!["*.log".to_owned()]);
         assert!(zip.exclude_hidden);
+    }
+
+    #[test]
+    fn parses_goal_subcommand_and_tui_goal_flags() {
+        let base = std::env::temp_dir();
+        let sub = parse_args(
+            &[
+                "goal".to_owned(),
+                "--max".to_owned(),
+                "15".to_owned(),
+                "--verify".to_owned(),
+                "cargo test".to_owned(),
+                "Alle Tests bestehen".to_owned(),
+            ],
+            &base,
+        );
+        assert!(sub.errors.is_empty());
+        let CommandMode::Goal(g) = sub.mode else {
+            panic!("expected CommandMode::Goal");
+        };
+        assert_eq!(g.objective, "Alle Tests bestehen");
+        assert_eq!(g.max_iterations, 15);
+        assert_eq!(g.verify_cmd.as_deref(), Some("cargo test"));
+
+        let tui = parse_args(
+            &[
+                "--goal".to_owned(),
+                "Bug fixen".to_owned(),
+                "--unlimited".to_owned(),
+            ],
+            &base,
+        );
+        assert_eq!(tui.mode, CommandMode::Tui);
+        let initial = tui.initial_goal.expect("initial goal");
+        assert_eq!(initial.objective, "Bug fixen");
+        assert_eq!(initial.max_iterations, 0);
     }
 }

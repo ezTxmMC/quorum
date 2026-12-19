@@ -76,6 +76,7 @@ impl QuorumTuiApp {
             provider: prov,
             cwd: folder,
             pinned: false,
+            goal: None,
             options: opts,
             provider_sessions: Default::default(),
             messages: Vec::new(),
@@ -238,6 +239,44 @@ impl QuorumTuiApp {
                 self.composer.clear();
             }
             "compact" => self.compact_active_session(),
+            "goal" => {
+                let sid = match self.active_session_id.clone() {
+                    Some(id) => id,
+                    None => self.create_session(None, None, true),
+                };
+                match quorum_core::goal::parse_goal_slash_args(&arg) {
+                    quorum_core::goal::GoalCommand::Start {
+                        objective,
+                        max_iterations,
+                        verify_cmd,
+                    } => self.start_goal_in_session(&sid, objective, max_iterations, verify_cmd),
+                    quorum_core::goal::GoalCommand::Stop => self.stop_goal_in_session(&sid),
+                    quorum_core::goal::GoalCommand::Resume => self.resume_goal_in_session(&sid),
+                    quorum_core::goal::GoalCommand::Clear => {
+                        self.clear_goal_in_session(&sid);
+                        self.set_toast("Zielstatus zurückgesetzt.", ToastTone::Info);
+                    }
+                    quorum_core::goal::GoalCommand::Status => {
+                        let msg = self
+                            .active_session()
+                            .and_then(|s| s.goal.as_ref())
+                            .map(|g| {
+                                format!(
+                                    "Ziel ({}, {}): {}",
+                                    g.status.label_de(),
+                                    g.format_progress(),
+                                    g.objective
+                                )
+                            })
+                            .unwrap_or_else(|| "Kein Ziel in diesem Chat aktiv.".to_owned());
+                        self.set_toast(msg, ToastTone::Info);
+                    }
+                    quorum_core::goal::GoalCommand::Usage => self.set_toast(
+                        "Nutzung: /goal [--max N] [--verify \"cmd\"] <Ziel> | stop | resume | status",
+                        ToastTone::Info,
+                    ),
+                }
+            }
             "zip" => {
                 let name = (!arg.trim().is_empty()).then(|| arg.trim().to_owned());
                 self.create_workspace_sandbox_zip(name);
@@ -307,6 +346,15 @@ impl QuorumTuiApp {
     }
 
     pub fn send_to_session(&mut self, session_id: &str, text: String) {
+        self.send_to_session_with_display(session_id, text.clone(), text);
+    }
+
+    pub fn send_to_session_with_display(
+        &mut self,
+        session_id: &str,
+        visible_text: String,
+        prompt_text: String,
+    ) {
         if !self.backend.has_service() {
             self.set_toast(
                 "Lokaler Node-Service nicht verfügbar. Nutze F4 Remote für Server-Steuerung.",
@@ -319,7 +367,7 @@ impl QuorumTuiApp {
             let backend = Arc::clone(&self.backend);
             let tx = self.action_tx.clone();
             let sid = session_id.to_owned();
-            let text_clone = text.clone();
+            let text_clone = prompt_text.clone();
             thread::spawn(move || {
                 let injected = backend
                     .call(
@@ -355,7 +403,9 @@ impl QuorumTuiApp {
             role: "user".to_owned(),
             provider: None,
             model: None,
-            blocks: vec![Block::Text { text: text.clone() }],
+            blocks: vec![Block::Text {
+                text: visible_text.clone(),
+            }],
             error: None,
             usage: None,
             created_at: now,
@@ -373,7 +423,10 @@ impl QuorumTuiApp {
             extra: Default::default(),
         });
         if sess.title.trim().is_empty() {
-            let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let clean: String = visible_text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             sess.title = clean.chars().take(54).collect();
         }
         sess.updated_at = now;
@@ -385,7 +438,7 @@ impl QuorumTuiApp {
             provider: &sess.provider,
             cwd: &sess.cwd,
             options: &sess.options,
-            prompt: &text,
+            prompt: &prompt_text,
             resume_id: resume_id.as_deref(),
             prior: &prior_messages,
         });
@@ -401,7 +454,7 @@ impl QuorumTuiApp {
         let tx = self.action_tx.clone();
         let rid_err = run_id;
         thread::spawn(move || {
-            if let Err(err) = backend.call("hub:send", &[req]) {
+            if let Err(err) = backend.call("hub:run", &[req]) {
                 let _ = tx.send(crate::app::AsyncResult::RunStartFailed {
                     run_id: rid_err,
                     error: err,
@@ -410,15 +463,114 @@ impl QuorumTuiApp {
         });
     }
 
+    pub fn start_goal_in_session(
+        &mut self,
+        session_id: &str,
+        objective: String,
+        max_iterations: Option<u32>,
+        verify_cmd: Option<String>,
+    ) {
+        let cleaned = objective.trim().to_owned();
+        if cleaned.is_empty() {
+            self.set_toast("Bitte ein Ziel angeben.", ToastTone::Warn);
+            return;
+        }
+        let max_iter = max_iterations.unwrap_or(quorum_core::goal::DEFAULT_GOAL_MAX_ITERATIONS);
+        let state = quorum_core::goal::GoalState::new(cleaned, verify_cmd, max_iter);
+        let visible = quorum_core::goal::visible_initial_goal_message(&state);
+        let prompt = quorum_core::goal::build_initial_goal_prompt(&state);
+        if let Some(sess) = self.data.sessions.iter_mut().find(|s| s.id == session_id) {
+            sess.goal = Some(state);
+            sess.updated_at = now_ms();
+            self.mark_dirty(false);
+        }
+        self.set_toast(
+            "Zielmodus gestartet — KI arbeitet bis zum Ziel.",
+            ToastTone::Ok,
+        );
+        self.send_to_session_with_display(session_id, visible, prompt);
+    }
+
+    pub fn stop_goal_in_session(&mut self, session_id: &str) {
+        if let Some(sess) = self.data.sessions.iter_mut().find(|s| s.id == session_id)
+            && let Some(goal) = &mut sess.goal
+            && goal.status.is_active()
+        {
+            goal.status = quorum_core::goal::GoalStatus::Stopped;
+            goal.last_note = Some("Vom Nutzer gestoppt.".to_owned());
+            goal.updated_at = now_ms();
+            self.mark_dirty(false);
+        }
+        if let Some(run_id) = self.running_sessions.remove(session_id) {
+            self.cancel_run_by_id(&run_id);
+        }
+        self.set_toast("Zielmodus gestoppt.", ToastTone::Warn);
+    }
+
+    pub fn resume_goal_in_session(&mut self, session_id: &str) {
+        let next_step = {
+            let Some(sess) = self.data.sessions.iter_mut().find(|s| s.id == session_id) else {
+                return;
+            };
+            let Some(goal) = &mut sess.goal else {
+                self.set_toast("Kein Ziel in diesem Chat vorhanden.", ToastTone::Info);
+                return;
+            };
+            if goal.status == quorum_core::goal::GoalStatus::MaxReached && goal.max_iterations > 0 {
+                goal.max_iterations = goal.max_iterations.saturating_add(5);
+            }
+            goal.status = quorum_core::goal::GoalStatus::Active;
+            goal.consecutive_errors = 0;
+            goal.iteration = goal.iteration.saturating_add(1);
+            goal.last_note = Some(format!("Fortgesetzt ({})", goal.format_progress()));
+            goal.updated_at = now_ms();
+            let prompt = quorum_core::goal::build_followup_goal_prompt(goal, None, None);
+            let visible = quorum_core::goal::visible_followup_goal_message(goal, None, None);
+            (visible, prompt)
+        };
+        self.mark_dirty(false);
+        self.set_toast("Zielmodus fortgesetzt.", ToastTone::Ok);
+        self.send_to_session_with_display(session_id, next_step.0, next_step.1);
+    }
+
+    pub fn clear_goal_in_session(&mut self, session_id: &str) {
+        if let Some(sess) = self.data.sessions.iter_mut().find(|s| s.id == session_id) {
+            sess.goal = None;
+            self.mark_dirty(false);
+        }
+    }
+
     pub fn stop_active_run(&mut self) -> bool {
         let Some(sid) = self.active_session_id.clone() else {
             return false;
         };
+        let mut stopped_goal = false;
+        if let Some(sess) = self.data.sessions.iter_mut().find(|s| s.id == sid)
+            && let Some(goal) = &mut sess.goal
+            && goal.status.is_active()
+        {
+            goal.status = quorum_core::goal::GoalStatus::Stopped;
+            goal.last_note = Some("Vom Nutzer gestoppt.".to_owned());
+            goal.updated_at = now_ms();
+            self.mark_dirty(false);
+            stopped_goal = true;
+        }
         let Some(run_id) = self.running_sessions.remove(&sid) else {
+            if stopped_goal {
+                self.set_toast("Zielmodus gestoppt.", ToastTone::Warn);
+                return true;
+            }
             return false;
         };
         self.cancel_run_by_id(&run_id);
-        self.set_toast("Antwort abgebrochen.", ToastTone::Warn);
+        self.set_toast(
+            if stopped_goal {
+                "Antwort & Zielmodus abgebrochen."
+            } else {
+                "Antwort abgebrochen."
+            },
+            ToastTone::Warn,
+        );
         true
     }
 
@@ -439,6 +591,26 @@ impl QuorumTuiApp {
         thread::spawn(move || {
             let _ = backend.call("hub:cancel", &[Value::String(rid)]);
         });
+    }
+
+    pub fn handle_hub_batch(&mut self, payload: &Value) {
+        if let Some(arr) = payload.as_array() {
+            for item in arr {
+                self.handle_hub_event(item);
+            }
+            return;
+        }
+        if let Some(events) = payload["events"].as_array() {
+            let top_run = payload["runId"].as_str().unwrap_or_default();
+            for item in events {
+                if item.get("runId").is_some() {
+                    self.handle_hub_event(item);
+                } else {
+                    let wrapped = json!({ "runId": top_run, "event": item });
+                    self.handle_hub_event(&wrapped);
+                }
+            }
+        }
     }
 
     pub fn handle_hub_event(&mut self, payload: &Value) {
@@ -590,6 +762,109 @@ impl QuorumTuiApp {
                 .and_then(|q| (!q.is_empty()).then(|| q.remove(0)))
             {
                 self.send_to_session(&sid, next_prompt);
+            } else {
+                self.advance_goal_if_active(&sid);
+            }
+        }
+    }
+
+    fn advance_goal_if_active(&mut self, sid: &str) {
+        let Some((goal, cwd, assistant_text, run_ok, run_error)) = self
+            .data
+            .sessions
+            .iter()
+            .find(|s| s.id == sid)
+            .and_then(|s| {
+                let g = s.goal.clone()?;
+                if !g.status.is_active() {
+                    return None;
+                }
+                let last_asst = s.messages.iter().rev().find(|m| m.role == "assistant");
+                let text = last_asst.map(extract_cli_message_text).unwrap_or_default();
+                let err = last_asst.and_then(|m| m.error.clone());
+                let ok = err.is_none();
+                Some((g, s.cwd.clone(), text, ok, err))
+            })
+        else {
+            return;
+        };
+
+        let needs_verify = run_ok
+            && matches!(
+                quorum_core::goal::parse_goal_verdict(&assistant_text),
+                quorum_core::goal::GoalVerdict::Achieved { .. }
+            )
+            && goal.verify_cmd.is_some();
+
+        if needs_verify && let Some(verify_cmd) = goal.verify_cmd.clone() {
+            let dir = if cwd.trim().is_empty() {
+                self.cwd.clone()
+            } else {
+                std::path::PathBuf::from(&cwd)
+            };
+            let tx = self.action_tx.clone();
+            let sid_owned = sid.to_owned();
+            self.goal_verifying_session = Some(sid_owned.clone());
+            self.set_toast(
+                format!("Prüfe Ziel-Befehl `{verify_cmd}` …"),
+                ToastTone::Info,
+            );
+            thread::spawn(move || {
+                let verify = quorum_core::goal::run_verify_command(
+                    &verify_cmd,
+                    &dir,
+                    quorum_core::goal::DEFAULT_VERIFY_TIMEOUT_SECS,
+                );
+                let _ = tx.send(crate::app::AsyncResult::GoalVerified {
+                    session_id: sid_owned,
+                    assistant_text,
+                    run_ok,
+                    run_error,
+                    verify,
+                });
+            });
+            return;
+        }
+
+        self.apply_goal_step(sid, &assistant_text, run_ok, run_error.as_deref(), None);
+    }
+
+    pub fn apply_goal_step(
+        &mut self,
+        sid: &str,
+        assistant_text: &str,
+        run_ok: bool,
+        run_error: Option<&str>,
+        verify: Option<&quorum_core::goal::VerifyOutput>,
+    ) {
+        let decision = {
+            let Some(sess) = self.data.sessions.iter_mut().find(|s| s.id == sid) else {
+                return;
+            };
+            let Some(goal) = &mut sess.goal else {
+                return;
+            };
+            if !goal.status.is_active() {
+                return;
+            }
+            quorum_core::goal::evaluate_goal_turn(goal, assistant_text, run_ok, run_error, verify)
+        };
+        self.mark_dirty(false);
+
+        match decision {
+            quorum_core::goal::GoalStepDecision::Continue {
+                prompt,
+                visible_message,
+            } => {
+                self.send_to_session_with_display(sid, visible_message, prompt);
+            }
+            quorum_core::goal::GoalStepDecision::Finished { status, summary } => {
+                let tone = match status {
+                    quorum_core::goal::GoalStatus::Achieved => ToastTone::Ok,
+                    quorum_core::goal::GoalStatus::Failed => ToastTone::Bad,
+                    _ => ToastTone::Warn,
+                };
+                self.set_toast(summary, tone);
             }
         }
     }
@@ -704,4 +979,21 @@ fn build_run_request(params: RunReqParams<'_>) -> Value {
         req["history"] = Value::Array(history);
     }
     req
+}
+
+fn extract_cli_message_text(msg: &Message) -> String {
+    let mut parts = Vec::new();
+    for block in &msg.blocks {
+        if let Block::Text { text } = block
+            && !text.trim().is_empty()
+        {
+            parts.push(text.as_str());
+        }
+    }
+    if parts.is_empty()
+        && let Some(err) = &msg.error
+    {
+        return err.clone();
+    }
+    parts.join("\n\n")
 }

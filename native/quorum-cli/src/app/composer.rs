@@ -22,7 +22,12 @@ pub struct ComposerState {
     pub completion_idx: usize,
 }
 
-pub const SLASH_COMMANDS: [(&str, &str); 14] = [
+pub const SLASH_COMMANDS: [(&str, &str); 16] = [
+    (
+        "/goal",
+        "Zielmodus: arbeitet bis das genaue Ziel erreicht ist",
+    ),
+    ("/zip", "Workspace als ZIP in .quorum-Sandbox exportieren"),
     ("/new", "Neuen Chat starten"),
     ("/compact", "Chatverlauf kompaktieren"),
     ("/clear", "Eingabe leeren"),

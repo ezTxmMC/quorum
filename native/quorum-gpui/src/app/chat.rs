@@ -1,3 +1,4 @@
+use super::composer::extract_message_plain_text;
 use super::{QuorumApp, TermOp};
 use crate::state::{
     catalog::{all_models_for_provider, canonical_model, provider_meta, select_model_options},
@@ -9,6 +10,11 @@ use crate::ui::picker::{
     selectable_models,
 };
 use gpui::{AnyElement, Context, Focusable, PathPromptOptions, Window};
+use quorum_core::goal::{
+    DEFAULT_VERIFY_TIMEOUT_SECS, GoalState, GoalStatus, GoalStepDecision, GoalVerdict,
+    build_initial_goal_prompt, evaluate_goal_turn, parse_goal_verdict, run_verify_command,
+    visible_initial_goal_message,
+};
 use serde_json::{Value, json};
 use std::{
     rc::Rc,
@@ -340,6 +346,7 @@ impl QuorumApp {
         self.mode_popover_open = false;
         self.effort_popover_open = false;
         self.usage_popover_open = false;
+        self.goal_popover_open = false;
         self.terminal_shell_menu_open = false;
     }
 
@@ -349,6 +356,7 @@ impl QuorumApp {
             && !self.mode_popover_open
             && !self.effort_popover_open
             && !self.usage_popover_open
+            && !self.goal_popover_open
             && !self.terminal_shell_menu_open
         {
             return;
@@ -602,6 +610,11 @@ impl QuorumApp {
             .clone()
             .unwrap_or_else(|| self.store.create_session(None, None));
         let attached = std::mem::take(&mut self.attachments);
+        if self.goal_mode_armed && !raw.is_empty() {
+            self.goal_mode_armed = false;
+            self.start_goal_in_session(&sid, raw, None, None, attached, cx);
+            return;
+        }
         self.send_to_session(&sid, raw, attached, cx);
     }
 
@@ -612,6 +625,18 @@ impl QuorumApp {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        self.send_to_session_with_display(sid, text.clone(), text, attachments, cx);
+    }
+
+    pub fn send_to_session_with_display(
+        &mut self,
+        sid: &str,
+        visible_text: String,
+        prompt_text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let text = prompt_text;
         if let Some(run_id) = self.store.active_run_id(sid) {
             let supports_direct = self
                 .store
@@ -693,8 +718,9 @@ impl QuorumApp {
             return;
         }
 
-        let Some((_run, mut req, session_handle, user_msg_id)) =
-            self.store.prepare_send(sid, text, &attachments)
+        let Some((_run, mut req, session_handle, user_msg_id)) = self
+            .store
+            .prepare_send_with_display(sid, visible_text, text, &attachments)
         else {
             return;
         };
@@ -723,7 +749,7 @@ impl QuorumApp {
         cx.notify();
     }
 
-    pub(super) fn drain_next_queued(&mut self, sid: &str, cx: &mut Context<Self>) {
+    pub(super) fn drain_next_queued(&mut self, sid: &str, cx: &mut Context<Self>) -> bool {
         let next = self.store.queued.get_mut(sid).and_then(|q| {
             if q.is_empty() {
                 None
@@ -733,6 +759,211 @@ impl QuorumApp {
         });
         if let Some(msg) = next {
             self.send_to_session(sid, msg.text, Vec::new(), cx);
+            return true;
+        }
+        false
+    }
+
+    pub fn start_goal_in_session(
+        &mut self,
+        sid: &str,
+        objective: String,
+        max_iterations: Option<u32>,
+        verify_cmd: Option<String>,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let cleaned_obj = objective.trim().to_owned();
+        if cleaned_obj.is_empty() {
+            self.set_toast_tone("Bitte ein klares Ziel angeben.", ToastTone::Warn, cx);
+            return;
+        }
+        let max_iter = max_iterations.unwrap_or(self.goal_max_iterations);
+        let input_verify = self.goal_verify_input.read(cx).text().trim().to_owned();
+        let effective_verify =
+            verify_cmd.or_else(|| (!input_verify.is_empty()).then_some(input_verify));
+        let state = GoalState::new(cleaned_obj, effective_verify, max_iter);
+        let visible = visible_initial_goal_message(&state);
+        let prompt = build_initial_goal_prompt(&state);
+
+        if let Some(sess) = self.store.data.sessions.iter_mut().find(|s| s.id == sid) {
+            sess.goal = Some(state);
+            sess.updated_at = now_ms();
+            self.store.mark_sessions_dirty();
+        }
+        self.goal_popover_open = false;
+        self.set_toast_tone(
+            "Zielmodus gestartet — KI arbeitet bis zum Ziel.",
+            ToastTone::Ok,
+            cx,
+        );
+        self.send_to_session_with_display(sid, visible, prompt, attachments, cx);
+    }
+
+    pub fn stop_goal_in_session(&mut self, sid: &str, cx: &mut Context<Self>) {
+        if let Some(sess) = self.store.data.sessions.iter_mut().find(|s| s.id == sid)
+            && let Some(goal) = &mut sess.goal
+            && goal.status.is_active()
+        {
+            goal.status = GoalStatus::Stopped;
+            goal.last_note = Some("Vom Nutzer gestoppt.".to_owned());
+            goal.updated_at = now_ms();
+            self.store.mark_sessions_dirty();
+        }
+        if let Some(run_id) = self.store.active_run_id(sid) {
+            self.stop_run(&run_id, cx);
+            return;
+        }
+        self.set_toast_tone("Zielmodus gestoppt.", ToastTone::Warn, cx);
+    }
+
+    pub fn resume_goal_in_session(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let next_step = {
+            let Some(sess) = self.store.data.sessions.iter_mut().find(|s| s.id == sid) else {
+                return;
+            };
+            let Some(goal) = &mut sess.goal else {
+                self.set_toast_tone("Kein Ziel in diesem Chat vorhanden.", ToastTone::Info, cx);
+                return;
+            };
+            if goal.status == GoalStatus::MaxReached && goal.max_iterations > 0 {
+                goal.max_iterations = goal.max_iterations.saturating_add(5);
+            }
+            goal.status = GoalStatus::Active;
+            goal.consecutive_errors = 0;
+            goal.iteration = goal.iteration.saturating_add(1);
+            goal.last_note = Some(format!("Fortgesetzt ({})", goal.format_progress()));
+            goal.updated_at = now_ms();
+            let prompt = quorum_core::goal::build_followup_goal_prompt(goal, None, None);
+            let visible = quorum_core::goal::visible_followup_goal_message(goal, None, None);
+            (visible, prompt)
+        };
+        self.store.mark_sessions_dirty();
+        self.set_toast_tone("Zielmodus fortgesetzt.", ToastTone::Ok, cx);
+        self.send_to_session_with_display(sid, next_step.0, next_step.1, Vec::new(), cx);
+    }
+
+    pub fn clear_goal_in_session(&mut self, sid: &str, cx: &mut Context<Self>) {
+        if let Some(sess) = self.store.data.sessions.iter_mut().find(|s| s.id == sid) {
+            sess.goal = None;
+            self.store.mark_sessions_dirty();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn on_chat_run_finished(&mut self, sid: &str, cx: &mut Context<Self>) {
+        if self.drain_next_queued(sid, cx) {
+            return;
+        }
+        let Some((goal_snapshot, cwd, assistant_text, run_ok, run_error)) = self
+            .store
+            .data
+            .sessions
+            .iter()
+            .find(|s| s.id == sid)
+            .and_then(|s| {
+                let g = s.goal.clone()?;
+                if !g.status.is_active() {
+                    return None;
+                }
+                let last_asst = s.messages.iter().rev().find(|m| m.role == "assistant");
+                let text = last_asst
+                    .map(extract_message_plain_text)
+                    .unwrap_or_default();
+                let err = last_asst.and_then(|m| m.error.clone());
+                let ok = err.is_none();
+                Some((g, s.cwd.clone(), text, ok, err))
+            })
+        else {
+            return;
+        };
+
+        let needs_verify = run_ok
+            && matches!(
+                parse_goal_verdict(&assistant_text),
+                GoalVerdict::Achieved { .. }
+            )
+            && goal_snapshot.verify_cmd.is_some();
+
+        if needs_verify && let Some(verify_cmd) = goal_snapshot.verify_cmd.clone() {
+            let sid_owned = sid.to_owned();
+            let dir = if cwd.trim().is_empty() {
+                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+            } else {
+                std::path::PathBuf::from(&cwd)
+            };
+            self.goal_verifying_chat_id = Some(sid_owned.clone());
+            self.set_toast_tone(
+                format!("Prüfe Ziel-Befehl `{verify_cmd}` …"),
+                ToastTone::Info,
+                cx,
+            );
+            cx.spawn(async move |this, cx| {
+                let output = cx
+                    .background_executor()
+                    .spawn(async move {
+                        run_verify_command(&verify_cmd, &dir, DEFAULT_VERIFY_TIMEOUT_SECS)
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.goal_verifying_chat_id.as_deref() == Some(sid_owned.as_str()) {
+                        app.goal_verifying_chat_id = None;
+                    }
+                    app.apply_goal_step(
+                        &sid_owned,
+                        &assistant_text,
+                        run_ok,
+                        run_error.as_deref(),
+                        Some(&output),
+                        cx,
+                    );
+                });
+            })
+            .detach();
+            return;
+        }
+
+        self.apply_goal_step(sid, &assistant_text, run_ok, run_error.as_deref(), None, cx);
+    }
+
+    fn apply_goal_step(
+        &mut self,
+        sid: &str,
+        assistant_text: &str,
+        run_ok: bool,
+        run_error: Option<&str>,
+        verify_result: Option<&quorum_core::goal::VerifyOutput>,
+        cx: &mut Context<Self>,
+    ) {
+        let decision = {
+            let Some(sess) = self.store.data.sessions.iter_mut().find(|s| s.id == sid) else {
+                return;
+            };
+            let Some(goal) = &mut sess.goal else {
+                return;
+            };
+            if !goal.status.is_active() {
+                return;
+            }
+            evaluate_goal_turn(goal, assistant_text, run_ok, run_error, verify_result)
+        };
+        self.store.mark_sessions_dirty();
+
+        match decision {
+            GoalStepDecision::Continue {
+                prompt,
+                visible_message,
+            } => {
+                self.send_to_session_with_display(sid, visible_message, prompt, Vec::new(), cx);
+            }
+            GoalStepDecision::Finished { status, summary } => {
+                let tone = match status {
+                    GoalStatus::Achieved => ToastTone::Ok,
+                    GoalStatus::Failed => ToastTone::Bad,
+                    _ => ToastTone::Warn,
+                };
+                self.set_toast_tone(summary, tone, cx);
+            }
         }
     }
 
@@ -752,9 +983,29 @@ impl QuorumApp {
         })
         .detach();
         let finished_sid = self.store.finish_cancelled_run(run_id);
-        self.set_toast_tone("Antwort gestoppt.", ToastTone::Warn, cx);
+        let mut stopped_goal = false;
+        if let Some(sid) = &finished_sid
+            && let Some(sess) = self.store.data.sessions.iter_mut().find(|s| &s.id == sid)
+            && let Some(goal) = &mut sess.goal
+            && goal.status.is_active()
+        {
+            goal.status = GoalStatus::Stopped;
+            goal.last_note = Some("Vom Nutzer gestoppt.".to_owned());
+            goal.updated_at = now_ms();
+            self.store.mark_sessions_dirty();
+            stopped_goal = true;
+        }
+        self.set_toast_tone(
+            if stopped_goal {
+                "Antwort & Zielmodus gestoppt."
+            } else {
+                "Antwort gestoppt."
+            },
+            ToastTone::Warn,
+            cx,
+        );
         if let Some(sid) = finished_sid {
-            self.drain_next_queued(&sid, cx);
+            let _ = self.drain_next_queued(&sid, cx);
         }
     }
 

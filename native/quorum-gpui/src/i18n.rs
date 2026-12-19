@@ -144,6 +144,19 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Isoliertes .zip-Archiv in .quorum/exports erstellen" => {
             "Create isolated .zip archive in .quorum/exports"
         }
+        "Ziel" => "Goal",
+        "Zielmodus" => "Goal Mode",
+        "Zielmodus umschalten (/goal)" => "Toggle Goal Mode (/goal)",
+        "Aktives Ziel stoppen" => "Stop Active Goal",
+        "Laufende Ziel-Schleife im aktuellen Chat anhalten" => {
+            "Pause the running goal loop in the active chat"
+        }
+        "KI arbeitet autonom weiter, bis das genaue Ziel erreicht ist" => {
+            "AI keeps working autonomously until the exact goal is achieved"
+        }
+        "Fortsetzen" => "Resume",
+        "Max. Runden" => "Max rounds",
+        "Prüfbefehl (optional)" => "Verify command (optional)",
         _ => key,
     }
 }

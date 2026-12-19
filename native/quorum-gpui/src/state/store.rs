@@ -349,6 +349,7 @@ impl AppStore {
             provider: chosen_provider,
             options,
             pinned: Some(false),
+            goal: None,
             provider_sessions: HashMap::new(),
             messages: Vec::new(),
             created_at: now,
@@ -482,10 +483,21 @@ impl AppStore {
         Some(route.session_id)
     }
 
+    #[cfg(test)]
     pub fn prepare_send(
         &mut self,
         session_id: &str,
         text: String,
+        attachments: &[String],
+    ) -> Option<(ActiveRun, Value, SharedSession, String)> {
+        self.prepare_send_with_display(session_id, text.clone(), text, attachments)
+    }
+
+    pub fn prepare_send_with_display(
+        &mut self,
+        session_id: &str,
+        visible_text: String,
+        prompt_text: String,
         attachments: &[String],
     ) -> Option<(ActiveRun, Value, SharedSession, String)> {
         let now = now_ms();
@@ -495,8 +507,8 @@ impl AppStore {
 
         let shared = self.data.sessions.iter_mut().find(|s| s.id == session_id)?;
         let session: &mut ChatSession = &mut *shared;
-        let title_seed = if !text.trim().is_empty() {
-            text.clone()
+        let title_seed = if !visible_text.trim().is_empty() {
+            visible_text.clone()
         } else {
             attachments
                 .first()
@@ -530,8 +542,8 @@ impl AppStore {
             .collect();
 
         let mut user_blocks = Vec::new();
-        if !text.trim().is_empty() {
-            user_blocks.push(Block::Text { text: text.clone() });
+        if !visible_text.trim().is_empty() {
+            user_blocks.push(Block::Text { text: visible_text });
         }
         for path in &image_paths {
             user_blocks.push(Block::Image {
@@ -620,11 +632,11 @@ impl AppStore {
         self.mark_sessions_dirty();
 
         let prompt_payload = if non_image_notes.is_empty() {
-            text
-        } else if text.trim().is_empty() {
+            prompt_text
+        } else if prompt_text.trim().is_empty() {
             non_image_notes.join("\n")
         } else {
-            format!("{}\n\n{text}", non_image_notes.join("\n"))
+            format!("{}\n\n{prompt_text}", non_image_notes.join("\n"))
         };
 
         let mut req = json!({

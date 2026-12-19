@@ -256,6 +256,8 @@ export interface ChatSession {
   modelProjectId?: string;
   /** In der Chat-Seitenleiste oben angeheftet. */
   pinned?: boolean;
+  /** Autonomer Zielmodus für diesen Chat (arbeitet bis das genaue Ziel erreicht ist). */
+  goal?: import('./goal').GoalState;
   id: string;
   title: string;
   cwd: string;

@@ -25,6 +25,7 @@ use gpui::{
     AnimationExt, AnyElement, BoxShadow, ClipboardItem, Context, ExternalPaths, FontWeight,
     ScrollEvent, SharedString, div, point, prelude::*, px, relative,
 };
+use quorum_core::goal::{GoalState, GoalStatus};
 
 const DEFAULT_VISIBLE_MESSAGES: usize = 50;
 
@@ -50,6 +51,7 @@ struct ComposerMeta {
     running: bool,
     active_run_id: Option<String>,
     can_send: bool,
+    goal: Option<GoalState>,
 }
 
 pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -187,6 +189,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         running,
         active_run_id,
         can_send,
+        goal: session.goal.clone(),
     };
 
     if session.messages.is_empty() {
@@ -543,6 +546,9 @@ fn render_composer_block(
         .flex()
         .flex_col()
         .gap(em(6.0))
+        .when_some(meta.goal.as_ref(), |col, goal| {
+            col.child(render_goal_banner(app, &meta.session_id, goal, cx))
+        })
         .when(!slash_items.is_empty(), |col| {
             let selected = app
                 .composer_slash_idx
@@ -900,6 +906,59 @@ fn render_composer_block(
                                         anchor.child(anchored_above_popover(
                                             "tune-popover-pop",
                                             render_tune_card(app, meta, cx),
+                                        ))
+                                    }),
+                            )
+                        })
+                        .when(meta.chat_kind != "image", |row| {
+                            let active_goal = meta.goal.as_ref().filter(|g| g.status.is_active());
+                            let goal_hot = app.goal_mode_armed || active_goal.is_some();
+                            let goal_tone = if goal_hot { theme.accent } else { theme.muted };
+                            let goal_lbl = if let Some(g) = active_goal {
+                                format!("{} · {}", tr(app.lang, "Ziel"), g.format_progress())
+                            } else if app.goal_mode_armed {
+                                format!("{} ✓", tr(app.lang, "Ziel"))
+                            } else {
+                                tr(app.lang, "Ziel").to_owned()
+                            };
+                            row.child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        btn_ghost(theme)
+                                            .id("composer-goal-btn")
+                                            .px(em(8.0))
+                                            .py(em(4.0))
+                                            .gap(em(5.0))
+                                            .bg(if app.goal_popover_open {
+                                                theme.hover
+                                            } else if goal_hot {
+                                                theme.accent_soft
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                let next = !this.goal_popover_open;
+                                                this.clear_composer_popover_flags();
+                                                this.goal_popover_open = next;
+                                                cx.notify();
+                                            }))
+                                            .child(icon("flag", 13.5, goal_tone))
+                                            .child(
+                                                div()
+                                                    .text_size(em(12.0))
+                                                    .text_color(goal_tone)
+                                                    .child(SharedString::from(goal_lbl)),
+                                            )
+                                            .child(chevron_indicator(
+                                                app.goal_popover_open,
+                                                theme.subtle,
+                                            )),
+                                    )
+                                    .when(app.goal_popover_open, |anchor| {
+                                        anchor.child(anchored_above_popover(
+                                            "goal-popover-pop",
+                                            render_goal_card(app, meta, cx),
                                         ))
                                     }),
                             )
@@ -2375,4 +2434,362 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
             )),
     )
     .into_any_element()
+}
+
+fn render_goal_banner(
+    app: &QuorumApp,
+    session_id: &str,
+    goal: &GoalState,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let lang = app.lang;
+    let verifying = app.goal_verifying_chat_id.as_deref() == Some(session_id);
+    let accent_color = match goal.status {
+        GoalStatus::Active => theme.accent,
+        GoalStatus::Achieved => theme.ok,
+        GoalStatus::Failed => theme.bad,
+        GoalStatus::Stopped | GoalStatus::Blocked | GoalStatus::MaxReached => theme.warn,
+    };
+    let status_badge = if verifying {
+        "Prüfe Verify …".to_owned()
+    } else if goal.status.is_active() {
+        format!("{} · {}", tr(lang, "Ziel"), goal.format_progress())
+    } else {
+        format!(
+            "{} · {} ({})",
+            tr(lang, "Ziel"),
+            goal.status.label_de(),
+            goal.format_progress()
+        )
+    };
+    let sid_stop = session_id.to_owned();
+    let sid_resume = session_id.to_owned();
+    let sid_clear = session_id.to_owned();
+
+    let status_icon: AnyElement = if verifying {
+        spinning_icon("goal-verify-spin", "loader-circle", 13.0, theme.accent).into_any_element()
+    } else if goal.status.is_active() {
+        pulsing_dot("goal-active-dot", theme.accent, em(7.5)).into_any_element()
+    } else if goal.status == GoalStatus::Achieved {
+        icon("circle-check", 14.0, theme.ok).into_any_element()
+    } else {
+        icon("flag", 13.0, accent_color).into_any_element()
+    };
+
+    island_float(theme)
+        .w_full()
+        .px(em(12.0))
+        .py(em(7.5))
+        .rounded(theme.radius)
+        .border_color(with_alpha(accent_color, 0.42))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(em(10.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(em(2.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(7.0))
+                        .min_w_0()
+                        .child(status_icon)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(em(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent_color)
+                                .child(SharedString::from(status_badge)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(em(12.0))
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(SharedString::from(goal.objective.clone())),
+                        )
+                        .when_some(goal.verify_cmd.clone(), |row, cmd| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w(em(180.0))
+                                    .px(em(6.0))
+                                    .py(em(1.5))
+                                    .rounded(theme.radius_sm)
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .font_family("JetBrains Mono")
+                                    .text_size(em(10.0))
+                                    .text_color(theme.subtle)
+                                    .truncate()
+                                    .child(SharedString::from(format!("✓ {cmd}"))),
+                            )
+                        }),
+                )
+                .when_some(goal.last_note.clone(), |col, note| {
+                    col.child(
+                        div()
+                            .text_size(em(11.0))
+                            .text_color(theme.subtle)
+                            .truncate()
+                            .child(SharedString::from(note)),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(em(5.0))
+                .when(goal.status.is_active(), |row| {
+                    row.child(
+                        btn_ghost(theme)
+                            .id("goal-banner-stop")
+                            .px(em(8.0))
+                            .py(em(3.5))
+                            .gap(em(4.0))
+                            .bg(theme.bad_soft)
+                            .text_color(theme.bad)
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                this.stop_goal_in_session(&sid_stop, cx);
+                            }))
+                            .child(icon("square", 11.0, theme.bad))
+                            .child(div().text_size(em(11.5)).child(tr(lang, "Stoppen"))),
+                    )
+                })
+                .when(
+                    !goal.status.is_active() && goal.status != GoalStatus::Achieved,
+                    |row| {
+                        row.child(
+                            btn_ghost(theme)
+                                .id("goal-banner-resume")
+                                .px(em(8.0))
+                                .py(em(3.5))
+                                .gap(em(4.0))
+                                .bg(theme.accent_soft)
+                                .text_color(theme.accent)
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.resume_goal_in_session(&sid_resume, cx);
+                                }))
+                                .child(icon("play", 11.0, theme.accent))
+                                .child(div().text_size(em(11.5)).child(tr(lang, "Fortsetzen"))),
+                        )
+                    },
+                )
+                .when(!goal.status.is_active(), |row| {
+                    row.child(
+                        icon_btn(theme, 24.0)
+                            .id("goal-banner-clear")
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                this.clear_goal_in_session(&sid_clear, cx);
+                            }))
+                            .child(icon_for_btn("x", 12.5, theme)),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn render_goal_card(
+    app: &QuorumApp,
+    meta: &ComposerMeta,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let lang = app.lang;
+    let max_choices: &[(u32, &str)] = &[(5, "5"), (12, "12"), (25, "25"), (50, "50"), (0, "∞")];
+    let active_sid = meta.session_id.clone();
+
+    island_float(theme)
+        .id("goal-popover-card")
+        .w(em(320.0))
+        .p(em(12.0))
+        .rounded(theme.radius)
+        .flex()
+        .flex_col()
+        .gap(em(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(em(2.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(6.0))
+                        .child(icon("flag", 14.0, theme.accent))
+                        .child(
+                            div()
+                                .text_size(em(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(tr(lang, "Zielmodus")),
+                        ),
+                )
+                .child(div().text_size(em(11.0)).text_color(theme.subtle).child(tr(
+                    lang,
+                    "KI arbeitet autonom weiter, bis das genaue Ziel erreicht ist",
+                ))),
+        )
+        .child(
+            div()
+                .id("goal-arm-toggle-row")
+                .px(em(9.0))
+                .py(em(7.0))
+                .rounded(theme.radius_sm)
+                .bg(if app.goal_mode_armed {
+                    theme.accent_soft
+                } else {
+                    theme.surface
+                })
+                .border_1()
+                .border_color(if app.goal_mode_armed {
+                    with_alpha(theme.accent, 0.4)
+                } else {
+                    theme.border
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(em(8.0))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _ev, _win, cx| {
+                    this.goal_mode_armed = !this.goal_mode_armed;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(em(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if app.goal_mode_armed {
+                            theme.accent
+                        } else {
+                            theme.text
+                        })
+                        .child("Nächste Nachricht als Ziel"),
+                )
+                .child(toggle_pill_animated(
+                    "goal-arm-pill",
+                    theme,
+                    app.goal_mode_armed,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(em(5.0))
+                .child(
+                    div()
+                        .text_size(em(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted)
+                        .child(tr(lang, "Max. Runden")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(4.0))
+                        .children(max_choices.iter().map(|&(count, label)| {
+                            let selected = app.goal_max_iterations == count;
+                            btn_ghost(theme)
+                                .id(SharedString::from(format!("goal-max-{count}")))
+                                .flex_1()
+                                .justify_center()
+                                .py(em(4.0))
+                                .bg(if selected {
+                                    theme.accent_soft
+                                } else {
+                                    theme.surface
+                                })
+                                .border_1()
+                                .border_color(if selected {
+                                    with_alpha(theme.accent, 0.45)
+                                } else {
+                                    theme.border
+                                })
+                                .text_color(if selected { theme.accent } else { theme.muted })
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.goal_max_iterations = count;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(em(11.5))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .child(label),
+                                )
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(em(4.0))
+                .child(
+                    div()
+                        .text_size(em(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted)
+                        .child(tr(lang, "Prüfbefehl (optional)")),
+                )
+                .child(app.goal_verify_input.clone())
+                .child(
+                    div()
+                        .text_size(em(10.5))
+                        .text_color(theme.subtle)
+                        .child("Muss mit Exit-Code 0 bestehen, bevor das Ziel abgeschlossen wird."),
+                ),
+        )
+        .when_some(
+            meta.goal.as_ref().filter(|g| g.status.is_active()),
+            |col, _| {
+                col.child(
+                    btn(theme)
+                        .id("goal-pop-stop")
+                        .w_full()
+                        .justify_center()
+                        .gap(em(6.0))
+                        .bg(theme.bad_soft)
+                        .border_color(with_alpha(theme.bad, 0.4))
+                        .text_color(theme.bad)
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.stop_goal_in_session(&active_sid, cx);
+                            this.goal_popover_open = false;
+                        }))
+                        .child(icon("square", 12.0, theme.bad))
+                        .child(tr(lang, "Aktives Ziel stoppen")),
+                )
+            },
+        )
+        .child(
+            div()
+                .pt(em(2.0))
+                .border_t_1()
+                .border_color(theme.border)
+                .font_family("JetBrains Mono")
+                .text_size(em(10.0))
+                .text_color(theme.subtle)
+                .child("/goal [--max N] [--verify \"cmd\"] <Ziel>"),
+        )
+        .into_any_element()
 }

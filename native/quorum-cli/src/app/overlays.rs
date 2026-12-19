@@ -93,6 +93,18 @@ impl QuorumTuiApp {
                 shortcut: "/zip",
             },
             PaletteItem {
+                id: "cmd:goal-stop".to_owned(),
+                group: "Zielmodus",
+                label: "Aktives Ziel stoppen".to_owned(),
+                shortcut: "/goal stop",
+            },
+            PaletteItem {
+                id: "cmd:goal-resume".to_owned(),
+                group: "Zielmodus",
+                label: "Pausiertes Ziel fortsetzen".to_owned(),
+                shortcut: "/goal resume",
+            },
+            PaletteItem {
                 id: "cmd:thinking".to_owned(),
                 group: "Ansicht",
                 label: "Gedankengänge ein-/ausklappen".to_owned(),
@@ -431,6 +443,16 @@ impl QuorumTuiApp {
             "cmd:dock" => self.toggle_dock(),
             "cmd:compact" => self.compact_active_session(),
             "cmd:zip" => self.create_workspace_sandbox_zip(None),
+            "cmd:goal-stop" => {
+                if let Some(sid) = self.active_session_id.clone() {
+                    self.stop_goal_in_session(&sid);
+                }
+            }
+            "cmd:goal-resume" => {
+                if let Some(sid) = self.active_session_id.clone() {
+                    self.resume_goal_in_session(&sid);
+                }
+            }
             "cmd:thinking" => {
                 self.show_thinking = !self.show_thinking;
             }

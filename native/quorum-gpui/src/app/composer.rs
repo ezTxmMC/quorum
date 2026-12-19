@@ -15,8 +15,12 @@ pub struct SlashSuggestion {
     pub desc: String,
 }
 
-pub fn builtin_slash_commands() -> [(&'static str, &'static str); 6] {
+pub fn builtin_slash_commands() -> [(&'static str, &'static str); 7] {
     [
+        (
+            "/goal",
+            "Zielmodus: arbeitet bis das genaue Ziel erreicht ist",
+        ),
         ("/new", "Neuen Chat starten"),
         ("/plan", "Plan-/Review-Modus aktivieren"),
         ("/effort", "Effort setzen (low | medium | high | max)"),
@@ -263,7 +267,7 @@ impl QuorumApp {
     pub fn apply_slash_suggestion(&mut self, cmd: String, cx: &mut Context<Self>) {
         self.composer_slash_open = false;
         self.composer_slash_idx = 0;
-        let next = if cmd == "/effort" {
+        let next = if cmd == "/effort" || cmd == "/goal" {
             format!("{cmd} ")
         } else {
             cmd
@@ -370,7 +374,62 @@ impl QuorumApp {
         let mut parts = raw.split_whitespace();
         let cmd = parts.next()?;
         let arg = parts.next().unwrap_or_default();
+        let rest_raw = raw[cmd.len()..].trim();
         match cmd {
+            "/goal" => {
+                let sid = self
+                    .store
+                    .active_session_id
+                    .clone()
+                    .unwrap_or_else(|| self.store.create_session(None, None));
+                match quorum_core::goal::parse_goal_slash_args(rest_raw) {
+                    quorum_core::goal::GoalCommand::Start {
+                        objective,
+                        max_iterations,
+                        verify_cmd,
+                    } => {
+                        let attached = std::mem::take(&mut self.attachments);
+                        self.start_goal_in_session(
+                            &sid,
+                            objective,
+                            max_iterations,
+                            verify_cmd,
+                            attached,
+                            cx,
+                        );
+                    }
+                    quorum_core::goal::GoalCommand::Stop => self.stop_goal_in_session(&sid, cx),
+                    quorum_core::goal::GoalCommand::Resume => self.resume_goal_in_session(&sid, cx),
+                    quorum_core::goal::GoalCommand::Clear => {
+                        self.clear_goal_in_session(&sid, cx);
+                        self.set_toast_tone("Zielstatus zurückgesetzt.", ToastTone::Info, cx);
+                    }
+                    quorum_core::goal::GoalCommand::Status => {
+                        let msg = self
+                            .store
+                            .active_session()
+                            .and_then(|s| s.goal.as_ref())
+                            .map(|g| {
+                                format!(
+                                    "Ziel ({}, {}): {}",
+                                    g.status.label_de(),
+                                    g.format_progress(),
+                                    g.objective
+                                )
+                            })
+                            .unwrap_or_else(|| "Kein Ziel in diesem Chat aktiv.".to_owned());
+                        self.set_toast_tone(msg, ToastTone::Info, cx);
+                    }
+                    quorum_core::goal::GoalCommand::Usage => {
+                        self.set_toast_tone(
+                            "Nutzung: /goal [--max N] [--verify \"befehl\"] <Ziel> | stop | resume | status",
+                            ToastTone::Info,
+                            cx,
+                        );
+                    }
+                }
+                Some(true)
+            }
             "/new" => {
                 self.new_chat(None, None, cx);
                 Some(true)

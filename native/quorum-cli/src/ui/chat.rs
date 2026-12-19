@@ -17,6 +17,8 @@ pub fn render_chat_pane(frame: &mut Frame, area: Rect, app: &mut QuorumTuiApp, t
     }
 
     let has_tabs = app.open_tabs.len() > 1;
+    let active_goal = app.active_session().and_then(|s| s.goal.clone());
+    let has_goal_bar = active_goal.is_some();
     let composer_lines = (app.composer.text().lines().count().max(1)).clamp(1, 5) as u16;
     let composer_h = composer_lines + 3;
 
@@ -25,6 +27,9 @@ pub fn render_chat_pane(frame: &mut Frame, area: Rect, app: &mut QuorumTuiApp, t
         constraints.push(Constraint::Length(1));
     }
     constraints.push(Constraint::Min(4));
+    if has_goal_bar {
+        constraints.push(Constraint::Length(1));
+    }
     constraints.push(Constraint::Length(composer_h));
 
     let chunks = Layout::default()
@@ -32,12 +37,18 @@ pub fn render_chat_pane(frame: &mut Frame, area: Rect, app: &mut QuorumTuiApp, t
         .constraints(constraints)
         .split(area);
 
-    let (msg_area, comp_area) = if has_tabs {
-        render_tabs_strip(frame, chunks[0], app, theme);
-        (chunks[1], chunks[2])
-    } else {
-        (chunks[0], chunks[1])
-    };
+    let mut idx = 0usize;
+    if has_tabs {
+        render_tabs_strip(frame, chunks[idx], app, theme);
+        idx += 1;
+    }
+    let msg_area = chunks[idx];
+    idx += 1;
+    if let Some(ref goal) = active_goal {
+        render_goal_bar(frame, chunks[idx], app, goal, theme);
+        idx += 1;
+    }
+    let comp_area = chunks[idx];
 
     render_messages_area(frame, msg_area, app, theme);
     render_composer_box(frame, comp_area, app, theme);
@@ -45,6 +56,65 @@ pub fn render_chat_pane(frame: &mut Frame, area: Rect, app: &mut QuorumTuiApp, t
     if !app.composer.completions.is_empty() {
         render_autocomplete_popup(frame, comp_area, app, theme);
     }
+}
+
+fn render_goal_bar(
+    frame: &mut Frame,
+    area: Rect,
+    app: &QuorumTuiApp,
+    goal: &quorum_core::goal::GoalState,
+    theme: &TuiTheme,
+) {
+    let sid = app.active_session_id.as_deref();
+    let verifying = sid.is_some() && app.goal_verifying_session.as_deref() == sid;
+    let (glyph, color) = if verifying {
+        (spinner_glyph(app.tick), theme.accent)
+    } else {
+        match goal.status {
+            quorum_core::goal::GoalStatus::Active => (spinner_glyph(app.tick), theme.accent),
+            quorum_core::goal::GoalStatus::Achieved => ("✓", theme.ok),
+            quorum_core::goal::GoalStatus::Failed => ("✗", theme.bad),
+            _ => ("⚑", theme.warn),
+        }
+    };
+    let status_txt = if verifying {
+        format!("Ziel · Prüfe Verify ({}) ", goal.format_progress())
+    } else if goal.status.is_active() {
+        format!("Ziel · {} ", goal.format_progress())
+    } else {
+        format!(
+            "Ziel · {} ({}) ",
+            goal.status.label_de(),
+            goal.format_progress()
+        )
+    };
+    let hint = if goal.status.is_active() {
+        " Ctrl+C Stop "
+    } else if goal.status == quorum_core::goal::GoalStatus::Achieved {
+        " /goal clear "
+    } else {
+        " /goal resume "
+    };
+    let budget =
+        (area.width as usize).saturating_sub(status_txt.chars().count() + hint.chars().count() + 6);
+    let obj_short = truncate_display(&goal.objective, budget.max(8));
+
+    let line = Line::from(vec![
+        Span::styled(
+            format!(" {glyph} {status_txt}"),
+            Style::default()
+                .fg(color)
+                .bg(theme.surface)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(obj_short, Style::default().fg(theme.text).bg(theme.surface)),
+        Span::styled("  ", Style::default().bg(theme.surface)),
+        Span::styled(hint, Style::default().fg(theme.subtle).bg(theme.elevated)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().bg(theme.surface)),
+        area,
+    );
 }
 
 fn render_tabs_strip(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &TuiTheme) {

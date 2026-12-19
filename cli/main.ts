@@ -10,6 +10,7 @@ import { setOllamaSettings } from '../electron/providers/ollama';
 import { cancelAll, runCli } from '../electron/providers/runner';
 import { load } from '../electron/store';
 import { HELP, parseArgs, type CliArgs } from './args';
+import { goalCommand } from './goal';
 import { planCommand } from './plans';
 import { runFullscreenNodeTui } from './tui/app';
 import { zipCommand } from './zip';
@@ -154,6 +155,9 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (argv[0] === 'zip') {
     return zipCommand(argv.slice(1));
+  }
+  if (argv[0] === 'goal') {
+    return goalCommand(argv.slice(1));
   }
   const a = parseArgs(argv, process.cwd());
   if (a.help) {

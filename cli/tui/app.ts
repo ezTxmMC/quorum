@@ -5,6 +5,20 @@ import { basename } from 'node:path';
 import { createSandboxZip } from '../../core/ide/sandbox-zip';
 import pkg from '../../package.json';
 import { PROVIDERS, isTextOnly, modePatch, modesFor, type ModeId } from '../../shared/catalog';
+import {
+  buildFollowupGoalPrompt,
+  buildInitialGoalPrompt,
+  createGoalState,
+  DEFAULT_GOAL_MAX_ITERATIONS,
+  evaluateGoalTurn,
+  formatGoalProgress,
+  type GoalState,
+  parseGoalSlashArgs,
+  parseGoalVerdict,
+  runVerifyCommand,
+  visibleFollowupGoalMessage,
+  visibleInitialGoalMessage,
+} from '../../shared/goal';
 import { effectiveBinaries } from '../../shared/sandbox';
 import type { ChatSession, HubEvent, Message, ProviderId, ProviderOptions, RunRequest } from '../../shared/types';
 import { gitDiff, gitStatus } from '../../electron/git';
@@ -26,6 +40,7 @@ const PROVIDER_IDS = Object.keys(PROVIDERS) as ProviderId[];
 const isProvider = (v: string | undefined): v is ProviderId => Boolean(v) && (PROVIDER_IDS as string[]).includes(v!);
 
 const SLASH_LIST: ReadonlyArray<{ cmd: string; hint: string }> = [
+  { cmd: '/goal', hint: 'Zielmodus: arbeitet bis das genaue Ziel erreicht ist' },
   { cmd: '/new', hint: 'Neuen Chat starten' },
   { cmd: '/model', hint: 'Modell / Anbieter wählen (Ctrl+M)' },
   { cmd: '/mode', hint: 'Berechtigungsmodus wechseln' },
@@ -121,6 +136,7 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
   let showThinking = false;
 
   let runId: string | null = null;
+  let activeGoal: GoalState | null = null;
   let liveThinking = '';
   let liveText = '';
   let liveTools: LiveToolItem[] = [];
@@ -291,7 +307,7 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
     presenter.present(rendered.rows, width, height, rendered.cursor);
   };
 
-  const startPrompt = (text: string): void => {
+  const startPrompt = (text: string, visibleText?: string): void => {
     if (runId) {
       setToast('Antwort läuft bereits — Esc zum Abbrechen.', 'warn');
       return;
@@ -316,13 +332,17 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
       history: isTextOnly(provider) ? buildHistory(prior) : undefined,
     };
 
-    const userMsg: Message = { id: randomUUID(), role: 'user', blocks: [{ kind: 'text', text }], createdAt: Date.now() };
+    const displayBody = visibleText ?? text;
+    const userMsg: Message = { id: randomUUID(), role: 'user', blocks: [{ kind: 'text', text: displayBody }], createdAt: Date.now() };
     chat.messages.push(userMsg);
     if (!chat.title) {
-      chat.title = text.replace(/\s+/g, ' ').trim().slice(0, 56);
+      chat.title = displayBody.replace(/\s+/g, ' ').trim().slice(0, 56);
     }
 
     let nextProviderSession = sessionId;
+    let turnOk = true;
+    let turnError: string | undefined;
+    let finalBody = '';
     void runCli(
       req,
       (ev: HubEvent) => {
@@ -350,6 +370,9 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
           }
         } else if (ev.type === 'notice' && ev.level !== 'info') {
           setToast(ev.text, 'warn');
+        } else if (ev.type === 'done') {
+          turnOk = ev.ok;
+          turnError = ev.error;
         }
       },
       effectiveBinaries(settings),
@@ -359,9 +382,9 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
         if (liveThinking.trim()) {
           finalBlocks.push({ kind: 'thinking', text: liveThinking });
         }
-        const body = liveText || res.text;
-        if (body) {
-          finalBlocks.push({ kind: 'text', text: body });
+        finalBody = liveText || res.text;
+        if (finalBody) {
+          finalBlocks.push({ kind: 'text', text: finalBody });
         }
         const assistantMsg: Message = {
           id: randomUUID(),
@@ -395,7 +418,9 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
         sessions = loadFolderSessions();
       })
       .catch((err: unknown) => {
-        setToast(`Fehler: ${(err as Error).message}`, 'bad');
+        turnOk = false;
+        turnError = (err as Error).message;
+        setToast(`Fehler: ${turnError}`, 'bad');
       })
       .finally(() => {
         runId = null;
@@ -403,6 +428,23 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
         liveText = '';
         liveTools = [];
         refreshDrawer();
+
+        if (activeGoal && activeGoal.status === 'active') {
+          let verifyOut;
+          if (turnOk && parseGoalVerdict(finalBody).kind === 'achieved' && activeGoal.verifyCmd) {
+            setToast(`Prüfe Ziel-Befehl \`${activeGoal.verifyCmd}\` …`, 'info');
+            paint();
+            verifyOut = runVerifyCommand(activeGoal.verifyCmd, cwd);
+          }
+          const decision = evaluateGoalTurn(activeGoal, finalBody, turnOk, turnError, verifyOut);
+          if (decision.kind === 'continue') {
+            setToast(`🎯 Ziel · ${formatGoalProgress(activeGoal)}`, 'info');
+            paint();
+            startPrompt(decision.prompt, decision.visibleMessage);
+            return;
+          }
+          setToast(decision.summary, decision.status === 'achieved' ? 'ok' : decision.status === 'failed' ? 'bad' : 'warn');
+        }
         paint();
       });
   };
@@ -478,6 +520,49 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
           setToast(`Sandbox-ZIP: ${error instanceof Error ? error.message : String(error)}`, 'bad');
         }
         return;
+      case 'goal': {
+        const parsed = parseGoalSlashArgs(arg);
+        if (parsed.kind === 'start') {
+          activeGoal = createGoalState(parsed.objective, parsed.verifyCmd, parsed.maxIterations ?? DEFAULT_GOAL_MAX_ITERATIONS);
+          setToast(`🎯 Zielmodus gestartet (${formatGoalProgress(activeGoal)})`, 'ok');
+          startPrompt(buildInitialGoalPrompt(activeGoal), visibleInitialGoalMessage(activeGoal));
+        } else if (parsed.kind === 'stop') {
+          if (activeGoal && activeGoal.status === 'active') {
+            activeGoal.status = 'stopped';
+            activeGoal.lastNote = 'Vom Nutzer gestoppt.';
+          }
+          if (runId) {
+            cancelRun(runId);
+          }
+          setToast('Zielmodus gestoppt.', 'warn');
+        } else if (parsed.kind === 'resume') {
+          if (!activeGoal) {
+            setToast('Kein Ziel vorhanden.', 'info');
+            return;
+          }
+          if (activeGoal.status === 'max-reached' && activeGoal.maxIterations > 0) {
+            activeGoal.maxIterations += 5;
+          }
+          activeGoal.status = 'active';
+          activeGoal.consecutiveErrors = 0;
+          activeGoal.iteration += 1;
+          setToast(`🎯 Zielmodus fortgesetzt (${formatGoalProgress(activeGoal)})`, 'ok');
+          startPrompt(buildFollowupGoalPrompt(activeGoal), visibleFollowupGoalMessage(activeGoal));
+        } else if (parsed.kind === 'clear') {
+          activeGoal = null;
+          setToast('Zielstatus zurückgesetzt.', 'info');
+        } else if (parsed.kind === 'status') {
+          setToast(
+            activeGoal
+              ? `🎯 Ziel (${activeGoal.status}, ${formatGoalProgress(activeGoal)}): ${activeGoal.objective}`
+              : 'Kein Ziel aktiv.',
+            'info',
+          );
+        } else {
+          setToast('Nutzung: /goal [--max N] [--verify "cmd"] <Ziel> | stop | resume | status', 'info');
+        }
+        return;
+      }
       default:
         setToast(`Unbekannter Befehl /${cmd} (/help)`, 'warn');
     }
@@ -698,6 +783,10 @@ export async function runFullscreenNodeTui(a: CliArgs, setupData: ReturnType<typ
         return;
       }
       if (runId) {
+        if (activeGoal && activeGoal.status === 'active') {
+          activeGoal.status = 'stopped';
+          activeGoal.lastNote = 'Vom Nutzer gestoppt.';
+        }
         cancelRun(runId);
         setToast('Antwort abgebrochen.', 'warn');
         return;

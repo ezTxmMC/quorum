@@ -105,6 +105,7 @@ Usage:
   quorum [folder]              Open Quorum with a new chat in the folder (a file opens its folder)
   quorum plan --help           Persistent workspace plans (JSON CLI)
   quorum zip [folder]          Create isolated .zip archive in .quorum sandbox
+  quorum goal "<obj>" [folder] Autonomous goal loop until exact objective is achieved
   quorum --tray                Start hidden in the system tray
   quorum --tui [folder]        Terminal UI right in your shell
   quorum -p "prompt" [folder]  One-shot answer on stdout ("-p -" reads the prompt from stdin)

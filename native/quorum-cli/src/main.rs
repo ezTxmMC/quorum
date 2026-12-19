@@ -4,12 +4,16 @@ mod backend;
 mod theme;
 mod ui;
 
-use args::{CliConfig, CommandMode, HELP_TEXT, ZipCliArg, parse_args};
+use args::{CliConfig, CommandMode, GoalCliArg, HELP_TEXT, ZipCliArg, parse_args};
 use backend::{
     BackendBridge,
     catalog::{PROVIDER_ORDER, apply_mode_patch, is_valid_provider, provider_meta},
     models::{ProviderOptions, ProviderStatus, RemoteHostStatus},
     profile::{ProfileHandle, list_plans_native},
+};
+use quorum_core::goal::{
+    DEFAULT_VERIFY_TIMEOUT_SECS, GoalState, GoalStatus, GoalStepDecision, GoalVerdict,
+    build_initial_goal_prompt, evaluate_goal_turn, parse_goal_verdict, run_verify_command,
 };
 use quorum_core::workspace::sandbox_zip::{
     SandboxZipOptions, create_sandbox_zip, list_sandbox_exports,
@@ -50,6 +54,7 @@ fn main() -> ExitCode {
         CommandMode::Plan(sub) => run_plan_cli(sub, &cfg.cwd),
         CommandMode::Zip(zip_arg) => run_zip_cli(&cfg, zip_arg),
         CommandMode::Print(prompt) => run_print_mode(&cfg, prompt),
+        CommandMode::Goal(goal_arg) => run_goal_cli(&cfg, goal_arg),
         CommandMode::DaemonHost => run_daemon_host(&cfg),
         CommandMode::Tui => {
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -334,68 +339,244 @@ fn run_print_mode(cfg: &CliConfig, raw_prompt: &str) -> i32 {
         "options": opts,
     });
 
-    if let Err(err) = bridge.call("hub:send", &[req]) {
+    let (ok, full_text, _) = execute_single_headless_turn(&bridge, &rx, &run_id, req, cfg.json);
+    if !cfg.json && !full_text.ends_with('\n') {
+        println!();
+    }
+    if ok { 0 } else { 1 }
+}
+
+fn execute_single_headless_turn(
+    bridge: &BackendBridge,
+    rx: &mpsc::Receiver<backend::BackendEvent>,
+    run_id: &str,
+    req: Value,
+    json_mode: bool,
+) -> (bool, String, Option<String>) {
+    if let Err(err) = bridge.call("hub:run", &[req]) {
         eprintln!("quorum-cli: {err}");
-        return 1;
+        return (false, String::new(), None);
     }
 
     let mut wrote_delta = false;
     let mut full_text = String::new();
     let mut ok = false;
+    let mut provider_session: Option<String> = None;
 
-    while let Ok(ev) = rx.recv() {
-        if ev.channel != "hub:event" || ev.payload["runId"].as_str() != Some(run_id.as_str()) {
-            continue;
+    'outer: while let Ok(ev) = rx.recv() {
+        let mut items: Vec<(&str, &Value)> = Vec::new();
+        if ev.channel == "hub:batch" {
+            if let Some(arr) = ev.payload.as_array() {
+                for item in arr {
+                    if let Some(rid) = item["runId"].as_str() {
+                        items.push((rid, &item["event"]));
+                    }
+                }
+            } else if let Some(arr) = ev.payload["events"].as_array() {
+                let top_run = ev.payload["runId"].as_str().unwrap_or_default();
+                for item in arr {
+                    let rid = item["runId"].as_str().unwrap_or(top_run);
+                    let inner = item.get("event").unwrap_or(item);
+                    items.push((rid, inner));
+                }
+            }
+        } else if ev.channel == "hub:event"
+            && let Some(rid) = ev.payload["runId"].as_str()
+        {
+            items.push((rid, &ev.payload["event"]));
         }
-        let inner = &ev.payload["event"];
-        if cfg.json {
-            println!("{inner}");
-            if inner["type"].as_str() == Some("done") {
-                ok = inner["ok"].as_bool().unwrap_or(false);
-                break;
+
+        for (rid, inner) in items {
+            if rid != run_id {
+                continue;
             }
-            continue;
-        }
-        match inner["type"].as_str().unwrap_or_default() {
-            "text" => {
-                if let Some(delta) = inner["delta"].as_str() {
-                    wrote_delta = true;
-                    full_text.push_str(delta);
-                    print!("{delta}");
-                    let _ = io::stdout().flush();
+            if inner["type"].as_str() == Some("session")
+                && let Some(psid) = inner["sessionId"].as_str()
+            {
+                provider_session = Some(psid.to_owned());
+            }
+            match inner["type"].as_str().unwrap_or_default() {
+                "text" => {
+                    if let Some(delta) = inner["delta"].as_str() {
+                        full_text.push_str(delta);
+                        if !json_mode {
+                            wrote_delta = true;
+                            print!("{delta}");
+                            let _ = io::stdout().flush();
+                        }
+                    }
                 }
-            }
-            "text_full" => {
-                if let Some(text) = inner["text"].as_str() {
-                    full_text = text.to_owned();
+                "text_full" => {
+                    if let Some(text) = inner["text"].as_str() {
+                        full_text = text.to_owned();
+                    }
                 }
-            }
-            "notice" if inner["level"].as_str() != Some("info") => {
-                if let Some(t) = inner["text"].as_str() {
-                    eprintln!("{t}");
+                "notice" if !json_mode && inner["level"].as_str() != Some("info") => {
+                    if let Some(t) = inner["text"].as_str() {
+                        eprintln!("{t}");
+                    }
                 }
-            }
-            "done" => {
-                ok = inner["ok"].as_bool().unwrap_or(false);
-                if !ok && let Some(err) = inner["error"].as_str() {
-                    eprintln!("quorum-cli: {err}");
+                "done" => {
+                    ok = inner["ok"].as_bool().unwrap_or(false);
+                    if json_mode {
+                        println!("{inner}");
+                    } else if !ok && let Some(err) = inner["error"].as_str() {
+                        eprintln!("quorum-cli: {err}");
+                    }
+                    break 'outer;
                 }
-                break;
+                _ => {}
             }
-            _ => {}
+            if json_mode {
+                println!("{inner}");
+            }
         }
     }
 
-    if !cfg.json {
-        if !wrote_delta && !full_text.is_empty() {
-            print!("{full_text}");
+    if !json_mode && !wrote_delta && !full_text.is_empty() {
+        print!("{full_text}");
+    }
+    (ok, full_text, provider_session)
+}
+
+fn run_goal_cli(cfg: &CliConfig, goal_arg: &GoalCliArg) -> i32 {
+    let (tx, rx) = mpsc::channel();
+    let (bridge, data, _) = BackendBridge::start(tx);
+    if !bridge.has_service() {
+        eprintln!(
+            "quorum-cli goal: {}",
+            bridge
+                .service_error
+                .as_deref()
+                .unwrap_or("Quorum-Service nicht verfügbar")
+        );
+        return 1;
+    }
+
+    let provider = cfg
+        .provider
+        .as_deref()
+        .filter(|p| is_valid_provider(p))
+        .unwrap_or(data.settings.default_provider.as_str())
+        .to_owned();
+    let mut opts = data
+        .settings
+        .provider_defaults
+        .get(&provider)
+        .cloned()
+        .unwrap_or_else(ProviderOptions::default);
+    if let Some(ref m) = cfg.model {
+        opts.model = Some(m.clone());
+    }
+    if let Some(ref e) = cfg.effort {
+        opts.effort = Some(e.clone());
+    }
+    if let Some(ref mode) = cfg.permission {
+        apply_mode_patch(&provider, mode, &mut opts);
+    }
+
+    let mut state = GoalState::new(
+        goal_arg.objective.clone(),
+        goal_arg.verify_cmd.clone(),
+        goal_arg.max_iterations,
+    );
+    let mut next_prompt = build_initial_goal_prompt(&state);
+    let mut provider_session: Option<String> = None;
+
+    loop {
+        if cfg.json {
+            println!(
+                "{}",
+                json!({
+                    "type": "goal_round",
+                    "iteration": state.iteration,
+                    "maxIterations": state.max_iterations,
+                    "objective": state.objective,
+                })
+            );
+        } else {
+            eprintln!(
+                "\n=== 🎯 Quorum Zielmodus · {} ===",
+                state.format_progress()
+            );
         }
-        if !full_text.ends_with('\n') {
+
+        let run_id = Uuid::new_v4().to_string();
+        let mut req = json!({
+            "runId": run_id,
+            "provider": provider,
+            "prompt": next_prompt,
+            "cwd": cfg.cwd.display().to_string(),
+            "options": opts,
+        });
+        if let Some(ref psid) = provider_session {
+            req["resume"] = json!({ "sessionId": psid });
+        }
+
+        let (ok, assistant_text, new_psid) =
+            execute_single_headless_turn(&bridge, &rx, &run_id, req, cfg.json);
+        if let Some(psid) = new_psid {
+            provider_session = Some(psid);
+        }
+        if !cfg.json && !assistant_text.ends_with('\n') {
             println!();
         }
+
+        let verify_result = if ok
+            && matches!(
+                parse_goal_verdict(&assistant_text),
+                GoalVerdict::Achieved { .. }
+            )
+            && let Some(cmd) = state.verify_cmd.as_deref()
+        {
+            if !cfg.json {
+                eprintln!("==> Prüfe Abnahmebefehl: {cmd}");
+            }
+            let out = run_verify_command(cmd, &cfg.cwd, DEFAULT_VERIFY_TIMEOUT_SECS);
+            if cfg.json {
+                println!("{}", json!({ "type": "goal_verify", "result": out }));
+            } else {
+                eprintln!(
+                    "==> Verify {}: {} ({} ms)",
+                    if out.ok { "OK" } else { "FEHLGESCHLAGEN" },
+                    out.command,
+                    out.duration_ms
+                );
+            }
+            Some(out)
+        } else {
+            None
+        };
+
+        let run_err = (!ok).then_some("Anbieter-Lauf fehlgeschlagen");
+        match evaluate_goal_turn(
+            &mut state,
+            &assistant_text,
+            ok,
+            run_err,
+            verify_result.as_ref(),
+        ) {
+            GoalStepDecision::Continue { prompt, .. } => {
+                next_prompt = prompt;
+            }
+            GoalStepDecision::Finished { status, summary } => {
+                if cfg.json {
+                    println!(
+                        "{}",
+                        json!({
+                            "type": "goal_done",
+                            "status": status,
+                            "summary": summary,
+                            "iterations": state.iteration,
+                        })
+                    );
+                } else {
+                    eprintln!("\n=== 🎯 {summary} ===");
+                }
+                return if status == GoalStatus::Achieved { 0 } else { 1 };
+            }
+        }
     }
-    let _ = bridge.call("store:ack", &[json!([run_id])]);
-    if ok { 0 } else { 1 }
 }
 
 fn run_daemon_host(cfg: &CliConfig) -> i32 {
@@ -442,6 +623,10 @@ fn run_daemon_host(cfg: &CliConfig) -> i32 {
     loop {
         if let Ok(ev) = app.backend_rx.recv_timeout(Duration::from_millis(250)) {
             match ev.channel.as_str() {
+                "hub:batch" => {
+                    app.handle_hub_batch(&ev.payload);
+                    app.push_remote_snapshot();
+                }
                 "hub:event" => {
                     app.handle_hub_event(&ev.payload);
                     app.push_remote_snapshot();
