@@ -14,6 +14,11 @@ use gpui::{
 pub enum PaletteAction {
     NewChat,
     NewTab,
+    ReopenClosedTab,
+    DuplicateChat,
+    RenameActiveChat,
+    CopyLastReply,
+    ChatSearch,
     OpenModelPicker,
     ToggleSidebar,
     ToggleTerminal,
@@ -66,6 +71,51 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
             provider_dot_id: None,
             shortcut: Some("Ctrl+T"),
             action: PaletteAction::NewTab,
+        },
+        PaletteItem {
+            id: "cmd-reopen-tab".into(),
+            label: tr(lang, "Geschlossenen Tab wiederherstellen").into(),
+            subtitle: tr(lang, "Zuletzt geschlossenen Chat-Tab erneut öffnen").into(),
+            icon_name: "undo-2",
+            provider_dot_id: None,
+            shortcut: Some("Ctrl+Shift+T"),
+            action: PaletteAction::ReopenClosedTab,
+        },
+        PaletteItem {
+            id: "cmd-chat-search".into(),
+            label: tr(lang, "Im Chat suchen").into(),
+            subtitle: tr(lang, "Nachrichten, Gedanken und Tool-Ausgaben durchsuchen").into(),
+            icon_name: "search",
+            provider_dot_id: None,
+            shortcut: Some("Ctrl+Shift+F"),
+            action: PaletteAction::ChatSearch,
+        },
+        PaletteItem {
+            id: "cmd-copy-last".into(),
+            label: tr(lang, "Letzte Antwort kopieren").into(),
+            subtitle: tr(lang, "Neueste KI-Antwort als Markdown kopieren").into(),
+            icon_name: "copy",
+            provider_dot_id: None,
+            shortcut: Some("Ctrl+Shift+C"),
+            action: PaletteAction::CopyLastReply,
+        },
+        PaletteItem {
+            id: "cmd-duplicate-chat".into(),
+            label: tr(lang, "Aktiven Chat duplizieren / forken").into(),
+            subtitle: tr(lang, "Unabhängige Kopie des Verlaufs in neuem Tab öffnen").into(),
+            icon_name: "git-branch",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::DuplicateChat,
+        },
+        PaletteItem {
+            id: "cmd-rename-chat".into(),
+            label: tr(lang, "Aktiven Chat umbenennen").into(),
+            subtitle: tr(lang, "Titel direkt in der Seitenleiste bearbeiten").into(),
+            icon_name: "pencil",
+            provider_dot_id: None,
+            shortcut: Some("F2"),
+            action: PaletteAction::RenameActiveChat,
         },
         PaletteItem {
             id: "cmd-model-picker".into(),
@@ -250,6 +300,28 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
             action: PaletteAction::OpenSettings(SettingsTab::General),
         },
         PaletteItem {
+            id: "cmd-settings-global-prompt".into(),
+            label: tr(lang, "Globaler System-Prompt").into(),
+            subtitle: tr(lang, "Chat-Einstellungen und globalen System-Prompt öffnen").into(),
+            icon_name: "globe",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::OpenSettings(SettingsTab::Chat),
+        },
+        PaletteItem {
+            id: "cmd-settings-providers".into(),
+            label: tr(lang, "Anbieter-Einstellungen").into(),
+            subtitle: tr(
+                lang,
+                "Standardmodelle, Prompts und Modi je Anbieter anpassen",
+            )
+            .into(),
+            icon_name: "sliders-horizontal",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::OpenSettings(SettingsTab::Providers),
+        },
+        PaletteItem {
             id: "cmd-settings-usage".into(),
             label: tr(lang, "Nutzung & Limits öffnen").into(),
             subtitle: tr(lang, "Token-Statistiken und Kontingent-Limits").into(),
@@ -269,7 +341,14 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
         },
     ];
 
-    for session in app.store.data.sessions.iter().take(40) {
+    // Search across all chats when a query is typed so older sessions are always reachable via Ctrl+K.
+    let session_iter: Box<dyn Iterator<Item = &crate::state::models::SharedSession>> =
+        if tokens.is_empty() {
+            Box::new(app.store.data.sessions.iter().take(20))
+        } else {
+            Box::new(app.store.data.sessions.iter())
+        };
+    for session in session_iter {
         commands.push(PaletteItem {
             id: SharedString::from(format!("chat-{}", session.id)),
             label: SharedString::from(session.title.clone()),
@@ -339,6 +418,29 @@ impl QuorumApp {
             PaletteAction::NewTab => {
                 self.new_chat_in_tab(None, None, cx);
                 self.focus_composer(window, cx);
+            }
+            PaletteAction::ReopenClosedTab => {
+                self.reopen_closed_tab(cx);
+                self.focus_composer(window, cx);
+            }
+            PaletteAction::DuplicateChat => {
+                self.duplicate_active_chat(cx);
+                self.focus_composer(window, cx);
+            }
+            PaletteAction::RenameActiveChat => {
+                if let Some(sid) = self.store.active_session_id.clone() {
+                    if !self.sidebar_open {
+                        self.toggle_sidebar(cx);
+                    }
+                    self.start_chat_rename(&sid, window, cx);
+                }
+            }
+            PaletteAction::CopyLastReply => {
+                self.copy_last_assistant_reply(cx);
+                self.focus_composer(window, cx);
+            }
+            PaletteAction::ChatSearch => {
+                self.open_chat_search(window, cx);
             }
             PaletteAction::OpenModelPicker => {
                 self.open_model_picker(window, cx);

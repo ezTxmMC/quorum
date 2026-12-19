@@ -17,19 +17,28 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
         ("Strg+K", "Befehlspalette & Chat-Schnellwechsel"),
         ("Strg+N", "Neuer Chat"),
         ("Strg+T / Strg+W", "Neuer Tab / Tab schließen"),
+        (
+            "Strg+Umschalt+T",
+            "Letzten geschlossenen Tab wiederherstellen",
+        ),
         ("Strg+Tab / Strg+1–9", "Zwischen Chat-Tabs wechseln"),
         ("Strg+M", "Modellauswahl öffnen"),
         ("Strg+L", "Chat-Eingabe fokussieren"),
-        ("Strg+F", "Chats durchsuchen"),
+        (
+            "Strg+F / Strg+Umschalt+F",
+            "Chats durchsuchen / Im Chat suchen",
+        ),
+        (
+            "Strg+Umschalt+C",
+            "Letzte Antwort kopieren (im Terminal: Auswahl kopieren)",
+        ),
+        ("F2 / Doppelklick", "Chat umbenennen"),
+        ("Mittelklick (Sidebar)", "Chat in neuem Tab öffnen"),
         ("Strg+B", "Seitenleiste ein-/ausblenden"),
         ("Strg+`", "Terminal des Chats umschalten"),
-        (
-            "Strg+Umschalt+C / V / K",
-            "Terminal: Kopieren / Einfügen / Leeren",
-        ),
         ("Strg++ / − / 0", "Oberfläche skalieren / zurücksetzen"),
         ("Strg+,", "Einstellungen öffnen"),
-        ("Esc", "Menü / Dialog schließen oder Lauf stoppen"),
+        ("Esc", "Menü / Suche / Dialog schließen oder Lauf stoppen"),
     ];
     let entity_theme = cx.entity().downgrade();
     let entity_lang = cx.entity().downgrade();

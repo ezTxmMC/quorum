@@ -88,6 +88,10 @@ pub struct QuorumApp {
     pub renaming_chat_id: Option<String>,
     pub rename_input: Entity<TextInput>,
     pub deleted_session_backup: Option<SharedSession>,
+    pub closed_tabs: Vec<String>,
+    pub chat_search_open: bool,
+    pub chat_search_input: Entity<TextInput>,
+    pub chat_search_match_idx: usize,
 
     pub composer: Entity<TextInput>,
     pub composer_has_text: bool,
@@ -95,6 +99,7 @@ pub struct QuorumApp {
     pub pending_composer_focus: bool,
     pub attachments: Vec<String>,
     pub attachments_by_chat: HashMap<String, Vec<String>>,
+    pub drafts_by_chat: HashMap<String, String>,
     pub prompt_history: Vec<String>,
     pub prompt_history_idx: Option<usize>,
     pub prompt_history_draft: String,
@@ -371,6 +376,35 @@ impl QuorumApp {
                 .on_key_intercept(move |ev, _val, _cur, win, cx| {
                     if ev.keystroke.key.eq_ignore_ascii_case("escape") {
                         let _ = weak_esc.update(cx, |app, cx| app.cancel_chat_rename(win, cx));
+                        return true;
+                    }
+                    false
+                })
+        });
+        let chat_search_input = cx.new(|cx| {
+            let weak_ch = weak.clone();
+            let weak_sub = weak.clone();
+            let weak_key = weak.clone();
+            TextInput::new(cx, theme, "Im Chat suchen …")
+                .borderless(true)
+                .font_size(em(12.5))
+                .min_height(em(20.0))
+                .on_change(move |_t, _w, cx| {
+                    let _ = weak_ch.update(cx, |app, cx| {
+                        app.on_chat_search_changed(cx);
+                    });
+                })
+                .on_submit(move |_t, _w, cx| {
+                    let _ = weak_sub.update(cx, |app, cx| app.step_chat_search(1, cx));
+                })
+                .on_key_intercept(move |ev, _val, _cur, win, cx| {
+                    let k = ev.keystroke.key.to_ascii_lowercase();
+                    if k == "escape" {
+                        let _ = weak_key.update(cx, |app, cx| app.close_chat_search(win, cx));
+                        return true;
+                    }
+                    if k == "enter" && ev.keystroke.modifiers.shift {
+                        let _ = weak_key.update(cx, |app, cx| app.step_chat_search(-1, cx));
                         return true;
                     }
                     false
@@ -739,12 +773,17 @@ impl QuorumApp {
             renaming_chat_id: None,
             rename_input,
             deleted_session_backup: None,
+            closed_tabs: Vec::new(),
+            chat_search_open: false,
+            chat_search_input,
+            chat_search_match_idx: 0,
             composer,
             composer_has_text: false,
             composer_char_count: 0,
             pending_composer_focus: false,
             attachments: Vec::new(),
             attachments_by_chat: HashMap::new(),
+            drafts_by_chat: HashMap::new(),
             prompt_history: Vec::new(),
             prompt_history_idx: None,
             prompt_history_draft: String::new(),
@@ -1849,6 +1888,7 @@ impl QuorumApp {
             &self.sidebar_search,
             &self.palette_search,
             &self.rename_input,
+            &self.chat_search_input,
             &self.composer,
             &self.picker_search,
             &self.goal_verify_input,
@@ -1916,12 +1956,31 @@ impl QuorumApp {
                 self.new_chat_in_tab(None, None, cx);
                 self.focus_composer(window, cx);
             }
+            "t" if primary && mods.shift && !mods.alt => {
+                self.reopen_closed_tab(cx);
+                self.focus_composer(window, cx);
+            }
             "w" if plain_primary => {
                 if self.store.open_tabs.len() > 1
                     && let Some(active) = self.store.active_session_id.clone()
                 {
                     self.close_chat_tab(&active, cx);
                     self.focus_composer(window, cx);
+                }
+            }
+            "c" if primary && mods.shift && !mods.alt => {
+                if !self.terminal_focus.is_focused(window) {
+                    self.copy_last_assistant_reply(cx);
+                }
+            }
+            "f2" if !primary && !mods.shift && !mods.alt => {
+                if self.store.route == Route::Chat
+                    && let Some(sid) = self.store.active_session_id.clone()
+                {
+                    if !self.sidebar_open {
+                        self.toggle_sidebar(cx);
+                    }
+                    self.start_chat_rename(&sid, window, cx);
                 }
             }
             "tab" if primary && !mods.alt => {
@@ -1947,6 +2006,9 @@ impl QuorumApp {
                 }
                 let focus = self.sidebar_search.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
+            }
+            "f" if primary && mods.shift && !mods.alt => {
+                self.open_chat_search(window, cx);
             }
             "b" if plain_primary => self.toggle_sidebar(cx),
             "`" if plain_primary => self.toggle_terminal(window, cx),
@@ -1984,6 +2046,10 @@ impl QuorumApp {
         }
         if self.renaming_chat_id.is_some() {
             self.cancel_chat_rename(window, cx);
+            return;
+        }
+        if self.chat_search_open {
+            self.close_chat_search(window, cx);
             return;
         }
         if self.composer_slash_open || self.composer_at_open {

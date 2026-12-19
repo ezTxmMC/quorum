@@ -325,6 +325,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                             .bg(theme.hover)
                                             .text_color(theme.text)
                                     })
+                                    .tooltip(simple_tooltip(*theme, session.cwd.clone(), None))
                                     .on_click(cx.listener(|this, _ev, _win, cx| {
                                         this.pick_cwd_for_active_chat(cx);
                                     }))
@@ -341,6 +342,15 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     }
 
     let total_msgs = session.messages.len();
+    let search_matches = app.active_chat_search_matches(cx);
+    let focused_match_msg = if search_matches.is_empty() {
+        None
+    } else {
+        let clamped = app
+            .chat_search_match_idx
+            .min(search_matches.len().saturating_sub(1));
+        Some(search_matches[clamped])
+    };
     let visible_limit = app
         .chat_visible_limit
         .get(&session_id)
@@ -441,7 +451,31 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                     |(offset, msg)| {
                                         let i = start_idx + offset;
                                         let is_live = running && i == last_idx;
-                                        render_message(app, &session_id, msg, is_live, cx)
+                                        let is_hit = search_matches.contains(&i);
+                                        let is_focus_hit = focused_match_msg == Some(i);
+                                        let rendered =
+                                            render_message(app, &session_id, msg, is_live, cx);
+                                        if !is_hit {
+                                            return rendered;
+                                        }
+                                        div()
+                                            .w_full()
+                                            .pl(em(10.0))
+                                            .py(em(4.0))
+                                            .rounded(theme.radius)
+                                            .border_l_2()
+                                            .border_color(if is_focus_hit {
+                                                theme.accent
+                                            } else {
+                                                with_alpha(theme.accent, 0.40)
+                                            })
+                                            .bg(if is_focus_hit {
+                                                with_alpha(theme.accent, 0.08)
+                                            } else {
+                                                with_alpha(theme.accent, 0.03)
+                                            })
+                                            .child(rendered)
+                                            .into_any_element()
                                     },
                                 )),
                         ),
@@ -508,13 +542,15 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                     )
                                     .children(queued.into_iter().map(|item| {
                                         let sid_rm = session_id.clone();
+                                        let sid_ed = session_id.clone();
                                         let qid = item.id.clone();
+                                        let qid_ed = item.id.clone();
                                         div()
                                             .w_full()
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .gap(em(8.0))
+                                            .gap(em(6.0))
                                             .px(em(8.0))
                                             .py(em(4.0))
                                             .rounded(theme.radius_sm)
@@ -527,6 +563,25 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                                     .text_color(theme.text)
                                                     .truncate()
                                                     .child(SharedString::from(item.text)),
+                                            )
+                                            .child(
+                                                icon_btn(theme, 22.0)
+                                                    .id(SharedString::from(format!(
+                                                        "q-ed-{qid_ed}"
+                                                    )))
+                                                    .tooltip(simple_tooltip(
+                                                        *theme,
+                                                        tr(app.lang, "Bearbeiten"),
+                                                        None,
+                                                    ))
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            this.edit_queued_message(
+                                                                &sid_ed, &qid_ed, cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(icon_for_btn("pencil", 11.5, theme)),
                                             )
                                             .child(
                                                 icon_btn_danger(theme, 22.0)
@@ -565,9 +620,106 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         .child(render_composer_block(app, &composer_meta, false, cx)),
                 ),
         )
+        .when(app.chat_search_open, |d| {
+            d.child(render_chat_search_bar(app, &search_matches, cx))
+        })
         .when(app.store.options_open, |d| {
             d.child(render_options_panel(app, &session_id, cx))
         })
+        .into_any_element()
+}
+
+fn render_chat_search_bar(
+    app: &QuorumApp,
+    matches: &[usize],
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let lang = app.lang;
+    let query_empty = app.chat_search_input.read(cx).text().trim().is_empty();
+    let count_text = if query_empty {
+        String::new()
+    } else if matches.is_empty() {
+        "0 / 0".to_owned()
+    } else {
+        let cur = app
+            .chat_search_match_idx
+            .min(matches.len().saturating_sub(1))
+            + 1;
+        format!("{cur} / {}", matches.len())
+    };
+
+    div()
+        .absolute()
+        .top(em(12.0))
+        .right(em(16.0))
+        .child(pop_in(
+            "chat-search-bar-pop",
+            island_float(theme)
+                .w(em(340.0))
+                .px(em(10.0))
+                .py(em(6.0))
+                .rounded(theme.radius)
+                .flex()
+                .items_center()
+                .gap(em(6.0))
+                .child(icon("search", 13.5, theme.subtle))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(app.chat_search_input.clone()),
+                )
+                .when(!count_text.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(em(11.0))
+                            .text_color(if matches.is_empty() {
+                                theme.bad
+                            } else {
+                                theme.subtle
+                            })
+                            .flex_shrink_0()
+                            .child(SharedString::from(count_text)),
+                    )
+                })
+                .child(
+                    icon_btn(theme, 22.0)
+                        .id("chat-search-prev")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(lang, "Vorheriger Treffer"),
+                            Some("Shift+↵"),
+                        ))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.step_chat_search(-1, cx);
+                        }))
+                        .child(icon_for_btn("chevron-up", 13.0, theme)),
+                )
+                .child(
+                    icon_btn(theme, 22.0)
+                        .id("chat-search-next")
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(lang, "Nächster Treffer"),
+                            Some("↵"),
+                        ))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.step_chat_search(1, cx);
+                        }))
+                        .child(icon_for_btn("chevron-down", 13.0, theme)),
+                )
+                .child(
+                    icon_btn(theme, 22.0)
+                        .id("chat-search-close")
+                        .tooltip(simple_tooltip(*theme, tr(lang, "Schließen"), Some("Esc")))
+                        .on_click(cx.listener(|this, _ev, win, cx| {
+                            this.close_chat_search(win, cx);
+                        }))
+                        .child(icon_for_btn("x", 12.5, theme)),
+                ),
+        ))
         .into_any_element()
 }
 

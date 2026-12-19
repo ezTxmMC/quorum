@@ -225,6 +225,34 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Default behavior, global system prompt, model picker and import."
         }
         "Anpassen" => "Edit",
+        "Aufklappen" => "Expand",
+        "Einklappen" => "Collapse",
+        "Vorheriger Treffer" => "Previous match",
+        "Nächster Treffer" => "Next match",
+        "Im Chat suchen" => "Search in chat",
+        "Geschlossenen Tab wiederherstellen" => "Reopen closed tab",
+        "Letzte Antwort kopieren" => "Copy last reply",
+        "Aktiven Chat duplizieren / forken" => "Duplicate / fork active chat",
+        "Aktiven Chat umbenennen" => "Rename active chat",
+        "Zuletzt geschlossenen Chat-Tab erneut öffnen" => {
+            "Reopen the most recently closed chat tab"
+        }
+        "Nachrichten, Gedanken und Tool-Ausgaben durchsuchen" => {
+            "Search messages, reasoning and tool outputs"
+        }
+        "Neueste KI-Antwort als Markdown kopieren" => "Copy the latest AI response as Markdown",
+        "Unabhängige Kopie des Verlaufs in neuem Tab öffnen" => {
+            "Open an independent copy of this conversation in a new tab"
+        }
+        "Titel direkt in der Seitenleiste bearbeiten" => {
+            "Edit the chat title inline in the sidebar"
+        }
+        "Chat-Einstellungen und globalen System-Prompt öffnen" => {
+            "Open Chat settings and global system prompt"
+        }
+        "Standardmodelle, Prompts und Modi je Anbieter anpassen" => {
+            "Configure default models, prompts and modes per provider"
+        }
         _ => key,
     }
 }

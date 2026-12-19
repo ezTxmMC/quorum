@@ -9,7 +9,7 @@ use crate::ui::picker::{
     ModelPickerCallbacks, ModelPickerFilter, ModelPickerProps, render_model_picker_popover,
     selectable_models,
 };
-use gpui::{AnyElement, Context, Focusable, PathPromptOptions, Window};
+use gpui::{AnyElement, ClipboardItem, Context, Focusable, PathPromptOptions, Window};
 use quorum_core::goal::{
     DEFAULT_VERIFY_TIMEOUT_SECS, GoalState, GoalStatus, GoalStepDecision, GoalVerdict,
     build_initial_goal_prompt, evaluate_goal_turn, parse_goal_verdict, run_verify_command,
@@ -33,8 +33,10 @@ impl QuorumApp {
     ) {
         self.clear_composer_popover_flags();
         self.stash_active_attachments();
+        self.stash_active_draft(cx);
         let id = self.store.create_session_with_tab(cwd, provider, false);
         self.restore_active_attachments();
+        self.restore_active_draft(cx);
         self.store.data.settings.last_active_chat_id = Some(id);
         self.chat_follow_bottom = true;
         self.chat_scrolled_up = false;
@@ -52,8 +54,10 @@ impl QuorumApp {
     ) {
         self.clear_composer_popover_flags();
         self.stash_active_attachments();
+        self.stash_active_draft(cx);
         let id = self.store.create_session_with_tab(cwd, provider, true);
         self.restore_active_attachments();
+        self.restore_active_draft(cx);
         self.store.data.settings.last_active_chat_id = Some(id);
         self.chat_follow_bottom = true;
         self.chat_scrolled_up = false;
@@ -66,8 +70,10 @@ impl QuorumApp {
     pub fn select_chat(&mut self, id: &str, open_tab: bool, cx: &mut Context<Self>) {
         self.clear_composer_popover_flags();
         self.stash_active_attachments();
+        self.stash_active_draft(cx);
         self.store.select_session(id, open_tab);
         self.restore_active_attachments();
+        self.restore_active_draft(cx);
         self.store.data.settings.last_active_chat_id = Some(id.to_owned());
         self.chat_follow_bottom = true;
         self.chat_scrolled_up = false;
@@ -82,6 +88,207 @@ impl QuorumApp {
             self.refresh_dock(panel, cx);
         }
         cx.notify();
+    }
+
+    fn stash_active_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(prev_id) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let text = self.composer.read(cx).text().to_owned();
+        if text.trim().is_empty() {
+            self.drafts_by_chat.remove(&prev_id);
+        } else {
+            self.drafts_by_chat.insert(prev_id, text);
+        }
+    }
+
+    fn restore_active_draft(&mut self, cx: &mut Context<Self>) {
+        let draft = self
+            .store
+            .active_session_id
+            .as_ref()
+            .and_then(|id| self.drafts_by_chat.remove(id))
+            .unwrap_or_default();
+        self.composer_has_text = !draft.trim().is_empty();
+        self.composer_char_count = draft.chars().count();
+        self.composer_slash_open = false;
+        self.composer_at_open = false;
+        self.composer.update(cx, |i, cx| i.set_text(draft, cx));
+    }
+
+    pub fn duplicate_active_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        self.duplicate_chat(&sid, cx);
+    }
+
+    pub fn duplicate_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.ensure_session_hydrated_sync(id);
+        let Some(src) = self
+            .store
+            .data
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| (**s).clone())
+        else {
+            return;
+        };
+        let new_id = Uuid::new_v4().to_string();
+        let now = now_ms();
+        let next_title = format!(
+            "{} (Kopie)",
+            if src.title.trim().is_empty() {
+                "Chat"
+            } else {
+                src.title.trim()
+            }
+        );
+        let mut copy = src;
+        copy.id = new_id.clone();
+        copy.title = next_title;
+        copy.pinned = Some(false);
+        copy.goal = None;
+        copy.provider_sessions.clear();
+        copy.created_at = now;
+        copy.updated_at = now;
+        copy.messages_deferred = false;
+        copy.deferred_message_count = copy.messages.len();
+
+        self.store.data.sessions.insert(0, SharedSession::new(copy));
+        self.store.mark_session_dirty(&new_id);
+        self.select_chat(&new_id, true, cx);
+        self.set_toast_tone("Chat dupliziert (neuer Tab).", ToastTone::Ok, cx);
+    }
+
+    pub fn reopen_closed_tab(&mut self, cx: &mut Context<Self>) {
+        while let Some(candidate) = self.closed_tabs.pop() {
+            let exists = self.store.data.sessions.iter().any(|s| s.id == candidate);
+            let already_open = self.store.open_tabs.iter().any(|t| t == &candidate);
+            if exists && !already_open {
+                self.select_chat(&candidate, true, cx);
+                self.set_toast_tone("Tab wiederhergestellt.", ToastTone::Info, cx);
+                return;
+            }
+        }
+        self.set_toast_tone(
+            "Kein geschlossener Tab zum Wiederherstellen.",
+            ToastTone::Info,
+            cx,
+        );
+    }
+
+    pub fn copy_last_assistant_reply(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.store.active_session().and_then(|session| {
+            session
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "assistant")
+                .map(extract_message_plain_text)
+                .filter(|t| !t.trim().is_empty())
+        }) else {
+            self.set_toast_tone("Noch keine Antwort zum Kopieren.", ToastTone::Info, cx);
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.set_toast_tone("Letzte Antwort kopiert.", ToastTone::Ok, cx);
+    }
+
+    pub fn edit_queued_message(&mut self, sid: &str, qid: &str, cx: &mut Context<Self>) {
+        let removed = self.store.queued.get_mut(sid).and_then(|list| {
+            let pos = list.iter().position(|q| q.id == qid)?;
+            Some(list.remove(pos))
+        });
+        let Some(item) = removed else {
+            return;
+        };
+        let existing = self.composer.read(cx).text().to_owned();
+        let next = if existing.trim().is_empty() {
+            item.text
+        } else {
+            format!("{}\n{}", item.text, existing)
+        };
+        self.composer_has_text = !next.trim().is_empty();
+        self.composer_char_count = next.chars().count();
+        self.composer.update(cx, |i, cx| i.set_text(next, cx));
+        self.pending_composer_focus = true;
+        cx.notify();
+    }
+
+    pub fn open_chat_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.route = crate::state::store::Route::Chat;
+        self.clear_composer_popover_flags();
+        self.chat_search_open = true;
+        self.chat_search_input.update(cx, |i, cx| i.select_all(cx));
+        let focus = self.chat_search_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.on_chat_search_changed(cx);
+    }
+
+    pub fn close_chat_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat_search_open {
+            return;
+        }
+        self.chat_search_open = false;
+        self.chat_search_match_idx = 0;
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    pub fn on_chat_search_changed(&mut self, cx: &mut Context<Self>) {
+        let matches = self.active_chat_search_matches(cx);
+        if matches.is_empty() {
+            self.chat_search_match_idx = 0;
+        } else {
+            self.chat_search_match_idx = matches.len().saturating_sub(1);
+            self.ensure_match_visible(matches[self.chat_search_match_idx]);
+        }
+        cx.notify();
+    }
+
+    pub fn step_chat_search(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let matches = self.active_chat_search_matches(cx);
+        if matches.is_empty() {
+            self.chat_search_match_idx = 0;
+            cx.notify();
+            return;
+        }
+        let len = matches.len() as isize;
+        let next = (self.chat_search_match_idx as isize + delta).rem_euclid(len) as usize;
+        self.chat_search_match_idx = next;
+        self.ensure_match_visible(matches[next]);
+        cx.notify();
+    }
+
+    pub fn active_chat_search_matches(&self, cx: &Context<Self>) -> Vec<usize> {
+        if !self.chat_search_open {
+            return Vec::new();
+        }
+        let query = self.chat_search_input.read(cx).text().trim().to_owned();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let Some(session) = self.store.active_session() else {
+            return Vec::new();
+        };
+        chat_search_matching_indices(session, &query)
+    }
+
+    fn ensure_match_visible(&mut self, msg_idx: usize) {
+        let Some((sid, total)) = self
+            .store
+            .active_session()
+            .map(|s| (s.id.clone(), s.messages.len()))
+        else {
+            return;
+        };
+        let needed = total.saturating_sub(msg_idx).saturating_add(4);
+        let entry = self.chat_visible_limit.entry(sid).or_insert(30);
+        if needed > *entry {
+            *entry = needed;
+        }
     }
 
     pub fn hydrate_session_async(&mut self, id: String, cx: &mut Context<Self>) {
@@ -184,7 +391,16 @@ impl QuorumApp {
     }
 
     pub fn close_chat_tab(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        self.stash_active_attachments();
+        self.stash_active_draft(cx);
+        self.closed_tabs.retain(|t| t != session_id);
+        self.closed_tabs.push(session_id.to_owned());
+        if self.closed_tabs.len() > 20 {
+            self.closed_tabs.remove(0);
+        }
         self.store.close_tab(session_id);
+        self.restore_active_attachments();
+        self.restore_active_draft(cx);
         if let Some(next_id) = self.store.active_session_id.clone()
             && self.store.is_session_deferred(&next_id)
         {
@@ -197,6 +413,8 @@ impl QuorumApp {
     pub fn delete_chat(&mut self, id: &str, cx: &mut Context<Self>) {
         // Hydrate before removal so Undo restores the full message history cleanly.
         self.ensure_session_hydrated_sync(id);
+        self.drafts_by_chat.remove(id);
+        self.closed_tabs.retain(|t| t != id);
         if let Some(run_id) = self.store.active_run_id(id) {
             self.stop_run(&run_id, cx);
         }
@@ -1348,5 +1566,98 @@ impl QuorumApp {
             });
         })
         .detach();
+    }
+}
+
+/// Returns indices of messages in `session` whose text, thinking or tool content matches `query`.
+pub fn chat_search_matching_indices(session: &ChatSession, query: &str) -> Vec<usize> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    session
+        .messages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, msg)| message_matches_needle(msg, &needle).then_some(idx))
+        .collect()
+}
+
+fn message_matches_needle(msg: &Message, needle: &str) -> bool {
+    if msg
+        .error
+        .as_deref()
+        .is_some_and(|e| e.to_lowercase().contains(needle))
+    {
+        return true;
+    }
+    for block in &msg.blocks {
+        let hit = match block {
+            crate::state::models::Block::Text { text }
+            | crate::state::models::Block::Thinking { text }
+            | crate::state::models::Block::Inject { text } => text.to_lowercase().contains(needle),
+            crate::state::models::Block::Tool { name, output, .. } => {
+                name.to_lowercase().contains(needle)
+                    || output
+                        .as_deref()
+                        .is_some_and(|o| o.to_lowercase().contains(needle))
+            }
+            crate::state::models::Block::Image { path, .. } => path.to_lowercase().contains(needle),
+            crate::state::models::Block::Model { project_id } => {
+                project_id.to_lowercase().contains(needle)
+            }
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::models::Block;
+
+    #[test]
+    fn chat_search_matches_text_thinking_and_tool_outputs_case_insensitively() {
+        let session = ChatSession {
+            id: "s1".to_owned(),
+            messages: vec![
+                Message {
+                    id: "m0".to_owned(),
+                    role: "user".to_owned(),
+                    blocks: vec![Block::Text {
+                        text: "Check Cargo.toml dependencies".to_owned(),
+                    }],
+                    ..Default::default()
+                },
+                Message {
+                    id: "m1".to_owned(),
+                    role: "assistant".to_owned(),
+                    blocks: vec![
+                        Block::Thinking {
+                            text: "Inspecting Pureline rules".to_owned(),
+                        },
+                        Block::Tool {
+                            id: "t1".to_owned(),
+                            name: "bash".to_owned(),
+                            input: Value::Null,
+                            output: Some("cargo test ok".to_owned()),
+                            running: Some(false),
+                            is_error: Some(false),
+                            extra: std::collections::HashMap::new(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(chat_search_matching_indices(&session, "cargo"), vec![0, 1]);
+        assert_eq!(chat_search_matching_indices(&session, "PURELINE"), vec![1]);
+        assert!(chat_search_matching_indices(&session, "nonexistent").is_empty());
+        assert!(chat_search_matching_indices(&session, "   ").is_empty());
     }
 }

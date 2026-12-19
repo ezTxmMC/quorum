@@ -8,7 +8,9 @@ use crate::ui::motion::pulsing_dot;
 use crate::ui::primitives::{
     btn_ghost, icon_btn, icon_btn_danger, icon_for_btn, icon_for_danger_btn, simple_tooltip,
 };
-use gpui::{AnyElement, Context, FontWeight, MouseButton, SharedString, div, prelude::*};
+use gpui::{
+    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, div, prelude::*,
+};
 
 pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     if app.store.route != Route::Chat {
@@ -50,6 +52,7 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             let active = app.store.active_session_id.as_deref() == Some(tab_id.as_str());
             let running = app.store.is_session_running(&tab_id);
             let has_active_goal = session.goal.as_ref().is_some_and(|g| g.status.is_active());
+            let has_draft = app.drafts_by_chat.contains_key(&tab_id);
             let select_id = tab_id.clone();
             let close_id = tab_id.clone();
             let middle_close_id = tab_id.clone();
@@ -114,6 +117,7 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         } else {
                             provider_mark(&session.provider, 11.0)
                         })
+                        .when(has_draft, |row| row.child(icon("pencil", 10.0, theme.warn)))
                         .when(has_active_goal, |row| {
                             row.child(icon("flag", 11.0, theme.accent))
                         })
@@ -159,6 +163,20 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                     this.new_chat_in_tab(None, None, cx);
                 }))
                 .child(icon_for_btn("plus", 13.0, theme)),
+        )
+        .child(
+            div()
+                .id("chat-tabs-spacer")
+                .flex_1()
+                .h_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _win, cx| {
+                        if ev.click_count >= 2 {
+                            this.new_chat_in_tab(None, None, cx);
+                        }
+                    }),
+                ),
         )
         .into_any_element()
 }

@@ -2,7 +2,7 @@ use super::QuorumApp;
 use crate::state::{
     catalog::apply_mode_patch,
     models::Block,
-    store::{DockPanel, ToastTone},
+    store::{DockPanel, SettingsTab, ToastTone},
 };
 use gpui::{ClipboardItem, Context, Image, ImageFormat, KeyDownEvent, Window};
 use serde_json::Value;
@@ -15,17 +15,26 @@ pub struct SlashSuggestion {
     pub desc: String,
 }
 
-pub fn builtin_slash_commands() -> [(&'static str, &'static str); 7] {
+pub fn builtin_slash_commands() -> [(&'static str, &'static str); 13] {
     [
         (
             "/goal",
             "Zielmodus: arbeitet bis das genaue Ziel erreicht ist",
         ),
         ("/new", "Neuen Chat starten"),
+        ("/fork", "Aktiven Chat in neuem Tab duplizieren"),
+        ("/copy", "Letzte KI-Antwort in die Zwischenablage kopieren"),
+        ("/export", "Gesamten Chat als Markdown kopieren"),
+        ("/zip", "Workspace als Sandbox-ZIP exportieren"),
         ("/plan", "Plan-/Review-Modus aktivieren"),
         ("/effort", "Effort setzen (low | medium | high | max)"),
+        ("/model", "Modellauswahl öffnen"),
         ("/diff", "Git-Änderungen im Dock anzeigen"),
         ("/compact", "Chat-Verlauf kompaktieren"),
+        (
+            "/settings",
+            "Einstellungen öffnen (optional: chat | providers | usage)",
+        ),
         ("/clear", "Eingabe und Anhänge leeren"),
     ]
 }
@@ -443,6 +452,39 @@ impl QuorumApp {
             }
             "/new" => {
                 self.new_chat(None, None, cx);
+                Some(true)
+            }
+            "/fork" => {
+                self.duplicate_active_chat(cx);
+                Some(true)
+            }
+            "/copy" => {
+                self.copy_last_assistant_reply(cx);
+                Some(true)
+            }
+            "/export" => {
+                self.export_active_chat_markdown(cx);
+                Some(true)
+            }
+            "/zip" => {
+                self.export_workspace_zip(cx);
+                Some(true)
+            }
+            "/model" => {
+                self.open_model_picker_state(cx);
+                Some(true)
+            }
+            "/settings" => {
+                let tab = match arg.to_ascii_lowercase().as_str() {
+                    "chat" | "prompt" => SettingsTab::Chat,
+                    "providers" | "anbieter" => SettingsTab::Providers,
+                    "terminal" => SettingsTab::Terminal,
+                    "remote" => SettingsTab::Remote,
+                    "usage" | "nutzung" => SettingsTab::Usage,
+                    "updates" => SettingsTab::Updates,
+                    _ => SettingsTab::General,
+                };
+                self.open_settings(tab, cx);
                 Some(true)
             }
             "/plan" => {

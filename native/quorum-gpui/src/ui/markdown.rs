@@ -9,7 +9,7 @@ use gpui::{
     SharedString, StrikethroughStyle, StyledText, UnderlineStyle, div, img, prelude::*, px,
 };
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +19,8 @@ const MAX_MD_CACHE_ENTRIES: usize = 2048;
 const MAX_IMAGE_CACHE_ENTRIES: usize = 256;
 const MAX_HIGHLIGHT_CODE_BYTES: usize = 64 * 1024;
 const COPY_FLASH_DURATION: Duration = Duration::from_millis(1800);
+const CODE_COLLAPSE_THRESHOLD_LINES: usize = 28;
+const CODE_COLLAPSE_PREVIEW_LINES: usize = 12;
 
 type MdCacheKey = (usize, u64);
 
@@ -63,6 +65,7 @@ thread_local! {
     static LIVE_MD_CACHE: RefCell<Option<(String, Arc<Vec<MdNode>>)>> = const { RefCell::new(None) };
     static IMAGE_EXISTS_CACHE: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::with_capacity(32));
     static COPIED_FLASH: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::with_capacity(16));
+    static COLLAPSED_CODE_BLOCKS: RefCell<HashSet<String>> = RefCell::new(HashSet::with_capacity(32));
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -819,6 +822,7 @@ fn render_code_block(
     idx: usize,
 ) -> AnyElement {
     let copy_key = format!("copy-code-{block_uid}-{idx}");
+    let collapse_key = format!("fold-code-{block_uid}-{idx}");
     let copied = is_copied_flash_active(&copy_key);
     let copy_payload = code.clone();
     let copy_label = if copied {
@@ -831,11 +835,35 @@ fn render_code_block(
     } else {
         code_lang.clone()
     };
+    let line_count = code.lines().count().max(1);
+    let collapsible = line_count > CODE_COLLAPSE_THRESHOLD_LINES;
+    let collapsed = collapsible && is_code_collapsed(&collapse_key);
+    let hidden_lines = line_count.saturating_sub(CODE_COLLAPSE_PREVIEW_LINES);
+    let line_meta = match (lang, line_count) {
+        (Lang::En, 1) => "1 line".to_owned(),
+        (Lang::En, n) => format!("{n} lines"),
+        (_, 1) => "1 Zeile".to_owned(),
+        (_, n) => format!("{n} Zeilen"),
+    };
+
+    let (display_code, preview_byte_end): (SharedString, usize) = if collapsed {
+        let mut end = 0usize;
+        for (i, line) in code.split_inclusive('\n').enumerate() {
+            if i >= CODE_COLLAPSE_PREVIEW_LINES {
+                break;
+            }
+            end += line.len();
+        }
+        let clipped = code[..end.min(code.len())].trim_end_matches('\n');
+        (SharedString::from(clipped.to_owned()), clipped.len())
+    } else {
+        (code.clone(), code.len())
+    };
 
     let palette = theme.code_palette();
     let highlights: Vec<(Range<usize>, HighlightStyle)> = tokens
         .iter()
-        .filter(|tok| !tok.range.is_empty() && tok.range.end <= code.len())
+        .filter(|tok| !tok.range.is_empty() && tok.range.end <= preview_byte_end)
         .map(|tok| {
             let color = match tok.kind {
                 CodeTokenKind::Keyword => palette.keyword,
@@ -860,12 +888,14 @@ fn render_code_block(
         })
         .collect();
 
-    let mut styled_code = StyledText::new(code.clone());
+    let mut styled_code = StyledText::new(display_code);
     if !highlights.is_empty() {
         styled_code = styled_code.with_highlights(highlights);
     }
 
     let copy_key_click = copy_key.clone();
+    let fold_key_header = collapse_key.clone();
+    let fold_key_footer = collapse_key.clone();
     div()
         .w_full()
         .flex()
@@ -888,44 +918,99 @@ fn render_code_block(
                 .bg(with_alpha(theme.base, 0.3))
                 .child(
                     div()
-                        .text_size(em(11.0))
-                        .font_family("JetBrains Mono")
-                        .text_color(theme.subtle)
-                        .child(lang_label),
+                        .flex()
+                        .items_center()
+                        .gap(em(8.0))
+                        .child(
+                            div()
+                                .text_size(em(11.0))
+                                .font_family("JetBrains Mono")
+                                .text_color(theme.subtle)
+                                .child(lang_label),
+                        )
+                        .child(
+                            div()
+                                .text_size(em(10.5))
+                                .font_family("JetBrains Mono")
+                                .text_color(with_alpha(theme.subtle, 0.75))
+                                .child(SharedString::from(line_meta)),
+                        ),
                 )
                 .child(
                     div()
-                        .id(SharedString::from(copy_key))
-                        .px(em(7.5))
-                        .py(em(2.5))
-                        .rounded(em(5.0))
                         .flex()
                         .items_center()
-                        .gap(em(4.5))
-                        .text_size(em(11.0))
-                        .text_color(if copied { theme.ok } else { theme.muted })
-                        .when(copied, |d| d.bg(theme.ok_soft))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.hover).text_color(theme.text))
-                        .on_click(move |_ev, window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                copy_payload.to_string(),
-                            ));
-                            mark_copied_flash(copy_key_click.clone());
-                            window.refresh();
-                            window
-                                .spawn(cx, async move |cx| {
-                                    cx.background_executor().timer(COPY_FLASH_DURATION).await;
-                                    let _ = cx.update(|window, _| window.refresh());
-                                })
-                                .detach();
+                        .gap(em(4.0))
+                        .when(collapsible, |row| {
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("fold-hdr-{block_uid}-{idx}")))
+                                    .px(em(7.5))
+                                    .py(em(2.5))
+                                    .rounded(theme.radius_sm)
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(4.0))
+                                    .text_size(em(11.0))
+                                    .text_color(theme.muted)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                                    .on_click(move |_ev, window, _cx| {
+                                        toggle_code_collapsed(&fold_key_header);
+                                        window.refresh();
+                                    })
+                                    .child(icon(
+                                        if collapsed {
+                                            "chevron-down"
+                                        } else {
+                                            "chevron-up"
+                                        },
+                                        11.5,
+                                        theme.muted,
+                                    ))
+                                    .child(if collapsed {
+                                        tr(lang, "Aufklappen")
+                                    } else {
+                                        tr(lang, "Einklappen")
+                                    }),
+                            )
                         })
-                        .child(icon(
-                            if copied { "check" } else { "copy" },
-                            11.5,
-                            if copied { theme.ok } else { theme.muted },
-                        ))
-                        .child(copy_label),
+                        .child(
+                            div()
+                                .id(SharedString::from(copy_key))
+                                .px(em(7.5))
+                                .py(em(2.5))
+                                .rounded(theme.radius_sm)
+                                .flex()
+                                .items_center()
+                                .gap(em(4.5))
+                                .text_size(em(11.0))
+                                .text_color(if copied { theme.ok } else { theme.muted })
+                                .when(copied, |d| d.bg(theme.ok_soft))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                                .on_click(move |_ev, window, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_payload.to_string(),
+                                    ));
+                                    mark_copied_flash(copy_key_click.clone());
+                                    window.refresh();
+                                    window
+                                        .spawn(cx, async move |cx| {
+                                            cx.background_executor()
+                                                .timer(COPY_FLASH_DURATION)
+                                                .await;
+                                            let _ = cx.update(|window, _| window.refresh());
+                                        })
+                                        .detach();
+                                })
+                                .child(icon(
+                                    if copied { "check" } else { "copy" },
+                                    11.5,
+                                    if copied { theme.ok } else { theme.muted },
+                                ))
+                                .child(copy_label),
+                        ),
                 ),
         )
         .child(
@@ -941,7 +1026,54 @@ fn render_code_block(
                 .text_color(theme.text)
                 .child(styled_code),
         )
+        .when(collapsed, |d| {
+            let expand_text = if lang == Lang::En {
+                format!("Show all {line_count} lines (+{hidden_lines} more)")
+            } else {
+                format!("Alle {line_count} Zeilen anzeigen (+{hidden_lines} weitere)")
+            };
+            d.child(
+                div()
+                    .id(SharedString::from(format!("fold-ftr-{block_uid}-{idx}")))
+                    .w_full()
+                    .px(em(12.0))
+                    .py(em(6.0))
+                    .border_t_1()
+                    .border_color(with_alpha(theme.border, 0.7))
+                    .bg(with_alpha(theme.base, 0.35))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(em(6.0))
+                    .text_size(em(11.5))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.hover))
+                    .on_click(move |_ev, window, _cx| {
+                        toggle_code_collapsed(&fold_key_footer);
+                        window.refresh();
+                    })
+                    .child(icon("chevron-down", 12.0, theme.accent))
+                    .child(SharedString::from(expand_text)),
+            )
+        })
         .into_any_element()
+}
+
+fn is_code_collapsed(key: &str) -> bool {
+    COLLAPSED_CODE_BLOCKS.with(|cell| cell.borrow().contains(key))
+}
+
+fn toggle_code_collapsed(key: &str) {
+    COLLAPSED_CODE_BLOCKS.with(|cell| {
+        let mut set = cell.borrow_mut();
+        if !set.remove(key) {
+            if set.len() >= 512 {
+                set.clear();
+            }
+            set.insert(key.to_owned());
+        }
+    });
 }
 
 fn render_table(

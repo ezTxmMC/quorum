@@ -869,6 +869,9 @@ fn render_chat_row(
     }
 
     let has_active_goal = session.goal.as_ref().is_some_and(|g| g.status.is_active());
+    let has_draft = app.drafts_by_chat.contains_key(&session.id);
+    let sid_mid = session.id.clone();
+    let sid_dbl = session.id.clone();
 
     div()
         .id(SharedString::from(format!("chat-item-{}", session.id)))
@@ -887,6 +890,12 @@ fn render_chat_row(
             gpui::transparent_black()
         })
         .hover(|s| s.bg(if active { theme.active } else { theme.hover }))
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, _ev, _win, cx| {
+                this.select_chat(&sid_mid, true, cx);
+            }),
+        )
         .child(
             div()
                 .id(SharedString::from(format!("chat-row-{}", session.id)))
@@ -896,9 +905,16 @@ fn render_chat_row(
                 .items_center()
                 .gap(em(8.0))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                    this.select_chat(&sid_open, false, cx);
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                        if ev.click_count >= 2 {
+                            this.start_chat_rename(&sid_dbl, win, cx);
+                        } else {
+                            this.select_chat(&sid_open, false, cx);
+                        }
+                    }),
+                )
                 .child(provider_mark(&session.provider, 12.0))
                 .child(
                     div()
@@ -922,6 +938,7 @@ fn render_chat_row(
                 .gap(em(4.0))
                 .flex_shrink_0()
                 .group_hover(row_group.clone(), |s| s.opacity(0.0))
+                .when(has_draft, |row| row.child(icon("pencil", 10.5, theme.warn)))
                 .when(has_active_goal, |row| {
                     row.child(icon("flag", 11.0, theme.accent))
                 })
