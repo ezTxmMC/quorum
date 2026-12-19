@@ -128,21 +128,7 @@ fn memoized_usage_data(app: &QuorumApp, now: u64) -> Rc<UsageMemoValue> {
 pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
     let now = now_ms();
-    let report = app.store.usage_report.as_ref();
     let memo = memoized_usage_data(app, now);
-
-    let kimi_totals = report.map(|rep| {
-        rep.days
-            .iter()
-            .fold((0_u64, 0_u64, 0_u64, 0_u64), |acc, d| {
-                (
-                    acc.0 + d.kimi.input,
-                    acc.1 + d.kimi.output,
-                    acc.2 + d.kimi.cached,
-                    acc.3 + d.kimi.sessions,
-                )
-            })
-    });
 
     div()
         .flex()
@@ -232,7 +218,6 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .child(render_cli_limits_card(app, "claude", cx))
         .child(render_cli_limits_card(app, "antigravity", cx))
         .child(render_cli_limits_card(app, "kimi", cx))
-        .child(render_kimi_usage_card(theme, report.is_some(), kimi_totals))
         .child(render_daily_stacked_chart(
             theme,
             &memo.daily,
@@ -684,64 +669,6 @@ fn render_cli_limits_card(
                                 .child(SharedString::from(raw_text)),
                         ))
                     }),
-            )
-        })
-        .into_any_element()
-}
-
-fn render_kimi_usage_card(
-    theme: &Theme,
-    has_report: bool,
-    totals: Option<(u64, u64, u64, u64)>,
-) -> AnyElement {
-    let (input, output, cached, sessions) = totals.unwrap_or((0, 0, 0, 0));
-    let has_data = input > 0 || output > 0 || cached > 0;
-
-    section_card(theme)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(em(8.0))
-                .child(provider_dot("kimi", 8.0))
-                .child(
-                    div()
-                        .text_size(em(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child("Kimi Code – Nutzung (14 Tage)"),
-                )
-                .child(div().flex_1())
-                .when(sessions > 0, |row| {
-                    row.child(div().text_size(em(11.0)).text_color(theme.subtle).child(
-                        SharedString::from(if sessions == 1 {
-                            "1 Sitzung".to_owned()
-                        } else {
-                            format!("{sessions} Sitzungen")
-                        }),
-                    ))
-                }),
-        )
-        .when(!has_report, |card| {
-            card.child(div().text_size(em(12.0)).text_color(theme.muted).child("…"))
-        })
-        .when(has_report && !has_data, |card| {
-            card.child(
-                div()
-                    .text_size(em(12.0))
-                    .text_color(theme.muted)
-                    .child("Noch keine lokalen Kimi-Code-Verlaufsdaten in den letzten 14 Tagen."),
-            )
-        })
-        .when(has_data, |card| {
-            card.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .gap(em(16.0))
-                    .child(metric_cell(theme, "↑ EINGABE", fmt_compact_tokens(input)))
-                    .child(metric_cell(theme, "↓ AUSGABE", fmt_compact_tokens(output)))
-                    .child(metric_cell(theme, "CACHE", fmt_compact_tokens(cached))),
             )
         })
         .into_any_element()
