@@ -616,7 +616,14 @@ fn render_usage_view(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &
         ]));
     }
 
-    if let Some(report) = &app.usage_report
+    let codex_enabled = !app
+        .data
+        .settings
+        .disabled_providers
+        .iter()
+        .any(|d| d == "codex");
+    if codex_enabled
+        && let Some(report) = &app.usage_report
         && let Some(limits) = &report.codex_limits
     {
         lines.push(Line::default());

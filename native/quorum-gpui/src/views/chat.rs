@@ -1167,18 +1167,27 @@ fn render_composer_usage_control(
     let theme = &app.theme;
     let now = now_ms();
     let provider = meta.provider.as_str();
-    let metered = matches!(provider, "claude" | "antigravity" | "codex" | "kimi");
+    let metered = app.store.is_provider_enabled(provider)
+        && matches!(provider, "claude" | "antigravity" | "codex" | "kimi");
     let cli = app.store.cli_usage.get(provider);
     let codex = app
         .store
         .usage_report
         .as_ref()
         .and_then(|r| r.codex_limits.as_ref());
-    let meters = current_meters(provider, cli, codex, now);
-    let busy = match provider {
-        "claude" | "antigravity" | "kimi" => app.store.cli_usage_busy.contains(provider),
-        "codex" => app.usage_loading,
-        _ => false,
+    let meters = if metered {
+        current_meters(provider, cli, codex, now)
+    } else {
+        Vec::new()
+    };
+    let busy = if !metered {
+        false
+    } else {
+        match provider {
+            "claude" | "antigravity" | "kimi" => app.store.cli_usage_busy.contains(provider),
+            "codex" => app.usage_loading,
+            _ => false,
+        }
     };
 
     let max_used = meters

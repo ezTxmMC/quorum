@@ -261,6 +261,15 @@ impl AppStore {
         self.mark_dirty();
     }
 
+    pub fn is_provider_enabled(&self, provider: &str) -> bool {
+        !self
+            .data
+            .settings
+            .disabled_providers
+            .iter()
+            .any(|d| d == provider)
+    }
+
     pub fn is_session_deferred(&self, session_id: &str) -> bool {
         self.data
             .sessions
@@ -989,7 +998,7 @@ impl AppStore {
         let limits: Vec<Value> = self
             .cli_usage
             .values()
-            .filter(|u| u.ok && !u.meters.is_empty())
+            .filter(|u| u.ok && !u.meters.is_empty() && self.is_provider_enabled(&u.provider))
             .map(|u| {
                 json!({
                     "provider": u.provider,

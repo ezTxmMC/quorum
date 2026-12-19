@@ -363,6 +363,9 @@ impl QuorumApp {
         if !matches!(provider, "claude" | "antigravity" | "kimi") {
             return;
         }
+        if !self.store.is_provider_enabled(provider) {
+            return;
+        }
         if self.store.cli_usage_busy.contains(provider) {
             return;
         }
@@ -427,6 +430,9 @@ impl QuorumApp {
     }
 
     pub fn refresh_limits_if_stale(&mut self, provider: &str, cx: &mut Context<Self>) {
+        if !self.store.is_provider_enabled(provider) {
+            return;
+        }
         let interval = match provider {
             "codex" => Duration::from_secs(30),
             "claude" | "antigravity" | "kimi" => Duration::from_secs(90),

@@ -1,6 +1,6 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
-use crate::state::catalog::{ordered_providers, provider_meta};
+use crate::state::catalog::{enabled_providers, ordered_providers, provider_meta};
 use crate::state::models::{RateWindow, UsageMeter};
 use crate::state::store::now_ms;
 use crate::state::usage::{
@@ -129,6 +129,13 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     let theme = &app.theme;
     let now = now_ms();
     let memo = memoized_usage_data(app, now);
+    let enabled_limit_providers: Vec<&'static str> = enabled_providers(
+        &app.store.data.settings.provider_order,
+        &app.store.data.settings.disabled_providers,
+    )
+    .into_iter()
+    .filter(|pid| matches!(*pid, "codex" | "claude" | "antigravity" | "kimi"))
+    .collect();
 
     div()
         .flex()
@@ -214,10 +221,10 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                     ),
             )
         })
-        .child(render_codex_limits_card(app, now))
-        .child(render_cli_limits_card(app, "claude", cx))
-        .child(render_cli_limits_card(app, "antigravity", cx))
-        .child(render_cli_limits_card(app, "kimi", cx))
+        .children(enabled_limit_providers.into_iter().map(|pid| match pid {
+            "codex" => render_codex_limits_card(app, now),
+            other => render_cli_limits_card(app, other, cx),
+        }))
         .child(render_daily_stacked_chart(
             theme,
             &memo.daily,
