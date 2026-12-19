@@ -98,3 +98,81 @@ fn read_profile(path: &Path) -> io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+
+/// Composes layered system prompts in order: global -> per-provider -> per-chat.
+/// Blank layers are omitted and sections already present in `chat` are not duplicated.
+pub fn compose_system_prompt(
+    global: Option<&str>,
+    provider: Option<&str>,
+    chat: Option<&str>,
+) -> Option<String> {
+    let chat_trimmed = chat.map(str::trim).filter(|s| !s.is_empty());
+    let mut parts: Vec<&str> = Vec::with_capacity(3);
+
+    for layer in [global, provider] {
+        let Some(text) = layer.map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if parts.contains(&text) {
+            continue;
+        }
+        if let Some(chat_text) = chat_trimmed
+            && contains_prompt_section(chat_text, text)
+        {
+            continue;
+        }
+        parts.push(text);
+    }
+
+    if let Some(chat_text) = chat_trimmed
+        && !parts.contains(&chat_text)
+    {
+        parts.push(chat_text);
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("\n\n"))
+}
+
+fn contains_prompt_section(haystack: &str, needle: &str) -> bool {
+    if haystack == needle {
+        return true;
+    }
+    if haystack.starts_with(needle) && haystack[needle.len()..].starts_with("\n\n") {
+        return true;
+    }
+    if haystack.ends_with(needle) && haystack[..haystack.len() - needle.len()].ends_with("\n\n") {
+        return true;
+    }
+    haystack.contains(&format!("\n\n{needle}\n\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composes_global_provider_and_chat_prompts_idempotently() {
+        assert_eq!(compose_system_prompt(None, Some("  "), Some("")), None);
+
+        let layered = compose_system_prompt(
+            Some("Global rule 1\n\nGlobal rule 2"),
+            Some("Provider rule"),
+            Some("Chat rule"),
+        );
+        assert_eq!(
+            layered.as_deref(),
+            Some("Global rule 1\n\nGlobal rule 2\n\nProvider rule\n\nChat rule")
+        );
+
+        // Re-composing an already composed prompt must not duplicate any layer.
+        let recomposed = compose_system_prompt(
+            Some("Global rule 1\n\nGlobal rule 2"),
+            Some("Provider rule"),
+            layered.as_deref(),
+        );
+        assert_eq!(recomposed, layered);
+    }
+}

@@ -59,6 +59,8 @@ impl QuorumTuiApp {
             .get(&prov)
             .cloned()
             .unwrap_or_default();
+        // Keep provider system prompt live in settings and compose at send time.
+        opts.system_prompt = None;
         if opts.chat_mode.is_none() {
             opts.chat_mode = Some(
                 if is_text_only(&prov) {
@@ -432,12 +434,25 @@ impl QuorumTuiApp {
         sess.updated_at = now;
 
         let resume_id = sess.provider_sessions.get(&sess.provider).cloned();
+        let mut effective_options = sess.options.clone();
+        let sess_id = sess.id.clone();
+        let sess_provider = sess.provider.clone();
+        let sess_cwd = sess.cwd.clone();
+        effective_options.system_prompt = quorum_core::profile::compose_system_prompt(
+            self.data.settings.system_prompt.as_deref(),
+            self.data
+                .settings
+                .provider_defaults
+                .get(&sess_provider)
+                .and_then(|d| d.system_prompt.as_deref()),
+            effective_options.system_prompt.as_deref(),
+        );
         let req = build_run_request(RunReqParams {
             run_id: &run_id,
-            session_id: &sess.id,
-            provider: &sess.provider,
-            cwd: &sess.cwd,
-            options: &sess.options,
+            session_id: &sess_id,
+            provider: &sess_provider,
+            cwd: &sess_cwd,
+            options: &effective_options,
             prompt: &prompt_text,
             resume_id: resume_id.as_deref(),
             prior: &prior_messages,

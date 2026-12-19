@@ -371,6 +371,8 @@ impl AppStore {
             .get(&chosen_provider)
             .cloned()
             .unwrap_or_else(|| default_options_for_provider(&chosen_provider));
+        // Provider system prompt stays live in settings.provider_defaults and layers at send time.
+        options.system_prompt = None;
         if options.model.is_none() {
             options.model = default_visible_model(
                 &chosen_provider,
@@ -666,7 +668,7 @@ impl AppStore {
         let model = session.options.model.clone();
         let cwd = session.cwd.clone();
         let resume_id = session.provider_sessions.get(&provider).cloned();
-        let options = session.options.clone();
+        let mut options = session.options.clone();
         let image_gen = options.chat_mode.as_deref() == Some("image");
         session.messages.push(Message {
             id: asst_msg_id.clone(),
@@ -679,6 +681,16 @@ impl AppStore {
         });
         session.updated_at = now;
         let session_handle = shared.clone();
+
+        options.system_prompt = quorum_core::profile::compose_system_prompt(
+            self.data.settings.system_prompt.as_deref(),
+            self.data
+                .settings
+                .provider_defaults
+                .get(&provider)
+                .and_then(|d| d.system_prompt.as_deref()),
+            options.system_prompt.as_deref(),
+        );
 
         let run = ActiveRun {
             run_id: run_id.clone(),
@@ -1232,5 +1244,42 @@ mod tests {
         assert_eq!(store.data.sessions[0].pinned, Some(true));
         assert_eq!(store.data.sessions[0].messages.len(), 2);
         assert_eq!(store.data.sessions[0].message_count(), 2);
+    }
+
+    #[test]
+    fn layers_global_provider_and_chat_system_prompts_and_inherits_provider_defaults() {
+        let mut data = PersistedData::default();
+        data.settings.system_prompt = Some("Always follow Pureline 2.0".to_owned());
+        data.settings.provider_defaults.insert(
+            "claude".to_owned(),
+            ProviderOptions {
+                model: Some("claude-opus-5-5".to_owned()),
+                effort: Some("high".to_owned()),
+                permission: Some("plan".to_owned()),
+                extra_args: Some("--verbose".to_owned()),
+                system_prompt: Some("Prefer cargo clippy checks".to_owned()),
+                ..Default::default()
+            },
+        );
+        let mut store = AppStore::new(data);
+        let sid = store.create_session(Some("/tmp/proj".to_owned()), Some("claude".to_owned()));
+        let sess = store.active_session().unwrap();
+        assert_eq!(sess.options.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(sess.options.effort.as_deref(), Some("high"));
+        assert_eq!(sess.options.permission.as_deref(), Some("plan"));
+        assert_eq!(sess.options.extra_args.as_deref(), Some("--verbose"));
+        // Provider system prompt stays live in settings rather than being duplicated onto the session.
+        assert_eq!(sess.options.system_prompt, None);
+
+        if let Some(active) = store.active_session_mut() {
+            active.options.system_prompt = Some("Focus on auth module".to_owned());
+        }
+        let (_run, req, _handle, _mid) = store
+            .prepare_send(&sid, "Check code".to_owned(), &[])
+            .unwrap();
+        assert_eq!(
+            req["options"]["systemPrompt"],
+            "Always follow Pureline 2.0\n\nPrefer cargo clippy checks\n\nFocus on auth module"
+        );
     }
 }

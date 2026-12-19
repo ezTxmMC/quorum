@@ -197,6 +197,34 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "NEUES TERMINAL MIT …" => "NEW TERMINAL WITH …",
         "Chats werden geladen …" => "Loading chats …",
         "Chatverlauf wird geladen …" => "Loading chat history …",
+        "Globaler System-Prompt" => "Global System Prompt",
+        "Anbieter-System-Prompt" => "Provider System Prompt",
+        "Anbieter-Einstellungen" => "Provider settings",
+        "Angepasst" => "Customized",
+        "Zurücksetzen" => "Reset",
+        "Standard-Modell" => "Default Model",
+        "Standard-Chat-Modus" => "Default Chat Mode",
+        "Standard-Berechtigungsmodus" => "Default Permission Mode",
+        "Standard-Denktiefe" => "Default Effort",
+        "Geschwindigkeit" => "Speed",
+        "Automatisch" => "Automatic",
+        "Aktiv" => "Active",
+        "Zusätzliche CLI-Argumente" => "Extra CLI Arguments",
+        "Benutzerdefinierter Binary-Pfad" => "Custom Binary Path",
+        "Ollama Host-URL" => "Ollama Host URL",
+        "Reihenfolge festlegen, Anbieter aktivieren und individuelle Standards konfigurieren." => {
+            "Order providers, toggle availability and configure per-provider defaults."
+        }
+        "Wird automatisch allen Chats und Anbietern vorangestellt (Global → Anbieter → Chat)." => {
+            "Automatically prepended to all chats and providers (Global → Provider → Chat)."
+        }
+        "Wird nach dem globalen System-Prompt für alle Chats dieses Anbieters angewendet." => {
+            "Applied after the global system prompt for all chats using this provider."
+        }
+        "Standardverhalten, globaler System-Prompt, Modellauswahl und Import." => {
+            "Default behavior, global system prompt, model picker and import."
+        }
+        "Anpassen" => "Edit",
         _ => key,
     }
 }

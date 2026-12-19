@@ -48,13 +48,18 @@ const SETTINGS_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         tab: SettingsTab::Chat,
+        title: "Globaler System-Prompt",
+        keywords: "overall global system prompt anweisungen instructions regeln alle chats",
+    },
+    SearchEntry {
+        tab: SettingsTab::Chat,
         title: "Neue Chats & Modellauswahl",
         keywords: "ältere modelle nutzung chatbox letzter chat import",
     },
     SearchEntry {
         tab: SettingsTab::Providers,
-        title: "Anbieter",
-        keywords: "cli claude codex antigravity kimi opencode ollama api sortieren deaktivieren",
+        title: "Anbieter & Standardwerte",
+        keywords: "cli claude codex antigravity kimi opencode ollama api sortieren deaktivieren system prompt modell effort modus binary pfad argumente",
     },
     SearchEntry {
         tab: SettingsTab::Terminal,

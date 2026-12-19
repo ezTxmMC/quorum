@@ -98,11 +98,46 @@ const keyUpdate = (id: string, key: string) => {
   if (key) keys.set(id, key); else keys.delete(id);
   return { persistent: false };
 };
+function containsPromptSection(haystack: string, needle: string): boolean {
+  if (haystack === needle) return true;
+  if (haystack.startsWith(needle) && haystack.slice(needle.length).startsWith('\n\n')) return true;
+  if (haystack.endsWith(needle) && haystack.slice(0, haystack.length - needle.length).endsWith('\n\n')) return true;
+  return haystack.includes(`\n\n${needle}\n\n`);
+}
+
+function composeSystemPrompt(
+  globalPrompt?: string,
+  providerPrompt?: string,
+  chatPrompt?: string,
+): string | undefined {
+  const chat = chatPrompt?.trim() || undefined;
+  const parts: string[] = [];
+  for (const raw of [globalPrompt, providerPrompt]) {
+    const text = raw?.trim();
+    if (!text) continue;
+    if (parts.includes(text)) continue;
+    if (chat && containsPromptSection(chat, text)) continue;
+    parts.push(text);
+  }
+  if (chat && !parts.includes(chat)) {
+    parts.push(chat);
+  }
+  return parts.length > 0 ? parts.join('\n\n') : undefined;
+}
+
 async function launch(request: RunRequest) {
   if (!request.cwd || chatMode(request.options) === 'text') {
     const cwd = join(root, 'scratch');
     await mkdir(cwd, { recursive: true });
     request = { ...request, cwd };
+  }
+  const effectiveSystemPrompt = composeSystemPrompt(
+    data.settings.systemPrompt,
+    data.settings.providerDefaults?.[request.provider]?.systemPrompt,
+    request.options.systemPrompt,
+  );
+  if (effectiveSystemPrompt !== request.options.systemPrompt) {
+    request = { ...request, options: { ...request.options, systemPrompt: effectiveSystemPrompt } };
   }
   const apiKeys: Record<string, string> = {};
   if (request.provider === 'api') {

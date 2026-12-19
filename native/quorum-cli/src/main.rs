@@ -321,6 +321,11 @@ fn run_print_mode(cfg: &CliConfig, raw_prompt: &str) -> i32 {
         .get(&provider)
         .cloned()
         .unwrap_or_else(ProviderOptions::default);
+    opts.system_prompt = quorum_core::profile::compose_system_prompt(
+        data.settings.system_prompt.as_deref(),
+        opts.system_prompt.as_deref(),
+        None,
+    );
     if let Some(ref m) = cfg.model {
         opts.model = Some(m.clone());
     }
@@ -465,6 +470,11 @@ fn run_goal_cli(cfg: &CliConfig, goal_arg: &GoalCliArg) -> i32 {
         .get(&provider)
         .cloned()
         .unwrap_or_else(ProviderOptions::default);
+    opts.system_prompt = quorum_core::profile::compose_system_prompt(
+        data.settings.system_prompt.as_deref(),
+        opts.system_prompt.as_deref(),
+        None,
+    );
     if let Some(ref m) = cfg.model {
         opts.model = Some(m.clone());
     }

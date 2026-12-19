@@ -1,8 +1,8 @@
 use super::QuorumApp;
 use crate::i18n::Lang;
 use crate::state::{
-    catalog::{PROVIDER_ORDER, ordered_providers},
-    models::{ProviderStatus, UsageReport},
+    catalog::{PROVIDER_ORDER, default_options_for_provider, ordered_providers, provider_meta},
+    models::{ProviderOptions, ProviderStatus, UsageReport},
     queue::event_channel,
     store::{SettingsTab, ToastTone, now_ms},
     usage::{merge_known_meters, run_cli_usage_probe_blocking},
@@ -136,6 +136,186 @@ impl QuorumApp {
         }
         self.store.mark_settings_dirty();
         cx.notify();
+    }
+
+    pub fn clear_global_system_prompt(&mut self, cx: &mut Context<Self>) {
+        self.store.data.settings.system_prompt = None;
+        self.global_system_prompt_input
+            .update(cx, |i, cx| i.clear(cx));
+        self.store.mark_settings_dirty();
+        cx.notify();
+    }
+
+    pub fn toggle_provider_settings_panel(&mut self, pid: &str, cx: &mut Context<Self>) {
+        if self.expanded_settings_provider.as_deref() == Some(pid) {
+            self.expanded_settings_provider = None;
+            cx.notify();
+            return;
+        }
+        self.expanded_settings_provider = Some(pid.to_owned());
+        self.sync_expanded_provider_inputs(cx);
+        cx.notify();
+    }
+
+    pub fn open_provider_settings(&mut self, pid: &str, cx: &mut Context<Self>) {
+        self.open_settings(SettingsTab::Providers, cx);
+        self.expanded_settings_provider = Some(pid.to_owned());
+        self.sync_expanded_provider_inputs(cx);
+        cx.notify();
+    }
+
+    pub fn sync_expanded_provider_inputs(&mut self, cx: &mut Context<Self>) {
+        let Some(pid) = self.expanded_settings_provider.clone() else {
+            return;
+        };
+        let meta = provider_meta(&pid);
+        let opts = self
+            .store
+            .data
+            .settings
+            .provider_defaults
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| default_options_for_provider(&pid));
+        let sp = opts.system_prompt.unwrap_or_default();
+        let ea = opts.extra_args.unwrap_or_default();
+        let bin = self
+            .store
+            .data
+            .settings
+            .binaries
+            .get(&pid)
+            .cloned()
+            .unwrap_or_default();
+        let detected_path = self
+            .store
+            .statuses
+            .get(&pid)
+            .and_then(|s| s.path.clone())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| "Automatisch erkennen (PATH)".to_owned());
+        let ollama_host = self
+            .store
+            .data
+            .settings
+            .ollama
+            .host
+            .clone()
+            .unwrap_or_default();
+
+        self.provider_system_prompt_input.update(cx, |i, cx| {
+            i.set_placeholder(format!(
+                "Zusätzliche System-Anweisungen nur für {} …",
+                meta.name
+            ));
+            i.set_text(sp, cx);
+        });
+        self.provider_extra_args_input
+            .update(cx, |i, cx| i.set_text(ea, cx));
+        self.provider_binary_input.update(cx, |i, cx| {
+            i.set_placeholder(detected_path);
+            i.set_text(bin, cx);
+        });
+        self.provider_ollama_host_input
+            .update(cx, |i, cx| i.set_text(ollama_host, cx));
+    }
+
+    pub fn update_provider_default(
+        &mut self,
+        pid: &str,
+        patch: impl FnOnce(&mut ProviderOptions),
+        cx: &mut Context<Self>,
+    ) {
+        let entry = self
+            .store
+            .data
+            .settings
+            .provider_defaults
+            .entry(pid.to_owned())
+            .or_insert_with(|| default_options_for_provider(pid));
+        patch(entry);
+        self.store.mark_settings_dirty();
+        cx.notify();
+    }
+
+    pub fn set_provider_default_system_prompt(
+        &mut self,
+        pid: &str,
+        next: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .store
+            .data
+            .settings
+            .provider_defaults
+            .get(pid)
+            .and_then(|o| o.system_prompt.clone());
+        if current == next {
+            return;
+        }
+        self.update_provider_default(pid, |o| o.system_prompt = next, cx);
+    }
+
+    pub fn set_provider_default_extra_args(
+        &mut self,
+        pid: &str,
+        next: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .store
+            .data
+            .settings
+            .provider_defaults
+            .get(pid)
+            .and_then(|o| o.extra_args.clone());
+        if current == next {
+            return;
+        }
+        self.update_provider_default(pid, |o| o.extra_args = next, cx);
+    }
+
+    pub fn set_provider_binary_path(&mut self, pid: &str, path: String, cx: &mut Context<Self>) {
+        let trimmed = path.trim();
+        let current = self
+            .store
+            .data
+            .settings
+            .binaries
+            .get(pid)
+            .map(String::as_str)
+            .unwrap_or("");
+        if current == trimmed {
+            return;
+        }
+        if trimmed.is_empty() {
+            self.store.data.settings.binaries.remove(pid);
+        } else {
+            self.store
+                .data
+                .settings
+                .binaries
+                .insert(pid.to_owned(), trimmed.to_owned());
+        }
+        self.store.mark_settings_dirty();
+        cx.notify();
+    }
+
+    pub fn reset_provider_defaults(&mut self, pid: &str, cx: &mut Context<Self>) {
+        self.store.data.settings.provider_defaults.remove(pid);
+        self.store.data.settings.binaries.remove(pid);
+        if pid == "ollama" {
+            self.store.data.settings.ollama.host = None;
+        }
+        self.store.mark_settings_dirty();
+        self.sync_expanded_provider_inputs(cx);
+        let name = provider_meta(pid).name;
+        self.set_toast_tone(
+            format!("Standardwerte für {name} zurückgesetzt."),
+            ToastTone::Info,
+            cx,
+        );
     }
 
     pub fn refresh_usage(&mut self, cx: &mut Context<Self>) {

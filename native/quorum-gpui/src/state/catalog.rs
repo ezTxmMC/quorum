@@ -493,6 +493,7 @@ pub fn select_model_options(
             .cloned()
             .unwrap_or_else(|| default_options_for_provider(next_provider));
         defaults.chat_mode = current_options.chat_mode.clone();
+        defaults.system_prompt = current_options.system_prompt.clone();
         defaults
     };
 

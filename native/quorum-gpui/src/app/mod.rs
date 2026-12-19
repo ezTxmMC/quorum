@@ -179,6 +179,12 @@ pub struct QuorumApp {
     pub settings_cwd_input: Entity<TextInput>,
     pub settings_shell_input: Entity<TextInput>,
     pub settings_search: Entity<TextInput>,
+    pub global_system_prompt_input: Entity<TextInput>,
+    pub expanded_settings_provider: Option<String>,
+    pub provider_system_prompt_input: Entity<TextInput>,
+    pub provider_extra_args_input: Entity<TextInput>,
+    pub provider_binary_input: Entity<TextInput>,
+    pub provider_ollama_host_input: Entity<TextInput>,
     pub providers_detecting: usize,
     pub usage_loading: bool,
     pub usage_error: Option<String>,
@@ -268,6 +274,8 @@ impl QuorumApp {
             .clamp(150.0, 560.0);
         let sidebar_open = persisted.settings.sidebar_pinned;
         let default_cwd = persisted.settings.default_cwd.clone();
+        let initial_global_system_prompt =
+            persisted.settings.system_prompt.clone().unwrap_or_default();
         let default_shell = persisted
             .settings
             .terminal
@@ -447,8 +455,11 @@ impl QuorumApp {
         });
         let goal_verify_input =
             cx.new(|cx| TextInput::new(cx, theme, "Optional: z. B. npm test && cargo test"));
-        let system_prompt_input =
-            cx.new(|cx| TextInput::new(cx, theme, "Optionaler System-Prompt"));
+        let system_prompt_input = cx.new(|cx| {
+            TextInput::new(cx, theme, "Optionaler System-Prompt für diesen Chat …")
+                .multiline(true)
+                .min_height(em(68.0))
+        });
         let extra_args_input = cx.new(|cx| TextInput::new(cx, theme, "z. B. --verbose"));
         let term_tx = spawn_terminal_worker(Arc::clone(&backend));
         let threed_prompt = cx.new(|cx| {
@@ -603,6 +614,98 @@ impl QuorumApp {
                     let _ = weak_ss.update(cx, |_app, cx| cx.notify());
                 })
         });
+        let global_system_prompt_input = cx.new(|cx| {
+            let weak_gsp = weak.clone();
+            let mut input = TextInput::new(
+                cx,
+                theme,
+                "z. B. Antworte auf Deutsch, committe ohne Co-Author und folge unserem Code-Style …",
+            )
+            .multiline(true)
+            .min_height(em(96.0))
+            .on_change(move |text, _w, cx| {
+                let next = if text.trim().is_empty() {
+                    None
+                } else {
+                    Some(text.to_owned())
+                };
+                let _ = weak_gsp.update(cx, |app, cx| {
+                    if app.store.data.settings.system_prompt != next {
+                        app.store.data.settings.system_prompt = next;
+                        app.store.mark_settings_dirty();
+                        cx.notify();
+                    }
+                });
+            });
+            input.set_text(initial_global_system_prompt, cx);
+            input
+        });
+        let provider_system_prompt_input = cx.new(|cx| {
+            let weak_psp = weak.clone();
+            TextInput::new(cx, theme, "Anbieter-spezifischer System-Prompt …")
+                .multiline(true)
+                .min_height(em(72.0))
+                .on_change(move |text, _w, cx| {
+                    let next = if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(text.to_owned())
+                    };
+                    let _ = weak_psp.update(cx, |app, cx| {
+                        let Some(pid) = app.expanded_settings_provider.clone() else {
+                            return;
+                        };
+                        app.set_provider_default_system_prompt(&pid, next, cx);
+                    });
+                })
+        });
+        let provider_extra_args_input = cx.new(|cx| {
+            let weak_pea = weak.clone();
+            TextInput::new(cx, theme, "z. B. --verbose").on_change(move |text, _w, cx| {
+                let next = if text.trim().is_empty() {
+                    None
+                } else {
+                    Some(text.trim().to_owned())
+                };
+                let _ = weak_pea.update(cx, |app, cx| {
+                    let Some(pid) = app.expanded_settings_provider.clone() else {
+                        return;
+                    };
+                    app.set_provider_default_extra_args(&pid, next, cx);
+                });
+            })
+        });
+        let provider_binary_input = cx.new(|cx| {
+            let weak_bin = weak.clone();
+            TextInput::new(cx, theme, "Automatisch erkennen (PATH)").on_change(
+                move |text, _w, cx| {
+                    let owned = text.trim().to_owned();
+                    let _ = weak_bin.update(cx, |app, cx| {
+                        let Some(pid) = app.expanded_settings_provider.clone() else {
+                            return;
+                        };
+                        app.set_provider_binary_path(&pid, owned, cx);
+                    });
+                },
+            )
+        });
+        let provider_ollama_host_input = cx.new(|cx| {
+            let weak_oh = weak.clone();
+            TextInput::new(cx, theme, "http://127.0.0.1:11434").on_change(move |text, _w, cx| {
+                let next = if text.trim().is_empty() {
+                    None
+                } else {
+                    Some(text.trim().to_owned())
+                };
+                let _ = weak_oh.update(cx, |app, cx| {
+                    if app.store.data.settings.ollama.host != next {
+                        app.store.data.settings.ollama.host = next;
+                        app.store.mark_settings_dirty();
+                        cx.notify();
+                    }
+                });
+            })
+        });
 
         let mut app = Self {
             store,
@@ -719,6 +822,12 @@ impl QuorumApp {
             settings_cwd_input,
             settings_shell_input,
             settings_search,
+            global_system_prompt_input,
+            expanded_settings_provider: None,
+            provider_system_prompt_input,
+            provider_extra_args_input,
+            provider_binary_input,
+            provider_ollama_host_input,
             providers_detecting: 0,
             usage_loading: false,
             usage_error: None,
@@ -837,6 +946,7 @@ impl QuorumApp {
             .filter(|id| persisted.sessions.iter().any(|s| &s.id == id));
 
         let default_cwd = persisted.settings.default_cwd.clone();
+        let global_sp = persisted.settings.system_prompt.clone().unwrap_or_default();
         let default_shell = persisted
             .settings
             .terminal
@@ -883,6 +993,8 @@ impl QuorumApp {
 
         self.settings_cwd_input
             .update(cx, |i, cx| i.set_text(default_cwd, cx));
+        self.global_system_prompt_input
+            .update(cx, |i, cx| i.set_text(global_sp, cx));
         self.settings_shell_input
             .update(cx, |i, cx| i.set_text(default_shell, cx));
         self.host_port_input
@@ -891,6 +1003,7 @@ impl QuorumApp {
             .update(cx, |i, cx| i.set_text(host_relay_url, cx));
         self.host_relay_code_input
             .update(cx, |i, cx| i.set_text(host_relay_code, cx));
+        self.sync_expanded_provider_inputs(cx);
         self.sync_option_inputs_from_active(cx);
         self.propagate_theme_to_inputs(cx);
         self.chat_scroll.scroll_to_bottom();
@@ -1762,6 +1875,11 @@ impl QuorumApp {
             &self.settings_cwd_input,
             &self.settings_shell_input,
             &self.settings_search,
+            &self.global_system_prompt_input,
+            &self.provider_system_prompt_input,
+            &self.provider_extra_args_input,
+            &self.provider_binary_input,
+            &self.provider_ollama_host_input,
         ];
         for entity in all {
             entity.update(cx, |input, cx| {

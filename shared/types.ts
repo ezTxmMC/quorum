@@ -380,6 +380,8 @@ export interface Settings {
   accent: string;
   defaultProvider: ProviderId;
   defaultCwd: string;
+  /** Globaler System-Prompt, der automatisch allen Chats und Anbietern vorangestellt wird. */
+  systemPrompt?: string;
   binaries: Partial<Record<ProviderId, string>>;
   /** Anbieter, die über ihre isolierte Sandbox-Variante laufen: Pfad der CLI im Sandbox-Home. */
   sandboxed?: Partial<Record<ProviderId, string>>;

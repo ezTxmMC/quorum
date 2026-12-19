@@ -73,6 +73,8 @@ pub struct Settings {
     pub default_provider: String,
     #[serde(default)]
     pub default_cwd: String,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
     #[serde(default = "default_true")]
     pub sidebar_pinned: bool,
     #[serde(default)]
@@ -119,6 +121,7 @@ impl Default for Settings {
             default_cwd: std::env::current_dir()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            system_prompt: None,
             sidebar_pinned: true,
             provider_order: Vec::new(),
             disabled_providers: Vec::new(),

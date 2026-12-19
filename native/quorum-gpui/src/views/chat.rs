@@ -2251,9 +2251,138 @@ fn render_options_panel(
                                 .text_size(em(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.muted)
-                                .child("System-Prompt"),
+                                .child("System-Prompt (dieser Chat)"),
                         )
-                        .child(app.system_prompt_input.clone()),
+                        .child(app.system_prompt_input.clone())
+                        .child({
+                            let has_global = app
+                                .store
+                                .data
+                                .settings
+                                .system_prompt
+                                .as_deref()
+                                .is_some_and(|s| !s.trim().is_empty());
+                            let active_prov = app
+                                .store
+                                .active_session()
+                                .map(|s| s.provider.clone())
+                                .unwrap_or_else(|| {
+                                    app.store.data.settings.default_provider.clone()
+                                });
+                            let has_prov = app
+                                .store
+                                .data
+                                .settings
+                                .provider_defaults
+                                .get(&active_prov)
+                                .and_then(|o| o.system_prompt.as_deref())
+                                .is_some_and(|s| !s.trim().is_empty());
+                            let prov_name = provider_meta(&active_prov).name;
+                            let prov_for_click = active_prov.clone();
+                            div()
+                                .mt(em(2.0))
+                                .p(em(8.0))
+                                .rounded(theme.radius_sm)
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .flex_col()
+                                .gap(em(5.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(em(6.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(em(5.0))
+                                                .text_size(em(11.0))
+                                                .text_color(if has_global {
+                                                    theme.accent
+                                                } else {
+                                                    theme.subtle
+                                                })
+                                                .child(icon(
+                                                    "globe",
+                                                    11.5,
+                                                    if has_global {
+                                                        theme.accent
+                                                    } else {
+                                                        theme.subtle
+                                                    },
+                                                ))
+                                                .child(if has_global {
+                                                    "Globaler System-Prompt aktiv"
+                                                } else {
+                                                    "Kein globaler System-Prompt"
+                                                }),
+                                        )
+                                        .child(
+                                            btn_ghost(theme)
+                                                .id("opt-edit-global-sp")
+                                                .px(em(6.0))
+                                                .py(em(2.0))
+                                                .text_size(em(11.0))
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.open_settings(SettingsTab::Chat, cx);
+                                                }))
+                                                .child(tr(app.lang, "Anpassen")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(em(6.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(em(5.0))
+                                                .text_size(em(11.0))
+                                                .text_color(if has_prov {
+                                                    theme.accent
+                                                } else {
+                                                    theme.subtle
+                                                })
+                                                .child(icon(
+                                                    "sliders-horizontal",
+                                                    11.5,
+                                                    if has_prov {
+                                                        theme.accent
+                                                    } else {
+                                                        theme.subtle
+                                                    },
+                                                ))
+                                                .child(SharedString::from(if has_prov {
+                                                    format!("{prov_name}-Prompt aktiv")
+                                                } else {
+                                                    format!("Kein {prov_name}-Prompt")
+                                                })),
+                                        )
+                                        .child(
+                                            btn_ghost(theme)
+                                                .id("opt-edit-prov-sp")
+                                                .px(em(6.0))
+                                                .py(em(2.0))
+                                                .text_size(em(11.0))
+                                                .on_click(cx.listener(
+                                                    move |this, _ev, _win, cx| {
+                                                        this.open_provider_settings(
+                                                            &prov_for_click,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                                .child(tr(app.lang, "Anpassen")),
+                                        ),
+                                )
+                        }),
                 )
                 .child(
                     div()
@@ -2288,7 +2417,7 @@ fn render_options_panel(
                                             if sp.trim().is_empty() { None } else { Some(sp) };
                                         s.options.extra_args =
                                             if ea.trim().is_empty() { None } else { Some(ea) };
-                                        this.store.dirty_profile = true;
+                                        this.store.mark_session_dirty(&sid);
                                     }
                                     this.set_toast("CLI-Optionen gespeichert.", cx);
                                 }))

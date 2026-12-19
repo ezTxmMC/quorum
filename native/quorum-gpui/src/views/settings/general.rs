@@ -3,7 +3,9 @@ use crate::app::QuorumApp;
 use crate::i18n::{Lang, tr};
 use crate::theme::{ACCENT_PRESETS, ThemeMode, em, rgb_u32, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::primitives::{SegmentedOption, btn, kbd_chip, section_card, segmented_slider};
+use crate::ui::primitives::{
+    SegmentedOption, badge, btn, btn_ghost, kbd_chip, section_card, segmented_slider,
+};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*};
 
 pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -249,11 +251,15 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
 
 pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
+    let lang = app.lang;
     let s = &app.store.data.settings;
     let show_older = s.show_older_models.unwrap_or(false);
     let show_usage = s.show_usage_in_composer.unwrap_or(true);
     let remember = s.remember_last_chat.unwrap_or(true);
     let auto_import = s.auto_import;
+    let global_prompt_text = s.system_prompt.as_deref().unwrap_or("");
+    let global_prompt_active = !global_prompt_text.trim().is_empty();
+    let global_prompt_chars = global_prompt_text.chars().count();
 
     div()
         .flex()
@@ -262,8 +268,67 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
         .child(tab_header(
             theme,
             "Chat",
-            "Standardverhalten für neue Chats, Modellauswahl und Import.",
+            tr(
+                lang,
+                "Standardverhalten, globaler System-Prompt, Modellauswahl und Import.",
+            ),
         ))
+        .child(
+            section_card(theme)
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap(em(10.0))
+                        .child(card_title(
+                            theme,
+                            tr(lang, "Globaler System-Prompt"),
+                            Some(tr(
+                                lang,
+                                "Wird automatisch allen Chats und Anbietern vorangestellt (Global → Anbieter → Chat).",
+                            )),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .flex_shrink_0()
+                                .when(global_prompt_active, |row| {
+                                    row.child(badge(
+                                        theme,
+                                        tr(lang, "Aktiv"),
+                                        theme.accent,
+                                        theme.accent_soft,
+                                    ))
+                                    .child(
+                                        btn_ghost(theme)
+                                            .id("set-global-sp-clear")
+                                            .px(em(8.0))
+                                            .py(em(3.0))
+                                            .text_size(em(11.5))
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.clear_global_system_prompt(cx);
+                                            }))
+                                            .child(icon("x", 11.5, theme.subtle))
+                                            .child(tr(lang, "Leeren")),
+                                    )
+                                }),
+                        ),
+                )
+                .child(app.global_system_prompt_input.clone())
+                .when(global_prompt_active, |card| {
+                    card.child(
+                        div()
+                            .text_size(em(11.0))
+                            .text_color(theme.subtle)
+                            .child(SharedString::from(format!(
+                                "{global_prompt_chars} Zeichen · Sofort aktiv für alle neuen und bestehenden Chats"
+                            ))),
+                    )
+                }),
+        )
         .child(
             section_card(theme)
                 .child(card_title(theme, "Neue Chats", None))

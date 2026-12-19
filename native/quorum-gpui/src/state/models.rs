@@ -145,6 +145,8 @@ pub struct Settings {
     pub default_provider: String,
     #[serde(default)]
     pub default_cwd: String,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
     #[serde(default = "default_true")]
     pub auto_import: bool,
     #[serde(default)]
@@ -169,6 +171,8 @@ pub struct Settings {
     pub custom_models: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub binaries: HashMap<String, String>,
+    #[serde(default)]
+    pub ollama: OllamaSettings,
     #[serde(default)]
     pub provider_defaults: HashMap<String, ProviderOptions>,
     #[serde(default = "default_channel")]
@@ -195,6 +199,7 @@ impl Default for Settings {
             accent: default_accent(),
             default_provider: default_provider(),
             default_cwd: String::new(),
+            system_prompt: None,
             auto_import: true,
             hardware_acceleration: Some(true),
             show_older_models: Some(false),
@@ -207,6 +212,7 @@ impl Default for Settings {
             hidden_models: HashMap::new(),
             custom_models: HashMap::new(),
             binaries: HashMap::new(),
+            ollama: OllamaSettings::default(),
             provider_defaults: HashMap::new(),
             update_channel: default_channel(),
             auto_check_update: true,
@@ -235,6 +241,19 @@ fn default_provider() -> String {
 }
 fn default_channel() -> String {
     "release".to_owned()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OllamaSettings {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub binary: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
