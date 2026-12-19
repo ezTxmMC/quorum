@@ -7,7 +7,7 @@ export const SANDBOX_DIR = 'sandboxes';
 
 /** Alles unter `<Daten>/sandboxes/<anbieter>/home` gehört zu einer Sandbox – allein der Pfad entscheidet, damit ein Start nie versehentlich ungeschützt läuft. */
 const HOME_PATTERN = /^(.*[\\/]sandboxes[\\/][a-z]+[\\/]home)(?:[\\/]|$)/;
-const PASSED_ENV = /^(LANG|LANGUAGE|LC_[A-Z_]+|TERM|COLORTERM|TZ|NO_COLOR|FORCE_COLOR|PYTHONIOENCODING|PYTHONUTF8|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy)$/;
+const PASSED_ENV = /^(LANG|LANGUAGE|LC_[A-Z_]+|TERM|COLORTERM|TZ|NO_COLOR|FORCE_COLOR|PYTHONIOENCODING|PYTHONUTF8|KIMI_MODEL_THINKING_EFFORT|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy)$/;
 const SYSTEM_DIRS = ['/bin', '/sbin', '/lib', '/lib32', '/lib64', '/etc', '/nix'];
 const SYSTEM_PATH = '/usr/local/sbin:/usr/local/bin:/usr/bin:/bin';
 

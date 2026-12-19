@@ -28,6 +28,7 @@ export interface LineParser {
 
 export interface Built {
   args: string[];
+  env?: Record<string, string>;
   stdin?: string;
   parser: LineParser;
   /** stdin bleibt offen, damit weitere Nachrichten zugestellt werden können. */
@@ -138,7 +139,7 @@ export async function runCli(
     try {
       const launch = sandboxLaunch(bin, built.args, {
         cwd: req.cwd,
-        env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', TERM: 'dumb' },
+        env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', TERM: 'dumb', ...(built.env ?? {}) },
         share: req.options.addDirs,
         expose: [...(req.images ?? []), ...(req.options.mcpConfig ? [req.options.mcpConfig] : [])],
       });

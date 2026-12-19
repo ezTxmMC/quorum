@@ -465,6 +465,7 @@ pub fn provider_default_efforts(provider: &str) -> Vec<String> {
     let items: &[&str] = match provider {
         "claude" | "codex" => &["low", "medium", "high", "xhigh", "max"],
         "antigravity" => &["low", "medium", "high"],
+        "kimi" => &["low", "high", "max"],
         _ => &[],
     };
     items.iter().map(|s| (*s).to_owned()).collect()
@@ -567,29 +568,46 @@ fn known_claude_models() -> Vec<ModelInfo> {
 }
 
 fn known_kimi_models() -> Vec<ModelInfo> {
-    let entries: &[(&str, &str, bool)] = &[
-        ("kimi-code/k3.1-pro", "Kimi K3.1 Pro", false),
+    let entries: &[(&str, &str, bool, &[&str])] = &[
+        (
+            "kimi-code/k3.1-pro",
+            "Kimi K3.1 Pro",
+            false,
+            &["low", "high", "max"],
+        ),
         (
             "kimi-code/k3.1-pro-highspeed",
             "Kimi K3.1 Pro Highspeed",
             false,
+            &["low", "high", "max"],
         ),
-        ("kimi-code/kimi-for-coding", "Kimi K2.8 Preview", false),
+        (
+            "kimi-code/kimi-for-coding",
+            "Kimi K2.8 Preview",
+            false,
+            &["low", "high", "max"],
+        ),
         (
             "kimi-code/kimi-for-coding-highspeed",
             "Kimi K2.7 Code Highspeed",
             false,
+            &[],
         ),
-        ("kimi-code/k3", "Kimi K3", true),
-        ("kimi-code/k3-256k", "Kimi K3 256K", true),
+        ("kimi-code/k3", "Kimi K3", true, &["low", "high", "max"]),
+        (
+            "kimi-code/k3-256k",
+            "Kimi K3 256K",
+            true,
+            &["low", "high", "max"],
+        ),
     ];
     entries
         .iter()
-        .map(|(id, label, legacy)| ModelInfo {
+        .map(|(id, label, legacy, efforts)| ModelInfo {
             id: (*id).to_owned(),
             label: (*label).to_owned(),
             group: None,
-            efforts: Some(Vec::new()),
+            efforts: Some(efforts.iter().map(|e| (*e).to_owned()).collect()),
             effort_models: HashMap::new(),
             speed_tiers: Vec::new(),
             legacy: Some(*legacy),

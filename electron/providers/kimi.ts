@@ -3,7 +3,7 @@ import { kimiAlias } from '../../shared/kimi-models.ts';
 import { fitPromptArgument, splitArgs } from './args.ts';
 import type { LineParser } from './runner';
 
-export function buildKimi(req: RunRequest): { args: string[] } {
+export function buildKimi(req: RunRequest): { args: string[]; env?: Record<string, string> } {
   const options = req.options;
   const args = ['--output-format', 'stream-json'];
 
@@ -44,6 +44,13 @@ export function buildKimi(req: RunRequest): { args: string[] } {
   const rawInstructions = [planGuard, options.systemPrompt].filter(Boolean).join('\n\n');
   const instructions = rawInstructions ? `${rawInstructions}\n\n---\n\n` : '';
   args.push('-p', fitPromptArgument(instructions, images ? `${images}\n\n` : '', req.prompt));
+
+  // Kimi Code CLI liest pro-Aufruf-Effort über `KIMI_MODEL_THINKING_EFFORT` (`thinking.forcedEffort`),
+  // ohne die globale `~/.kimi-code/config.toml` zu verändern.
+  const effort = options.effort?.trim().toLowerCase();
+  if (effort) {
+    return { args, env: { KIMI_MODEL_THINKING_EFFORT: effort } };
+  }
 
   return { args };
 }

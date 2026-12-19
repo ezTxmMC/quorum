@@ -178,8 +178,7 @@ export const PROVIDERS: Record<ProviderId, ProviderMeta> = {
       { value: 'plan', label: 'Plan-Modus', hint: 'Schreibgeschützter Plan-Agent (--agent plan) – plant Änderungen ohne Dateien zu verändern' },
       { value: 'coder', label: 'Coder-Agent', hint: 'Startet neue Sessions mit dem Kimi-Coder-Profil (--agent coder)' },
     ],
-    // Die Thinking-Stufe legt die CLI in ihrer config.toml fest; pro Aufruf lässt sie sich nicht setzen.
-    efforts: [],
+    efforts: ['low', 'high', 'max'].map((v) => ({ value: v, label: v })),
     commands: [
       { id: 'models', label: 'Anbieter & Modelle', icon: 'lucide:cpu', args: ['provider', 'list'], hint: 'kimi provider list' },
       { id: 'sessions', label: 'Sitzungen', icon: 'lucide:history', args: ['session', 'list'], hint: 'kimi session list' },
@@ -324,12 +323,12 @@ export function defaultVisibleModel(
 
 /** Rückfall, solange die CLI nicht installiert ist oder ihre Modellliste nicht liefert; sonst kommt die Liste aus `kimi provider list`. */
 export const KIMI_MODELS: ModelInfo[] = [
-  { id: 'kimi-code/k3.1-pro', label: 'Kimi K3.1 Pro', efforts: [] },
-  { id: 'kimi-code/k3.1-pro-highspeed', label: 'Kimi K3.1 Pro Highspeed', efforts: [] },
-  { id: 'kimi-code/kimi-for-coding', label: 'Kimi K2.8 Preview', efforts: [] },
+  { id: 'kimi-code/k3.1-pro', label: 'Kimi K3.1 Pro', efforts: ['low', 'high', 'max'] },
+  { id: 'kimi-code/k3.1-pro-highspeed', label: 'Kimi K3.1 Pro Highspeed', efforts: ['low', 'high', 'max'] },
+  { id: 'kimi-code/kimi-for-coding', label: 'Kimi K2.8 Preview', efforts: ['low', 'high', 'max'] },
   { id: 'kimi-code/kimi-for-coding-highspeed', label: 'Kimi K2.7 Code Highspeed', efforts: [] },
-  { id: 'kimi-code/k3', label: 'Kimi K3', efforts: [], legacy: true },
-  { id: 'kimi-code/k3-256k', label: 'Kimi K3 256K', efforts: [], legacy: true },
+  { id: 'kimi-code/k3', label: 'Kimi K3', efforts: ['low', 'high', 'max'], legacy: true },
+  { id: 'kimi-code/k3-256k', label: 'Kimi K3 256K', efforts: ['low', 'high', 'max'], legacy: true },
 ];
 
 // Versioned IDs keep an explicit selection stable when CLI aliases move to a newer release.

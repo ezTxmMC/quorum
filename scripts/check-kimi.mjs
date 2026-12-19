@@ -24,7 +24,7 @@ const listed = parseKimiModels(JSON.stringify({ providers: { 'managed:kimi-code'
   'custom/x': { provider: 'managed:kimi-code', model: 'x' },
 } }));
 assert.deepEqual(listed, [
-  { id: 'kimi-code/k3.1-pro', label: 'Kimi K3.1 Pro', efforts: [], group: undefined },
+  { id: 'kimi-code/k3.1-pro', label: 'Kimi K3.1 Pro', efforts: ['low', 'high'], group: undefined },
   { id: 'kimi-code/kimi-for-coding', label: 'Kimi K2.8 Preview', efforts: [], group: undefined },
   { id: 'custom/x', label: 'custom/x', efforts: [], group: undefined },
   { id: 'kimi-code/k3', label: 'Kimi K3', efforts: [], group: undefined, legacy: true },
@@ -70,6 +70,7 @@ assert.deepEqual(built.args.slice(0, 6), [
   'sess-42',
 ]);
 assert.equal(built.args[6], '-p');
+assert.deepEqual(built.env, { KIMI_MODEL_THINKING_EFFORT: 'high' });
 assert.match(built.args[7], /Be concise/);
 assert.match(built.args[7], /@\/tmp\/shot\.png/);
 assert.match(built.args[7], /Explain this module/);
@@ -86,6 +87,7 @@ const builtAuto = buildKimi({
   resume: { continueLast: true },
 });
 assert.ok(!builtAuto.args.includes('--no-thinking'));
+assert.deepEqual(builtAuto.env, { KIMI_MODEL_THINKING_EFFORT: 'low' });
 assert.deepEqual(builtAuto.args.slice(builtAuto.args.indexOf('--add-dir'), builtAuto.args.indexOf('--add-dir') + 2), ['--add-dir', '/tmp/extra']);
 assert.ok(!builtAuto.args.includes('--auto'));
 assert.ok(!builtAuto.args.includes('--agent'), '--agent must not be combined with --continue');
@@ -104,6 +106,7 @@ assert.deepEqual(
   'new plan session uses --agent plan',
 );
 assert.ok(!builtPlanNew.args.includes('--plan'), '--plan is rejected with --prompt');
+assert.equal(builtPlanNew.env, undefined, 'no effort override env when effort is unset');
 
 const builtPlanResume = buildKimi({
   runId: 'r4',

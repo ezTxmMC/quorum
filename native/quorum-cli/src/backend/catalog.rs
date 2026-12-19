@@ -118,7 +118,7 @@ pub fn is_text_only(provider: &str) -> bool {
 pub fn efforts_for(provider: &str) -> &'static [&'static str] {
     match provider {
         "claude" | "codex" | "antigravity" => &["low", "medium", "high", "xhigh", "max"],
-        "kimi" => &["low", "medium", "high"],
+        "kimi" => &["low", "high", "max"],
         _ => &[],
     }
 }

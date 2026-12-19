@@ -3,6 +3,7 @@ import type { ModelInfo } from './types';
 interface KimiModelEntry {
   displayName?: unknown;
   provider?: unknown;
+  supportEfforts?: unknown;
 }
 
 /** Ältere Quorum-Chats speichern noch die IDs der früheren Kimi-CLI („kimi-k3.1-pro“); die neue CLI erwartet Aliase wie „kimi-code/k3.1-pro“. */
@@ -21,9 +22,8 @@ function modelRank(alias: string, legacy: boolean): number {
 }
 
 /**
- * Liest die Modell-Aliase aus `kimi provider list --json`. Die Ausgabe enthält auch Zugangsdaten der Anbieter –
- * deshalb wird ausschließlich der Abschnitt `models` ausgewertet.
- * Effort-Stufen bleiben leer: die CLI nimmt sie im Prompt-Modus nur aus ihrer config.toml, nicht pro Aufruf.
+ * Liest die Modell-Aliase samt unterstützter Effort-Stufen aus `kimi provider list --json`.
+ * Die Ausgabe enthält auch Zugangsdaten der Anbieter – deshalb wird ausschließlich der Abschnitt `models` ausgewertet.
  */
 export function parseKimiModels(json: string): ModelInfo[] {
   let models: Record<string, KimiModelEntry>;
@@ -41,9 +41,12 @@ export function parseKimiModels(json: string): ModelInfo[] {
       const label = /^k\d/i.test(cleanName) ? `Kimi ${cleanName}` : cleanName;
       // Nur bei mehreren eingerichteten Anbietern nach Anbieter gruppieren – sonst wäre die Überschrift bloß Rauschen.
       const group = providers.size > 1 ? String(entry.provider ?? '').replace(/^managed:/, '') : undefined;
+      const efforts = Array.isArray(entry.supportEfforts)
+        ? entry.supportEfforts.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        : [];
       return legacy
-        ? { id: alias, label, efforts: [], group, legacy: true }
-        : { id: alias, label, efforts: [], group };
+        ? { id: alias, label, efforts, group, legacy: true }
+        : { id: alias, label, efforts, group };
     })
     .sort((a, b) => modelRank(a.id, Boolean(a.legacy)) - modelRank(b.id, Boolean(b.legacy)));
 }
