@@ -9,6 +9,11 @@ use std::sync::{
     mpsc,
 };
 use std::thread;
+use std::time::{Duration, Instant};
+
+const STREAM_BUFFER_CAPACITY: usize = 64 * 1024;
+const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(2);
 
 type Reply = Result<Value, String>;
 type Pending = Arc<Mutex<Option<HashMap<u64, mpsc::Sender<Reply>>>>>;
@@ -40,9 +45,21 @@ impl Service {
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
         let responses = pending.clone();
         thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
-                let Ok(line) = line else { break };
-                let Ok(mut frame) = serde_json::from_str::<Value>(&line) else {
+            let mut reader = BufReader::with_capacity(STREAM_BUFFER_CAPACITY, output);
+            let mut line = String::with_capacity(4096);
+            loop {
+                line.clear();
+                let Ok(read) = reader.read_line(&mut line) else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(mut frame) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
                 if frame["channel"].is_string() {
@@ -82,6 +99,10 @@ impl Service {
     }
 
     pub fn call(&self, channel: &str, args: &[Value]) -> Reply {
+        self.call_with_timeout(channel, args, DEFAULT_CALL_TIMEOUT)
+    }
+
+    pub fn call_with_timeout(&self, channel: &str, args: &[Value], timeout: Duration) -> Reply {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut bytes = serde_json::to_vec(&json!({ "id": id, "channel": channel, "args": args }))
             .map_err(|e| e.to_string())?;
@@ -93,22 +114,38 @@ impl Service {
             .as_mut()
             .ok_or("Quorum service closed")?
             .insert(id, sender);
-        let result = self
+        let write_res = self
             .input
             .lock()
             .map_err(|e| e.to_string())?
             .as_mut()
             .ok_or("Quorum service closed")?
             .write_all(&bytes);
-        if let Err(error) = result {
-            if let Some(map) = self.pending.lock().map_err(|e| e.to_string())?.as_mut() {
+        if let Err(error) = write_res {
+            if let Ok(mut guard) = self.pending.lock()
+                && let Some(map) = guard.as_mut()
+            {
                 map.remove(&id);
             }
             return Err(error.to_string());
         }
-        receiver
-            .recv()
-            .map_err(|_| "Quorum service disconnected".to_owned())?
+        match receiver.recv_timeout(timeout) {
+            Ok(reply) => reply,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(mut guard) = self.pending.lock()
+                    && let Some(map) = guard.as_mut()
+                {
+                    map.remove(&id);
+                }
+                Err(format!(
+                    "Quorum-Service Timeout nach {}s ({channel})",
+                    timeout.as_secs()
+                ))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("Quorum service disconnected".to_owned())
+            }
+        }
     }
 }
 
@@ -119,7 +156,18 @@ impl Drop for Service {
         }
         if let Some(mut child) = self.child.take() {
             thread::spawn(move || {
-                let _ = child.wait();
+                let deadline = Instant::now() + SHUTDOWN_GRACE_PERIOD;
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) | Err(_) => return,
+                        Ok(None) if Instant::now() >= deadline => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return;
+                        }
+                        Ok(None) => thread::sleep(Duration::from_millis(25)),
+                    }
+                }
             });
         }
     }

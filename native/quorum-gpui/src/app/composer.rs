@@ -68,8 +68,19 @@ impl QuorumApp {
     pub fn on_composer_text_changed(&mut self, text: &str, cx: &mut Context<Self>) {
         let has_text = !text.trim().is_empty();
         let char_count = text.chars().count();
-        let mut dirty =
-            self.composer_has_text != has_text || self.composer_char_count != char_count;
+        // Only repaint the root app when the Send button state or visible ~tok badge changes;
+        // TextInput repaints itself on every keystroke without re-laying out the whole chat history.
+        let prev_tok_bucket = if self.composer_char_count >= 120 {
+            self.composer_char_count / 16
+        } else {
+            0
+        };
+        let next_tok_bucket = if char_count >= 120 {
+            char_count / 16
+        } else {
+            0
+        };
+        let mut dirty = self.composer_has_text != has_text || prev_tok_bucket != next_tok_bucket;
         self.composer_has_text = has_text;
         self.composer_char_count = char_count;
 

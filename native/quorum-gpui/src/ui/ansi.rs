@@ -1,6 +1,20 @@
 use crate::theme::{Theme, rgb_u32};
 use gpui::{Font, FontFallbacks, Hsla, SharedString};
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+static NEXT_TERM_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
+
+type TermLinesCacheKey = (u64, u64, usize);
+
+thread_local! {
+    static TERM_LINES_CACHE: RefCell<HashMap<TermLinesCacheKey, Arc<Vec<StyledLine>>>> =
+        RefCell::new(HashMap::with_capacity(16));
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct TerminalPalette {
@@ -265,6 +279,8 @@ enum ParseState {
 
 #[derive(Clone, Debug)]
 pub struct AnsiTerminalBuffer {
+    buffer_id: u64,
+    revision: u64,
     cols: usize,
     rows: usize,
     scrollback_limit: usize,
@@ -294,6 +310,8 @@ impl AnsiTerminalBuffer {
         let cols = cols.max(20);
         let rows = rows.max(4);
         Self {
+            buffer_id: NEXT_TERM_BUFFER_ID.fetch_add(1, Ordering::Relaxed),
+            revision: 1,
             cols,
             rows,
             scrollback_limit,
@@ -333,6 +351,7 @@ impl AnsiTerminalBuffer {
         self.scroll_top = 0;
         self.scroll_bottom = self.rows.saturating_sub(1);
         self.pending_wrap = false;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -371,12 +390,17 @@ impl AnsiTerminalBuffer {
         self.cursor_row = self.cursor_row.min(rows - 1);
         self.cursor_col = self.cursor_col.min(cols - 1);
         self.pending_wrap = false;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn push_str(&mut self, input: &str) {
+        if input.is_empty() {
+            return;
+        }
         for ch in input.chars() {
             self.feed_char(ch);
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn screen_text(&self) -> String {
@@ -407,6 +431,23 @@ impl AnsiTerminalBuffer {
         }
         self.cursor_row = 0;
         self.cursor_col = 0;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn visible_lines_cached(&self, max_lines: usize) -> Arc<Vec<StyledLine>> {
+        let key = (self.buffer_id, self.revision, max_lines);
+        if let Some(hit) = TERM_LINES_CACHE.with(|cell| cell.borrow().get(&key).cloned()) {
+            return hit;
+        }
+        let built = Arc::new(self.visible_lines(max_lines));
+        TERM_LINES_CACHE.with(|cell| {
+            let mut map = cell.borrow_mut();
+            if map.len() >= 32 {
+                map.clear();
+            }
+            map.insert(key, Arc::clone(&built));
+        });
+        built
     }
 
     pub fn visible_lines(&self, max_lines: usize) -> Vec<StyledLine> {

@@ -22,6 +22,7 @@ pub struct BackendEvent {
 pub struct Backend {
     service: Option<Arc<Service>>,
     profile: Arc<Mutex<DesktopProfile>>,
+    last_saved_digest: Mutex<Option<(usize, u64)>>,
     service_error: Option<String>,
 }
 
@@ -30,39 +31,13 @@ impl Backend {
         let (tx, rx) = event_channel();
         let data_dir =
             data_directory().unwrap_or_else(|_| std::env::temp_dir().join("quorum-gpui"));
-        let profile = DesktopProfile::open(&data_dir);
-        let profile = match profile {
-            Ok(db) => Arc::new(Mutex::new(db)),
-            Err(_) => {
-                let fallback = std::env::temp_dir().join("quorum-gpui-fallback");
-                let _ = std::fs::create_dir_all(&fallback);
-                // Safe fallback when user profile dir is not writable; temp dir is local to user.
-                let db = DesktopProfile::open(&fallback);
-                match db {
-                    Ok(opened) => Arc::new(Mutex::new(opened)),
-                    Err(err) => {
-                        let backend = Arc::new(Self {
-                            service: None,
-                            profile: Arc::new(Mutex::new(
-                                match DesktopProfile::open(Path::new("/tmp/quorum-gpui-mem")) {
-                                    Ok(d) => d,
-                                    Err(_) => unreachable_profile_panic(&err),
-                                },
-                            )),
-                            service_error: Some(format!(
-                                "Profil konnte nicht geöffnet werden: {err}"
-                            )),
-                        });
-                        return (backend, rx);
-                    }
-                }
-            }
-        };
+        let (profile, profile_warning) = open_profile_resilient(&data_dir);
 
         let Some((script, resource_dir)) = resolve_service_paths() else {
             let backend = Arc::new(Self {
                 service: None,
                 profile,
+                last_saved_digest: Mutex::new(None),
                 service_error: Some(
                     "Quorum-Backend (dist-service/quorum-service.mjs) nicht gefunden.".to_owned(),
                 ),
@@ -87,7 +62,8 @@ impl Backend {
                 Arc::new(Self {
                     service: Some(Arc::new(service)),
                     profile,
-                    service_error: None,
+                    last_saved_digest: Mutex::new(None),
+                    service_error: profile_warning,
                 }),
                 rx,
             ),
@@ -95,6 +71,7 @@ impl Backend {
                 Arc::new(Self {
                     service: None,
                     profile,
+                    last_saved_digest: Mutex::new(None),
                     service_error: Some(format!("Backend-Start fehlgeschlagen: {error}")),
                 }),
                 rx,
@@ -110,6 +87,10 @@ impl Backend {
         let db = self.profile.lock().map_err(|e| e.to_string())?;
         let raw_opt = db.load_raw().map_err(|e| e.to_string())?;
         if let Some(raw) = raw_opt {
+            let digest = profile_digest(raw.as_bytes());
+            if let Ok(mut guard) = self.last_saved_digest.lock() {
+                *guard = Some(digest);
+            }
             let data: PersistedData = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
             drop(db);
             let _ = self.adopt_settings(&data);
@@ -136,9 +117,20 @@ impl Backend {
 
     pub fn save_profile(&self, data: &PersistedData, adopt_settings: bool) -> Result<(), String> {
         let serialized = serde_json::to_string(data).map_err(|e| e.to_string())?;
-        let db = self.profile.lock().map_err(|e| e.to_string())?;
-        db.save_raw(&serialized).map_err(|e| e.to_string())?;
-        drop(db);
+        let digest = profile_digest(serialized.as_bytes());
+        let unchanged = self
+            .last_saved_digest
+            .lock()
+            .ok()
+            .is_some_and(|guard| *guard == Some(digest));
+        if !unchanged {
+            let db = self.profile.lock().map_err(|e| e.to_string())?;
+            db.save_raw(&serialized).map_err(|e| e.to_string())?;
+            drop(db);
+            if let Ok(mut guard) = self.last_saved_digest.lock() {
+                *guard = Some(digest);
+            }
+        }
         if adopt_settings {
             let _ = self.adopt_settings(data);
         }
@@ -205,9 +197,44 @@ impl Backend {
     }
 }
 
-fn unreachable_profile_panic(err: &dyn std::fmt::Display) -> ! {
-    eprintln!("Fatal: cannot open SQLite profile database: {err}");
-    std::process::exit(1)
+fn open_profile_resilient(data_dir: &Path) -> (Arc<Mutex<DesktopProfile>>, Option<String>) {
+    if let Ok(db) = DesktopProfile::open(data_dir) {
+        return (Arc::new(Mutex::new(db)), None);
+    }
+    let fallback =
+        std::env::temp_dir().join(format!("quorum-gpui-fallback-{}", std::process::id()));
+    if let Ok(db) = DesktopProfile::open(&fallback) {
+        return (Arc::new(Mutex::new(db)), None);
+    }
+    if let Ok(mem) = DesktopProfile::open_in_memory() {
+        return (
+            Arc::new(Mutex::new(mem)),
+            Some("Profil-DB gesperrt – temporärer Speichermodus aktiv.".to_owned()),
+        );
+    }
+    // Opening in-memory SQLite only fails on OOM; keep startup resilient.
+    let emergency = std::env::temp_dir().join(format!("quorum-gpui-emg-{}", std::process::id()));
+    let db = DesktopProfile::open(&emergency)
+        .or_else(|_| DesktopProfile::open_in_memory())
+        .unwrap_or_else(|err| {
+            eprintln!("Fatal: cannot open SQLite profile database: {err}");
+            std::process::exit(1)
+        });
+    (Arc::new(Mutex::new(db)), None)
+}
+
+fn profile_digest(bytes: &[u8]) -> (usize, u64) {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        hash ^= u64::from_ne_bytes(chunk);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    for &b in remainder {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (bytes.len(), hash)
 }
 
 fn resolve_node_binary() -> String {

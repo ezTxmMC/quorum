@@ -10,7 +10,7 @@ use std::{
 
 pub struct DesktopProfile {
     connection: Connection,
-    _owner: File,
+    _owner: Option<File>,
 }
 
 impl DesktopProfile {
@@ -32,6 +32,9 @@ impl DesktopProfile {
                 "PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL;
             PRAGMA temp_store=MEMORY;
+            PRAGMA cache_size=-16000;
+            PRAGMA wal_autocheckpoint=1000;
+            PRAGMA journal_size_limit=67108864;
             CREATE TABLE IF NOT EXISTS desktop_profile (
                 id INTEGER PRIMARY KEY CHECK(id = 1), document TEXT NOT NULL
             );",
@@ -39,7 +42,23 @@ impl DesktopProfile {
             .map_err(io::Error::other)?;
         Ok(Self {
             connection,
-            _owner: owner,
+            _owner: Some(owner),
+        })
+    }
+
+    /// Last-resort volatile store when the profile directory and temp dir are unavailable or locked.
+    pub fn open_in_memory() -> io::Result<Self> {
+        let connection = Connection::open_in_memory().map_err(io::Error::other)?;
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS desktop_profile (
+                id INTEGER PRIMARY KEY CHECK(id = 1), document TEXT NOT NULL
+            );",
+            )
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            connection,
+            _owner: None,
         })
     }
 
@@ -72,6 +91,12 @@ impl DesktopProfile {
                 [trimmed],
             )
             .map_err(io::Error::other)?;
+        if self._owner.is_some() {
+            // Keep WAL bounded after large profile writes without blocking concurrent readers.
+            let _ = self
+                .connection
+                .execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
         Ok(())
     }
 
@@ -81,6 +106,19 @@ impl DesktopProfile {
             return Err(io::Error::other("Ungültiges Quorum-Profil"));
         }
         self.save_raw(&serde_json::to_string(value)?)
+    }
+}
+
+impl Drop for DesktopProfile {
+    fn drop(&mut self) {
+        if self._owner.is_some() {
+            let _ = self
+                .connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        if let Some(owner) = &self._owner {
+            let _ = owner.unlock();
+        }
     }
 }
 
@@ -103,5 +141,14 @@ mod tests {
             Some(value)
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn in_memory_fallback_roundtrips_profile() {
+        let mem = DesktopProfile::open_in_memory().unwrap();
+        assert!(mem.load().unwrap().is_none());
+        let value = json!({"version":1,"settings":{},"sessions":[]});
+        mem.save(&value).unwrap();
+        assert_eq!(mem.load().unwrap(), Some(value));
     }
 }

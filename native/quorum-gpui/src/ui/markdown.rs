@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 const MAX_MD_CACHE_ENTRIES: usize = 2048;
 const MAX_IMAGE_CACHE_ENTRIES: usize = 256;
+const MAX_HIGHLIGHT_CODE_BYTES: usize = 64 * 1024;
 const COPY_FLASH_DURATION: Duration = Duration::from_millis(1800);
 
 type MdCacheKey = (usize, u64);
@@ -66,11 +67,51 @@ thread_local! {
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        hash ^= u64::from_ne_bytes(chunk);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    for &b in remainder {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     hash
+}
+
+/// Splits streaming markdown at the last completed top-level blank line outside an open code fence
+/// so the stable prefix stays O(1) cached while only the active trailing block is re-parsed.
+fn split_stable_markdown_prefix(input: &str) -> (&str, &str) {
+    let mut in_fence = false;
+    let mut split_at = 0usize;
+    let mut offset = 0usize;
+    for raw_line in input.split_inclusive('\n') {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+        } else if !in_fence && trimmed.is_empty() {
+            split_at = offset + raw_line.len();
+        }
+        offset += raw_line.len();
+    }
+    if split_at == 0 || split_at >= input.len() {
+        return ("", input);
+    }
+    (&input[..split_at], &input[split_at..])
+}
+
+fn cached_static_markdown(input: &str) -> Arc<Vec<MdNode>> {
+    let key = (input.len(), fnv1a_64(input.as_bytes()));
+    if let Some(hit) = MD_CACHE.with(|cache| cache.borrow().get(key, input)) {
+        return hit;
+    }
+    let parsed = Arc::new(parse_markdown(input));
+    MD_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .insert(key, input.to_owned(), Arc::clone(&parsed));
+    });
+    parsed
 }
 
 fn cached_markdown(input: &str, live: bool) -> Arc<Vec<MdNode>> {
@@ -83,24 +124,23 @@ fn cached_markdown(input: &str, live: bool) -> Arc<Vec<MdNode>> {
         }) {
             return hit;
         }
-        let parsed = Arc::new(parse_markdown(input));
+        let (stable_prefix, tail) = split_stable_markdown_prefix(input);
+        let parsed = if stable_prefix.is_empty() {
+            Arc::new(parse_markdown(input))
+        } else {
+            let prefix_nodes = cached_static_markdown(stable_prefix);
+            let mut combined = Vec::with_capacity(prefix_nodes.len() + 8);
+            combined.extend(prefix_nodes.iter().cloned());
+            combined.extend(parse_markdown(tail));
+            Arc::new(combined)
+        };
         LIVE_MD_CACHE.with(|cell| {
             *cell.borrow_mut() = Some((input.to_owned(), Arc::clone(&parsed)));
         });
         return parsed;
     }
 
-    let key = (input.len(), fnv1a_64(input.as_bytes()));
-    if let Some(hit) = MD_CACHE.with(|cache| cache.borrow().get(key, input)) {
-        return hit;
-    }
-    let parsed = Arc::new(parse_markdown(input));
-    MD_CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .insert(key, input.to_owned(), Arc::clone(&parsed));
-    });
-    parsed
+    cached_static_markdown(input)
 }
 
 pub fn cached_image_exists(path: &str) -> bool {
@@ -491,6 +531,9 @@ fn parse_bare_url(input: &str) -> Option<(&str, usize)> {
 }
 
 fn tokenize_code(code: &str, lang: &str) -> Vec<CodeToken> {
+    if code.len() > MAX_HIGHLIGHT_CODE_BYTES {
+        return Vec::new();
+    }
     let lang_l = lang.to_ascii_lowercase();
     let hash_comments = matches!(
         lang_l.as_str(),
@@ -777,7 +820,7 @@ fn render_code_block(
 ) -> AnyElement {
     let copy_key = format!("copy-code-{block_uid}-{idx}");
     let copied = is_copied_flash_active(&copy_key);
-    let copy_payload = code.to_string();
+    let copy_payload = code.clone();
     let copy_label = if copied {
         tr(lang, "Kopiert")
     } else {
@@ -865,7 +908,9 @@ fn render_code_block(
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.hover).text_color(theme.text))
                         .on_click(move |_ev, window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_payload.clone()));
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copy_payload.to_string(),
+                            ));
                             mark_copied_flash(copy_key_click.clone());
                             window.refresh();
                             window
@@ -1391,5 +1436,18 @@ mod tests {
         assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Italic));
         assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Strike));
         assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Code));
+    }
+
+    #[test]
+    fn splits_streaming_markdown_only_outside_code_fences() {
+        let closed = "Absatz 1.\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\nAbsatz 2 tippt";
+        let (prefix, tail) = split_stable_markdown_prefix(closed);
+        assert!(prefix.ends_with("```\n\n"));
+        assert_eq!(tail, "Absatz 2 tippt");
+
+        let open_fence = "Absatz 1.\n\n```rust\nfn a() {}\n\nfn b()";
+        let (prefix2, tail2) = split_stable_markdown_prefix(open_fence);
+        assert_eq!(prefix2, "Absatz 1.\n\n");
+        assert!(tail2.starts_with("```rust"));
     }
 }

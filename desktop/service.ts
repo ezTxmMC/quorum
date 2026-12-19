@@ -67,7 +67,28 @@ const keyFor = async (id: string) => keys.get(id) ?? process.env['QUORUM_API_KEY
 configureApi(() => data.settings.apiConnections ?? [], keyFor);
 configureAcp(() => data.settings.acpAgents ?? []);
 setOllamaSettings(() => data.settings.ollama ?? {});
-const send = (value: unknown) => process.stdout.write(JSON.stringify(value) + '\n');
+let shuttingDown = false;
+const send = (value: unknown) => {
+  if (shuttingDown || process.stdout.destroyed || !process.stdout.writable) {
+    return;
+  }
+  try {
+    process.stdout.write(JSON.stringify(value) + '\n');
+  } catch {
+    // Parent pipe closed during shutdown.
+  }
+};
+process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+  if (error?.code === 'EPIPE') {
+    shuttingDown = true;
+  }
+});
+process.on('uncaughtException', (error) => {
+  event('service:error', { message: error instanceof Error ? error.message : String(error) });
+});
+process.on('unhandledRejection', (reason) => {
+  event('service:error', { message: reason instanceof Error ? reason.message : String(reason) });
+});
 const event = (channel: string, payload?: unknown) => { send({ channel, payload: payload ?? null }); };
 const terminal = { isDestroyed: () => false, send: event };
 const documents = new DocumentService();
@@ -418,7 +439,10 @@ lines.on('line', (line) => {
   })().catch((error) => send({ id, error: String(error) }));
 });
 lines.on('close', () => {
+  shuttingDown = true;
   host.dispose();
   killAllTerminals();
+  const forceExit = setTimeout(() => process.exit(0), 1500);
+  forceExit.unref();
   void Promise.allSettled([shutdownOllama(), remoteHost.dispose()]).finally(() => process.exit(0));
 });

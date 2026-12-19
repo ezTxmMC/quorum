@@ -1,12 +1,110 @@
-use crate::theme::TuiTheme;
+use crate::theme::{ThemeMode, TuiTheme};
 use ratatui::{
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use unicode_width::UnicodeWidthStr;
+
+const MAX_CLI_MD_CACHE: usize = 512;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CliMdKey {
+    width: usize,
+    dark: bool,
+    accent: u32,
+    len: usize,
+    hash: u64,
+}
+
+struct BoundedCliMdCache {
+    map: HashMap<CliMdKey, (String, Vec<Line<'static>>)>,
+    order: VecDeque<CliMdKey>,
+}
+
+impl BoundedCliMdCache {
+    fn new() -> Self {
+        Self {
+            map: HashMap::with_capacity(64),
+            order: VecDeque::with_capacity(64),
+        }
+    }
+
+    fn get(&self, key: CliMdKey, input: &str) -> Option<Vec<Line<'static>>> {
+        let (stored, lines) = self.map.get(&key)?;
+        if stored == input {
+            return Some(lines.clone());
+        }
+        None
+    }
+
+    fn insert(&mut self, key: CliMdKey, input: String, lines: Vec<Line<'static>>) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.map.entry(key) {
+            entry.insert((input, lines));
+            return;
+        }
+        if self.order.len() >= MAX_CLI_MD_CACHE
+            && let Some(evicted) = self.order.pop_front()
+        {
+            self.map.remove(&evicted);
+        }
+        self.order.push_back(key);
+        self.map.insert(key, (input, lines));
+    }
+}
+
+thread_local! {
+    static CLI_MD_CACHE: RefCell<BoundedCliMdCache> = RefCell::new(BoundedCliMdCache::new());
+}
+
+fn color_key(color: Color) -> u32 {
+    match color {
+        Color::Rgb(r, g, b) => (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        _ => 0,
+    }
+}
+
+fn fnv1a_64_fast(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        hash ^= u64::from_ne_bytes(chunk);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    for &b in remainder {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
 
 pub fn render_markdown_lines(text: &str, max_width: usize, theme: &TuiTheme) -> Vec<Line<'static>> {
     let width = max_width.max(16);
+    let key = CliMdKey {
+        width,
+        dark: theme.mode == ThemeMode::Dark,
+        accent: color_key(theme.accent),
+        len: text.len(),
+        hash: fnv1a_64_fast(text.as_bytes()),
+    };
+    if let Some(hit) = CLI_MD_CACHE.with(|cache| cache.borrow().get(key, text)) {
+        return hit;
+    }
+    let rendered = render_markdown_lines_uncached(text, width, theme);
+    CLI_MD_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .insert(key, text.to_owned(), rendered.clone());
+    });
+    rendered
+}
+
+fn render_markdown_lines_uncached(
+    text: &str,
+    width: usize,
+    theme: &TuiTheme,
+) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
     let mut i = 0;

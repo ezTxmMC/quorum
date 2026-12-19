@@ -375,8 +375,8 @@ impl Render for PopoutTerminalWindow {
         let active_id = active_tab.map(|t| t.id.clone());
         let active_exited = active_tab.is_some_and(|t| t.exited);
         let lines = active_tab
-            .map(|t| t.buffer.visible_lines(max_visible))
-            .unwrap_or_default();
+            .map(|t| t.buffer.visible_lines_cached(max_visible))
+            .unwrap_or_else(|| Arc::new(Vec::new()));
 
         let measurer = build_grid_measurer(
             font.clone(),

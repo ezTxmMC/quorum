@@ -26,8 +26,41 @@ use gpui::{
     ScrollEvent, SharedString, div, point, prelude::*, px, relative,
 };
 use quorum_core::goal::{GoalState, GoalStatus};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
-const DEFAULT_VISIBLE_MESSAGES: usize = 50;
+const DEFAULT_VISIBLE_MESSAGES: usize = 30;
+
+thread_local! {
+    static CHAT_TOKEN_CACHE: RefCell<HashMap<String, (u64, usize, u64)>> =
+        RefCell::new(HashMap::with_capacity(32));
+}
+
+fn cached_session_tokens(session: &crate::state::models::ChatSession) -> u64 {
+    let key_meta = (session.updated_at, session.messages.len());
+    if let Some(hit) = CHAT_TOKEN_CACHE.with(|cell| {
+        cell.borrow()
+            .get(&session.id)
+            .filter(|(u, len, _)| (*u, *len) == key_meta)
+            .map(|(_, _, tok)| *tok)
+    }) {
+        return hit;
+    }
+    let total: u64 = session
+        .messages
+        .iter()
+        .filter_map(|m| m.usage.as_ref())
+        .map(|u| u.input_tokens.unwrap_or(0) + u.output_tokens.unwrap_or(0))
+        .sum();
+    CHAT_TOKEN_CACHE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if map.len() >= 256 {
+            map.clear();
+        }
+        map.insert(session.id.clone(), (key_meta.0, key_meta.1, total));
+    });
+    total
+}
 
 struct ComposerMeta {
     session_id: String,
@@ -160,12 +193,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     let text_only = matches!(provider.as_str(), "ollama" | "local" | "api");
     let can_send = app.composer_has_text || !app.attachments.is_empty();
 
-    let chat_tokens: u64 = session
-        .messages
-        .iter()
-        .filter_map(|m| m.usage.as_ref())
-        .map(|u| u.input_tokens.unwrap_or(0) + u.output_tokens.unwrap_or(0))
-        .sum();
+    let chat_tokens = cached_session_tokens(session);
 
     let composer_meta = ComposerMeta {
         session_id: session_id.clone(),

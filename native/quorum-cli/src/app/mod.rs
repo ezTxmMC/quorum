@@ -463,8 +463,10 @@ impl QuorumTuiApp {
         self.last_save = Instant::now();
     }
 
-    fn pump_channels(&mut self) {
+    fn pump_channels(&mut self) -> bool {
+        let mut changed = false;
         while let Ok(ev) = self.backend_rx.try_recv() {
+            changed = true;
             match ev.channel.as_str() {
                 "hub:batch" => self.handle_hub_batch(&ev.payload),
                 "hub:event" => self.handle_hub_event(&ev.payload),
@@ -480,10 +482,12 @@ impl QuorumTuiApp {
         }
 
         while let Ok(ev) = self.remote_rx.try_recv() {
+            changed = true;
             self.handle_remote_client_event(ev);
         }
 
         while let Ok(res) = self.action_rx.try_recv() {
+            changed = true;
             match res {
                 AsyncResult::ProviderStatus(st) => {
                     self.statuses.insert(st.id.clone(), st);
@@ -595,6 +599,7 @@ impl QuorumTuiApp {
                 }
             }
         }
+        changed
     }
 
     fn handle_workflow_event(&mut self, payload: &Value) {
@@ -616,27 +621,39 @@ impl QuorumTuiApp {
         }
     }
 
-    fn advance_animations(&mut self) {
-        self.tick = self.tick.wrapping_add(1);
-        self.view_anim_ticks = self.view_anim_ticks.saturating_add(1);
+    fn advance_animations(&mut self) -> bool {
+        let mut animated = self.needs_fast_tick();
+        if animated {
+            self.tick = self.tick.wrapping_add(1);
+            self.view_anim_ticks = self.view_anim_ticks.saturating_add(1);
+        }
 
         let step = 0.34_f32;
         if (self.sidebar_anim_width - self.sidebar_target_w).abs() < 0.4 {
-            self.sidebar_anim_width = self.sidebar_target_w;
+            if (self.sidebar_anim_width - self.sidebar_target_w).abs() > f32::EPSILON {
+                self.sidebar_anim_width = self.sidebar_target_w;
+                animated = true;
+            }
         } else {
             self.sidebar_anim_width += (self.sidebar_target_w - self.sidebar_anim_width) * step;
+            animated = true;
         }
 
         if (self.dock_anim_width - self.dock_target_w).abs() < 0.4 {
-            self.dock_anim_width = self.dock_target_w;
+            if (self.dock_anim_width - self.dock_target_w).abs() > f32::EPSILON {
+                self.dock_anim_width = self.dock_target_w;
+                animated = true;
+            }
         } else {
             self.dock_anim_width += (self.dock_target_w - self.dock_anim_width) * step;
+            animated = true;
         }
 
         if let Some(toast) = &self.toast
             && Instant::now() >= toast.expires_at
         {
             self.toast = None;
+            animated = true;
         }
 
         if self.dirty_profile && self.last_save.elapsed() >= Duration::from_secs(2) {
@@ -649,6 +666,7 @@ impl QuorumTuiApp {
             self.last_remote_push = Instant::now();
             self.push_remote_snapshot();
         }
+        animated
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
@@ -1121,27 +1139,51 @@ impl Drop for TerminalGuard {
 pub fn run_tui(cfg: &CliConfig) -> io::Result<i32> {
     let mut guard = TerminalGuard::enter()?;
     let mut app = QuorumTuiApp::new(cfg);
+    let mut needs_redraw = true;
 
     while !app.should_quit {
-        app.pump_channels();
-        app.advance_animations();
-        guard.terminal.draw(|frame| render_app(frame, &mut app))?;
+        if app.pump_channels() {
+            needs_redraw = true;
+        }
+        if app.advance_animations() {
+            needs_redraw = true;
+        }
+        if needs_redraw {
+            guard.terminal.draw(|frame| render_app(frame, &mut app))?;
+            needs_redraw = false;
+        }
 
         let poll_ms = if app.needs_fast_tick() { 33 } else { 110 };
         if event::poll(Duration::from_millis(poll_ms))? {
-            match event::read()? {
-                Event::Key(key) => app.handle_key(key),
-                Event::Mouse(mouse) => app.handle_mouse(mouse),
-                Event::Paste(text) => {
-                    if app.view == ActiveView::Chat
-                        && app.focus == FocusArea::Composer
-                        && app.overlay.is_none()
-                    {
-                        app.composer.insert_str(&text);
+            let mut processed = 0usize;
+            loop {
+                match event::read()? {
+                    Event::Key(key) => {
+                        app.handle_key(key);
+                        needs_redraw = true;
                     }
+                    Event::Mouse(mouse) => {
+                        app.handle_mouse(mouse);
+                        needs_redraw = true;
+                    }
+                    Event::Paste(text) => {
+                        if app.view == ActiveView::Chat
+                            && app.focus == FocusArea::Composer
+                            && app.overlay.is_none()
+                        {
+                            app.composer.insert_str(&text);
+                            needs_redraw = true;
+                        }
+                    }
+                    Event::Resize(_, _) => {
+                        needs_redraw = true;
+                    }
+                    _ => {}
                 }
-                Event::Resize(_, _) => {}
-                _ => {}
+                processed += 1;
+                if app.should_quit || processed >= 64 || !event::poll(Duration::ZERO)? {
+                    break;
+                }
             }
         }
     }

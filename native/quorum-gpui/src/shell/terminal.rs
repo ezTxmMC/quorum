@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 pub(super) struct TerminalViewportProps<'a> {
     pub scroll_id: &'static str,
     pub scroll_handle: &'a ScrollHandle,
-    pub lines: Vec<StyledLine>,
+    pub lines: Arc<Vec<StyledLine>>,
     pub term_theme: &'a ResolvedTermTheme,
     pub font: &'a Font,
     pub font_size: f32,
@@ -82,9 +82,9 @@ pub fn render_terminal_drawer(
     let active_exited = active_tab.is_some_and(|t| t.exited);
     let active_exit_code = active_tab.and_then(|t| t.exit_code);
     let focused = app.terminal_focus.is_focused(window);
-    let lines: Vec<StyledLine> = active_tab
-        .map(|tab| tab.buffer.visible_lines(max_visible))
-        .unwrap_or_default();
+    let lines: Arc<Vec<StyledLine>> = active_tab
+        .map(|tab| tab.buffer.visible_lines_cached(max_visible))
+        .unwrap_or_else(|| Arc::new(Vec::new()));
 
     let measurer = build_grid_measurer(
         font.clone(),
@@ -677,9 +677,9 @@ pub(super) fn render_terminal_viewport(props: TerminalViewportProps<'_>) -> AnyE
         .text_color(props.term_theme.fg)
         .flex()
         .flex_col()
-        .children(props.lines.into_iter().map(|line| {
+        .children(props.lines.iter().map(|line| {
             render_styled_line(
-                &line,
+                line,
                 props.term_theme,
                 props.focused,
                 props.cursor_style,

@@ -919,22 +919,54 @@ impl QuorumApp {
 
     fn start_backend_listener(&self, rx: EventReceiver<BackendEvent>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            let mut last_notify = Instant::now() - Duration::from_millis(32);
+            let mut pending_notify = false;
             while let Some(batch) = rx.recv_batch().await {
+                let mut immediate = false;
+                let mut any_dirty = false;
                 let alive = this
                     .update(cx, |app, cx| {
-                        let mut any_dirty = false;
                         for ev in batch {
+                            let is_stream = matches!(
+                                ev.channel.as_str(),
+                                "term:data" | "hub:batch" | "chat:event"
+                            ) && !event_marks_completion(&ev.payload);
                             if app.handle_backend_event(ev, cx) {
                                 any_dirty = true;
+                                if !is_stream {
+                                    immediate = true;
+                                }
                             }
                         }
-                        if any_dirty {
+                        if any_dirty
+                            && (immediate || last_notify.elapsed() >= Duration::from_millis(16))
+                        {
+                            last_notify = Instant::now();
+                            pending_notify = false;
                             cx.notify();
+                        } else if any_dirty {
+                            pending_notify = true;
                         }
                     })
                     .is_ok();
                 if !alive {
                     break;
+                }
+                if pending_notify {
+                    let wait = Duration::from_millis(16).saturating_sub(last_notify.elapsed());
+                    if !wait.is_zero() {
+                        cx.background_executor().timer(wait).await;
+                    }
+                    let ok = this
+                        .update(cx, |_app, cx| {
+                            last_notify = Instant::now();
+                            pending_notify = false;
+                            cx.notify();
+                        })
+                        .is_ok();
+                    if !ok {
+                        break;
+                    }
                 }
             }
         })
@@ -943,12 +975,18 @@ impl QuorumApp {
 
     fn start_remote_listener(&self, rx: EventReceiver<RemoteClientEvent>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            let mut last_notify = Instant::now() - Duration::from_millis(32);
             while let Some(batch) = rx.recv_batch().await {
+                let wait = Duration::from_millis(16).saturating_sub(last_notify.elapsed());
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
                 let alive = this
                     .update(cx, |app, cx| {
                         for ev in batch {
                             app.handle_remote_client_event(ev);
                         }
+                        last_notify = Instant::now();
                         cx.notify();
                     })
                     .is_ok();
@@ -1382,6 +1420,15 @@ impl QuorumApp {
                 }
                 false
             }
+            "service:error" => {
+                if let Some(msg) = ev.payload["message"].as_str()
+                    && !msg.trim().is_empty()
+                {
+                    self.set_toast_tone(format!("Backend-Hinweis: {msg}"), ToastTone::Warn, cx);
+                    return true;
+                }
+                false
+            }
             _ => false,
         }
     }
@@ -1641,6 +1688,7 @@ impl QuorumApp {
             || self.mode_popover_open
             || self.effort_popover_open
             || self.usage_popover_open
+            || self.goal_popover_open
             || self.terminal_shell_menu_open
             || self.panels_menu_open
             || self.sidebar_view_menu_open
@@ -1735,6 +1783,7 @@ impl Render for QuorumApp {
                     || self.mode_popover_open
                     || self.effort_popover_open
                     || self.usage_popover_open
+                    || self.goal_popover_open
                     || self.terminal_shell_menu_open
             }
             Route::ThreeD if self.threed.active.is_some() || self.threed.show_demo_viewport => {
@@ -1767,6 +1816,7 @@ impl Render for QuorumApp {
                     if this.sidebar_resizing || this.terminal_resizing {
                         this.sidebar_resizing = false;
                         this.terminal_resizing = false;
+                        this.store.mark_dirty();
                         cx.notify();
                     }
                     this.threed.drag = None;
@@ -1778,6 +1828,7 @@ impl Render for QuorumApp {
                     if this.sidebar_resizing || this.terminal_resizing {
                         this.sidebar_resizing = false;
                         this.terminal_resizing = false;
+                        this.store.mark_dirty();
                         cx.notify();
                     }
                     this.threed.drag = None;
@@ -1809,7 +1860,6 @@ impl Render for QuorumApp {
                             this.sidebar_width = ((rel_x / scale) - 12.0).clamp(220.0, max_w);
                             this.sidebar_resizing = true;
                             this.store.data.settings.sidebar_width = Some(this.sidebar_width);
-                            this.store.mark_dirty();
                             cx.notify();
                         },
                     ))
@@ -1846,7 +1896,6 @@ impl Render for QuorumApp {
                                     this.terminal_resizing = true;
                                     this.store.data.settings.terminal_height =
                                         Some(this.terminal_height);
-                                    this.store.mark_dirty();
                                     cx.notify();
                                 },
                             ))
@@ -1937,6 +1986,20 @@ impl Render for QuorumApp {
 
         frame::wrap_window_frame(&theme, window, content.into_any_element())
     }
+}
+
+fn event_marks_completion(payload: &Value) -> bool {
+    if let Some(arr) = payload.as_array() {
+        return arr
+            .iter()
+            .any(|item| item["event"]["type"].as_str() == Some("done"));
+    }
+    if let Some(events) = payload["events"].as_array() {
+        return events.iter().any(|item| {
+            item["event"]["type"].as_str() == Some("done") || item["type"].as_str() == Some("done")
+        });
+    }
+    payload["event"]["type"].as_str() == Some("done")
 }
 
 fn format_wf_event_summary(payload: &Value) -> String {
