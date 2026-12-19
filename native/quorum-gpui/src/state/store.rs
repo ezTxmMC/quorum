@@ -9,10 +9,13 @@ use crate::state::models::{
 };
 use crate::ui::ansi::AnsiTerminalBuffer;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+type CachedAgentsEntry = (String, u64, usize, Arc<quorum_core::agents::AgentsSummary>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -177,6 +180,7 @@ pub struct AppStore {
     pub remote_rev: u64,
     pub pending_ack_runs: Vec<(String, String, String)>,
     pub profile_read_only: bool,
+    agents_cache: RefCell<Option<CachedAgentsEntry>>,
 }
 
 impl AppStore {
@@ -233,6 +237,7 @@ impl AppStore {
             remote_rev: 1,
             pending_ack_runs: Vec::new(),
             profile_read_only: false,
+            agents_cache: RefCell::new(None),
         }
     }
 
@@ -974,57 +979,31 @@ impl AppStore {
         self.mark_sessions_dirty();
     }
 
-    pub fn active_session_agents(&self) -> quorum_core::agents::AgentsSummary {
+    pub fn active_session_agents(&self) -> Arc<quorum_core::agents::AgentsSummary> {
         let Some(session) = self.active_session() else {
-            return quorum_core::agents::AgentsSummary::default();
+            return Arc::new(quorum_core::agents::AgentsSummary::default());
         };
+        let rev = self.sessions_rev;
+        let runs_len = self.runs.len();
+        if let Ok(guard) = self.agents_cache.try_borrow()
+            && let Some((ref sid, cached_rev, cached_runs, ref summary)) = *guard
+            && sid == &session.id
+            && cached_rev == rev
+            && cached_runs == runs_len
+        {
+            return Arc::clone(summary);
+        }
         let live_ids: HashSet<&str> = self
             .runs
             .values()
             .filter(|r| r.session_id == session.id)
             .map(|r| r.message_id.as_str())
             .collect();
-        let msg_refs: Vec<quorum_core::agents::AgentMessageRef<'_>> = session
-            .messages
-            .iter()
-            .map(|m| {
-                let items = m
-                    .blocks
-                    .iter()
-                    .filter_map(|b| match b {
-                        Block::Tool {
-                            id,
-                            name,
-                            input,
-                            output,
-                            running,
-                            is_error,
-                            parent_id,
-                            ..
-                        } => Some(quorum_core::agents::MessageItem::Tool(
-                            quorum_core::agents::ToolInputBlock {
-                                id: id.as_str(),
-                                name: name.as_str(),
-                                input,
-                                output: output.as_deref(),
-                                running: running.unwrap_or(false),
-                                is_error: is_error.unwrap_or(false),
-                                parent_id: parent_id.as_deref(),
-                            },
-                        )),
-                        Block::Text { text } | Block::Inject { text } => {
-                            Some(quorum_core::agents::MessageItem::Text(text.as_str()))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                quorum_core::agents::AgentMessageRef {
-                    id: m.id.as_str(),
-                    items,
-                }
-            })
-            .collect();
-        quorum_core::agents::detect_agents(&msg_refs, &live_ids)
+        let computed = Arc::new(detect_session_agents(session, &live_ids));
+        if let Ok(mut guard) = self.agents_cache.try_borrow_mut() {
+            *guard = Some((session.id.clone(), rev, runs_len, Arc::clone(&computed)));
+        }
+        computed
     }
 
     pub fn remote_snapshot_inputs(&self) -> RemoteSnapshotInputs {
@@ -1168,6 +1147,105 @@ impl AppStore {
             host_settings,
         }
     }
+}
+
+fn detect_session_agents(
+    session: &ChatSession,
+    live_ids: &HashSet<&str>,
+) -> quorum_core::agents::AgentsSummary {
+    let msg_refs: Vec<quorum_core::agents::AgentMessageRef<'_>> = session
+        .messages
+        .iter()
+        .map(|m| {
+            let items = m
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Tool {
+                        id,
+                        name,
+                        input,
+                        output,
+                        running,
+                        is_error,
+                        parent_id,
+                        ..
+                    } => Some(quorum_core::agents::MessageItem::Tool(
+                        quorum_core::agents::ToolInputBlock {
+                            id: id.as_str(),
+                            name: name.as_str(),
+                            input,
+                            output: output.as_deref(),
+                            running: running.unwrap_or(false),
+                            is_error: is_error.unwrap_or(false),
+                            parent_id: parent_id.as_deref(),
+                        },
+                    )),
+                    Block::Text { text } | Block::Inject { text } => {
+                        Some(quorum_core::agents::MessageItem::Text(text.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            quorum_core::agents::AgentMessageRef {
+                id: m.id.as_str(),
+                items,
+            }
+        })
+        .collect();
+    quorum_core::agents::detect_agents(&msg_refs, live_ids)
+}
+
+fn project_remote_agents_summary(session: &ChatSession, running: bool) -> Option<Value> {
+    if session.messages.is_empty() {
+        return None;
+    }
+    let mut live_ids: HashSet<&str> = HashSet::new();
+    if running && let Some(last) = session.messages.last() {
+        live_ids.insert(last.id.as_str());
+    }
+    let summary = detect_session_agents(session, &live_ids);
+    if !summary.has_agents_or_swarm() {
+        return None;
+    }
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(ref swarm) = summary.swarm {
+        for w in &swarm.workers {
+            items.push(json!({
+                "name": w.roster_name.as_deref().unwrap_or(&w.title),
+                "kind": "swarm",
+                "status": w.status.label_de(),
+                "active": w.status.is_active(),
+                "waiting": w.status == quorum_core::agents::AgentStatus::Waiting,
+                "model": w.model,
+                "activity": w.activity,
+            }));
+        }
+    }
+    for a in &summary.agents {
+        let kind = match a.kind {
+            quorum_core::agents::AgentKind::SwarmWorker => "swarm",
+            quorum_core::agents::AgentKind::Subagent => "subagent",
+            quorum_core::agents::AgentKind::Workflow => "workflow",
+            quorum_core::agents::AgentKind::Agent => "agent",
+        };
+        items.push(json!({
+            "name": a.title,
+            "kind": kind,
+            "status": a.status.label_de(),
+            "active": a.status.is_active(),
+            "waiting": a.status == quorum_core::agents::AgentStatus::Waiting,
+            "model": a.model,
+            "activity": a.activity,
+        }));
+    }
+    Some(json!({
+        "activeCount": summary.active_count,
+        "waitingCount": summary.waiting_count,
+        "totalCount": summary.total_agent_count(),
+        "swarmTitle": summary.swarm.as_ref().and_then(|s| s.title.clone()),
+        "items": items,
+    }))
 }
 
 fn is_image_path(path: &str) -> bool {
@@ -1317,6 +1395,11 @@ impl RemoteSnapshotInputs {
             } else {
                 None
             };
+            let agents_summary = if self.detail_ids.contains(&s.id) || running {
+                project_remote_agents_summary(s, running)
+            } else {
+                None
+            };
             sessions.push(json!({
                 "id": s.id,
                 "title": s.title,
@@ -1332,6 +1415,7 @@ impl RemoteSnapshotInputs {
                 "permissionMode": crate::state::catalog::current_mode_id(&s.provider, &s.options),
                 "systemPrompt": s.options.system_prompt,
                 "goal": goal_json,
+                "agentsSummary": agents_summary,
                 "pinned": s.pinned.unwrap_or(false),
                 "updatedAt": s.updated_at,
                 "createdAt": s.created_at,

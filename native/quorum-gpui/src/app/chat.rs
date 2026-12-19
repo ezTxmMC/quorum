@@ -1567,6 +1567,81 @@ impl QuorumApp {
         })
         .detach();
     }
+
+    pub fn mention_agent_in_composer(&mut self, handle: &str, cx: &mut Context<Self>) {
+        let cleaned = handle.trim().trim_start_matches('@');
+        if cleaned.is_empty() {
+            return;
+        }
+        let prefix = format!("@{cleaned} ");
+        let current = self.composer.read(cx).text().to_owned();
+        let next = if current.trim_start().starts_with(&prefix) {
+            current
+        } else if current.trim().is_empty() {
+            prefix
+        } else {
+            format!("{prefix}{current}")
+        };
+        self.composer_has_text = true;
+        self.composer_char_count = next.chars().count();
+        self.composer
+            .update(cx, |input, cx| input.set_text(next, cx));
+        self.pending_composer_focus = true;
+        cx.notify();
+    }
+
+    pub fn stop_specific_agent(&mut self, handle: &str, is_swarm: bool, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        if is_swarm {
+            let cleaned = handle.trim().trim_start_matches('@');
+            if cleaned.is_empty() {
+                return;
+            }
+            let instruction = format!(
+                "Beende bitte den Swarm-Worker @{cleaned} (swarm action=\"kill\", name=\"{cleaned}\")."
+            );
+            self.send_to_session(&sid, instruction, Vec::new(), cx);
+            self.set_toast_tone(
+                format!("Stopp-Anweisung für @{cleaned} gesendet."),
+                ToastTone::Info,
+                cx,
+            );
+            return;
+        }
+        if let Some(run_id) = self.store.active_run_id(&sid) {
+            self.stop_run(&run_id, cx);
+            return;
+        }
+        let cleaned = handle.trim();
+        if !cleaned.is_empty() {
+            let instruction = format!("Stoppe bitte den Subagenten {cleaned}.");
+            self.send_to_session(&sid, instruction, Vec::new(), cx);
+            self.set_toast_tone("Stopp-Anweisung gesendet.", ToastTone::Info, cx);
+        }
+    }
+
+    pub fn request_swarm_status(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        self.send_to_session(
+            &sid,
+            "Prüfe kurz den aktuellen Swarm-Status (swarm action=\"status\").".to_owned(),
+            Vec::new(),
+            cx,
+        );
+        self.set_toast_tone("Swarm-Status angefragt.", ToastTone::Info, cx);
+    }
+
+    pub fn copy_agent_text(&mut self, text: &str, label: &str, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        self.set_toast_tone(format!("{label} kopiert."), ToastTone::Ok, cx);
+    }
 }
 
 /// Returns indices of messages in `session` whose text, thinking or tool content matches `query`.

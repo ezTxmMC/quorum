@@ -15,12 +15,29 @@ pub struct SlashSuggestion {
     pub desc: String,
 }
 
-pub fn builtin_slash_commands() -> [(&'static str, &'static str); 13] {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtMentionKind {
+    SwarmWorker,
+    Subagent,
+    File,
+}
+
+#[derive(Clone, Debug)]
+pub struct AtMentionItem {
+    pub value: String,
+    pub label: String,
+    pub kind: AtMentionKind,
+    pub hint: Option<String>,
+}
+
+pub fn builtin_slash_commands() -> [(&'static str, &'static str); 15] {
     [
         (
             "/goal",
             "Zielmodus: arbeitet bis das genaue Ziel erreicht ist",
         ),
+        ("/agents", "Agenten- & Swarm-Dock umschalten (Ctrl+Shift+A)"),
+        ("/swarm", "Swarm- & Agenten-Übersicht öffnen"),
         ("/new", "Neuen Chat starten"),
         ("/fork", "Aktiven Chat in neuem Tab duplizieren"),
         ("/copy", "Letzte KI-Antwort in die Zwischenablage kopieren"),
@@ -168,6 +185,79 @@ impl QuorumApp {
         .detach();
     }
 
+    pub fn at_mention_items(&self) -> Vec<AtMentionItem> {
+        if !self.composer_at_open {
+            return Vec::new();
+        }
+        let needle = self.composer_at_query.trim().to_ascii_lowercase();
+        let mut out: Vec<AtMentionItem> = Vec::new();
+        let summary = self.store.active_session_agents();
+
+        if let Some(ref swarm) = summary.swarm {
+            for worker in &swarm.workers {
+                let Some(ref roster) = worker.roster_name else {
+                    continue;
+                };
+                if !needle.is_empty() && !roster.to_ascii_lowercase().contains(&needle) {
+                    continue;
+                }
+                if out
+                    .iter()
+                    .any(|item| item.value.eq_ignore_ascii_case(roster))
+                {
+                    continue;
+                }
+                let hint = match &worker.model {
+                    Some(m) => format!("{} · {m}", worker.status.label_de()),
+                    None => worker.status.label_de().to_owned(),
+                };
+                out.push(AtMentionItem {
+                    value: roster.clone(),
+                    label: format!("@{roster}"),
+                    kind: AtMentionKind::SwarmWorker,
+                    hint: Some(hint),
+                });
+            }
+        }
+
+        for agent in &summary.agents {
+            let Some(ref handle) = agent.roster_name else {
+                continue;
+            };
+            if handle.contains(' ') {
+                continue;
+            }
+            if !needle.is_empty() && !handle.to_ascii_lowercase().contains(&needle) {
+                continue;
+            }
+            if out
+                .iter()
+                .any(|item| item.value.eq_ignore_ascii_case(handle))
+            {
+                continue;
+            }
+            out.push(AtMentionItem {
+                value: handle.clone(),
+                label: format!("@{handle}"),
+                kind: AtMentionKind::Subagent,
+                hint: Some(agent.status.label_de().to_owned()),
+            });
+        }
+
+        for file in &self.composer_at_files {
+            if out.len() >= 12 {
+                break;
+            }
+            out.push(AtMentionItem {
+                value: file.clone(),
+                label: file.clone(),
+                kind: AtMentionKind::File,
+                hint: None,
+            });
+        }
+        out
+    }
+
     pub fn intercept_composer_key(
         &mut self,
         event: &KeyDownEvent,
@@ -210,8 +300,9 @@ impl QuorumApp {
             }
         }
 
-        if self.composer_at_open && !self.composer_at_files.is_empty() {
-            let count = self.composer_at_files.len();
+        let at_items = self.at_mention_items();
+        if !at_items.is_empty() {
+            let count = at_items.len();
             match key.as_str() {
                 "up" => {
                     self.composer_at_idx =
@@ -225,8 +316,9 @@ impl QuorumApp {
                     return true;
                 }
                 "tab" | "enter" if !mods.shift => {
-                    if let Some(file) = self.composer_at_files.get(self.composer_at_idx).cloned() {
-                        self.apply_at_suggestion_deferred(file, window, cx);
+                    let safe_idx = self.composer_at_idx.min(count.saturating_sub(1));
+                    if let Some(item) = at_items.get(safe_idx) {
+                        self.apply_at_suggestion_deferred(item.value.clone(), window, cx);
                         return true;
                     }
                 }
@@ -452,6 +544,10 @@ impl QuorumApp {
             }
             "/new" => {
                 self.new_chat(None, None, cx);
+                Some(true)
+            }
+            "/agents" | "/swarm" => {
+                self.toggle_dock(DockPanel::Agents, cx);
                 Some(true)
             }
             "/fork" => {

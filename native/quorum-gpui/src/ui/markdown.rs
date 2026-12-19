@@ -1361,21 +1361,29 @@ pub fn render_block(
         }
         Block::Tool {
             name,
+            input,
             running,
             is_error,
             ..
         } => {
-            if !live && !running.unwrap_or(false) {
-                return div().into_any_element();
-            }
             let is_running = running.unwrap_or(false);
             let failed = is_error.unwrap_or(false);
+            let agent_pill = format_inline_agent_pill(name, input);
+            if !live && !is_running && agent_pill.is_none() {
+                return div().into_any_element();
+            }
             let tone = if is_running {
                 theme.accent
             } else if failed {
                 theme.bad
+            } else if agent_pill.is_some() {
+                theme.accent
             } else {
                 theme.ok
+            };
+            let (pill_icon, label, subtitle) = match agent_pill {
+                Some((ico, lbl, sub)) => (Some(ico), lbl, sub),
+                None => (None, name.clone(), None),
             };
             div()
                 .flex()
@@ -1384,9 +1392,17 @@ pub fn render_block(
                 .px(em(10.0))
                 .py(em(5.0))
                 .rounded(theme.radius_sm)
-                .bg(with_alpha(theme.surface, 0.6))
+                .bg(if pill_icon.is_some() {
+                    with_alpha(theme.surface, 0.85)
+                } else {
+                    with_alpha(theme.surface, 0.6)
+                })
                 .border_1()
-                .border_color(theme.border)
+                .border_color(if is_running {
+                    with_alpha(theme.accent, 0.4)
+                } else {
+                    theme.border
+                })
                 .child(if is_running {
                     spinning_icon(
                         SharedString::from(format!("tool-spin-{block_key}")),
@@ -1395,6 +1411,8 @@ pub fn render_block(
                         tone,
                     )
                     .into_any_element()
+                } else if let Some(ico) = pill_icon {
+                    icon(ico, 13.0, if failed { theme.bad } else { theme.accent })
                 } else {
                     icon(
                         if failed {
@@ -1408,11 +1426,33 @@ pub fn render_block(
                 })
                 .child(
                     div()
-                        .font_family("JetBrains Mono")
+                        .font_family(if pill_icon.is_some() {
+                            "Inter"
+                        } else {
+                            "JetBrains Mono"
+                        })
                         .text_size(em(12.0))
-                        .text_color(theme.muted)
-                        .child(SharedString::from(name.clone())),
+                        .font_weight(if pill_icon.is_some() {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if pill_icon.is_some() {
+                            theme.text
+                        } else {
+                            theme.muted
+                        })
+                        .child(SharedString::from(label)),
                 )
+                .when_some(subtitle, |row, sub| {
+                    row.child(
+                        div()
+                            .text_size(em(11.0))
+                            .text_color(theme.subtle)
+                            .truncate()
+                            .child(SharedString::from(sub)),
+                    )
+                })
                 .into_any_element()
         }
         Block::Image { path, engine } => {
@@ -1462,6 +1502,94 @@ pub fn render_block(
         )
         .into_any_element(),
     }
+}
+
+fn format_inline_agent_pill(
+    name: &str,
+    input: &serde_json::Value,
+) -> Option<(&'static str, String, Option<String>)> {
+    let base = quorum_core::agents::tool_base_name(name).to_ascii_lowercase();
+    let str_field = |keys: &[&str]| -> Option<String> {
+        let obj = input.as_object()?;
+        for &k in keys {
+            if let Some(s) = obj.get(k).and_then(|v| v.as_str()).map(str::trim)
+                && !s.is_empty()
+            {
+                let clipped: String = s.chars().take(60).collect();
+                return Some(clipped);
+            }
+        }
+        None
+    };
+
+    if matches!(
+        base.as_str(),
+        "swarm" | "swarm_add" | "swarm_spawn" | "swarm_kill" | "swarm_model" | "swarm_title"
+    ) {
+        let action = if base == "swarm" {
+            str_field(&["action", "Action"])
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        } else {
+            base.trim_start_matches("swarm_").to_owned()
+        };
+        return match action.as_str() {
+            "add" | "spawn" => {
+                let target = str_field(&["name", "Name"]).unwrap_or_else(|| "worker".to_owned());
+                let tasks_len = input
+                    .get("tasks")
+                    .and_then(|v| v.as_array())
+                    .map_or(0, Vec::len);
+                let n = input.get("n").and_then(|v| v.as_u64()).unwrap_or(1);
+                let label = if tasks_len > 1 {
+                    format!("Swarm · @{target} ×{tasks_len}")
+                } else if n > 1 {
+                    format!("Swarm · @{target} ×{n}")
+                } else {
+                    format!("Swarm · @{target}")
+                };
+                let sub = str_field(&["model", "Model", "workspace", "Workspace"]);
+                Some(("network", label, sub))
+            }
+            "title" => {
+                let title = str_field(&["title", "Title"])?;
+                Some(("network", format!("Swarm · {title}"), None))
+            }
+            "kill" => {
+                let target = str_field(&["name", "Name"]).unwrap_or_else(|| "worker".to_owned());
+                Some(("network", format!("Swarm · Kill @{target}"), None))
+            }
+            "model" => {
+                let target = str_field(&["name", "Name"]).unwrap_or_else(|| "all".to_owned());
+                let model = str_field(&["model", "Model"]);
+                Some(("network", format!("Swarm · Modell @{target}"), model))
+            }
+            _ => None,
+        };
+    }
+
+    if matches!(base.as_str(), "run_workflow" | "workflow") {
+        let desc = str_field(&["Description", "description", "ScriptPath"])
+            .unwrap_or_else(|| "Workflow".to_owned());
+        return Some(("workflow", format!("Workflow · {desc}"), None));
+    }
+
+    if matches!(
+        base.as_str(),
+        "invoke_subagent"
+            | "agent"
+            | "task"
+            | "spawn_agent"
+            | "spawn_subagent"
+            | "browser_subagent"
+    ) {
+        let role = str_field(&["Role", "role", "Description", "description", "TaskName"])
+            .unwrap_or_else(|| "Subagent".to_owned());
+        let kind = str_field(&["TypeName", "subagent_type", "agent_type"]);
+        return Some(("bot", format!("Agent · {role}"), kind));
+    }
+
+    None
 }
 
 pub fn render_compaction(theme: &Theme, lang: Lang, info: &CompactionInfo) -> AnyElement {

@@ -225,11 +225,15 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
         },
         PaletteItem {
             id: "cmd-dock-agents".into(),
-            label: tr(lang, "Dock: Agenten & Tools").into(),
-            subtitle: tr(lang, "Werkzeug-Aufrufe und Status anzeigen").into(),
+            label: tr(lang, "Dock: Agenten & Swarm").into(),
+            subtitle: tr(
+                lang,
+                "Swarm-Worker, Subagenten und Werkzeug-Aufrufe anzeigen",
+            )
+            .into(),
             icon_name: "bot",
             provider_dot_id: None,
-            shortcut: None,
+            shortcut: Some("Ctrl+Shift+A"),
             action: PaletteAction::ToggleDock(DockPanel::Agents),
         },
         PaletteItem {

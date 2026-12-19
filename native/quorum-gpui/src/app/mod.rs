@@ -6,6 +6,7 @@ mod settings;
 mod terminal;
 mod workspace;
 
+pub use composer::AtMentionKind;
 pub use terminal::{PopoutTermEvent, TermOp};
 
 use crate::i18n::{Lang, tr};
@@ -203,6 +204,7 @@ pub struct QuorumApp {
     pub import_loading: bool,
     pub import_error: Option<String>,
     pub expanded_dock_tools: HashSet<String>,
+    pub agent_dock_filter: crate::shell::dock::AgentDockFilter,
     pub dock_preview_file: Option<(String, String)>,
 
     pub profile_loading: bool,
@@ -879,6 +881,7 @@ impl QuorumApp {
             import_loading: false,
             import_error: None,
             expanded_dock_tools: HashSet::new(),
+            agent_dock_filter: crate::shell::dock::AgentDockFilter::All,
             dock_preview_file: None,
             profile_loading,
             hydrating_sessions: HashSet::new(),
@@ -2009,6 +2012,9 @@ impl QuorumApp {
             }
             "f" if primary && mods.shift && !mods.alt => {
                 self.open_chat_search(window, cx);
+            }
+            "a" if primary && mods.shift && !mods.alt => {
+                self.toggle_dock(DockPanel::Agents, cx);
             }
             "b" if plain_primary => self.toggle_sidebar(cx),
             "`" if plain_primary => self.toggle_terminal(window, cx),

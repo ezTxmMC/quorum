@@ -6,7 +6,7 @@ use crate::state::catalog::{
     modes_for_provider, provider_meta,
 };
 use crate::state::models::{Message, SpeedTier};
-use crate::state::store::{SettingsTab, format_ago, now_ms, short_path};
+use crate::state::store::{DockPanel, SettingsTab, format_ago, now_ms, short_path};
 use crate::state::usage::{current_meters, fmt_compact_tokens, format_time_hm};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
@@ -770,10 +770,11 @@ fn render_composer_block(
     } else {
         Vec::new()
     };
-    let at_items = if app.composer_at_open {
-        app.composer_at_files.clone()
+    let at_items = app.at_mention_items();
+    let live_agents_bar = if !centered && app.store.active_dock != Some(DockPanel::Agents) {
+        render_live_agent_island(app, cx)
     } else {
-        Vec::new()
+        None
     };
 
     div()
@@ -782,6 +783,7 @@ fn render_composer_block(
         .flex()
         .flex_col()
         .gap(em(6.0))
+        .when_some(live_agents_bar, |col, bar| col.child(bar))
         .when_some(meta.goal.as_ref(), |col, goal| {
             col.child(render_goal_banner(app, &meta.session_id, goal, cx))
         })
@@ -852,9 +854,14 @@ fn render_composer_block(
                     .flex()
                     .flex_col()
                     .gap(em(2.0))
-                    .children(at_items.into_iter().enumerate().map(|(idx, file)| {
+                    .children(at_items.into_iter().enumerate().map(|(idx, item)| {
                         let is_sel = idx == selected;
-                        let file_click = file.clone();
+                        let val_click = item.value.clone();
+                        let (ico, ico_col) = match item.kind {
+                            crate::app::AtMentionKind::SwarmWorker => ("network", theme.accent),
+                            crate::app::AtMentionKind::Subagent => ("bot", theme.accent),
+                            crate::app::AtMentionKind::File => ("file", theme.subtle),
+                        };
                         div()
                             .id(SharedString::from(format!("at-opt-{idx}")))
                             .w_full()
@@ -872,9 +879,9 @@ fn render_composer_block(
                             })
                             .when(!is_sel, |d| d.hover(|s| s.bg(theme.hover)))
                             .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                this.apply_at_suggestion(file_click.clone(), cx);
+                                this.apply_at_suggestion(val_click.clone(), cx);
                             }))
-                            .child(icon("file", 12.5, theme.accent))
+                            .child(icon(ico, 12.5, ico_col))
                             .child(
                                 div()
                                     .flex_1()
@@ -883,8 +890,16 @@ fn render_composer_block(
                                     .text_size(em(11.5))
                                     .text_color(theme.text)
                                     .truncate()
-                                    .child(SharedString::from(file)),
+                                    .child(SharedString::from(item.label)),
                             )
+                            .when_some(item.hint, |row, hint| {
+                                row.child(
+                                    div()
+                                        .text_size(em(10.5))
+                                        .text_color(theme.subtle)
+                                        .child(SharedString::from(hint)),
+                                )
+                            })
                     })),
             ))
         })
@@ -2804,6 +2819,172 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
             )),
     )
     .into_any_element()
+}
+
+fn render_live_agent_island(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Option<AnyElement> {
+    let summary = app.store.active_session_agents();
+    let has_active_or_live_swarm =
+        summary.active_count > 0 || (summary.swarm.is_some() && summary.waiting_count > 0);
+    if !has_active_or_live_swarm {
+        return None;
+    }
+
+    let theme = &app.theme;
+    let is_swarm = summary.swarm.is_some();
+    let heading = summary
+        .swarm
+        .as_ref()
+        .and_then(|s| s.title.clone())
+        .unwrap_or_else(|| {
+            if is_swarm {
+                "Antigravity Swarm".to_owned()
+            } else {
+                "Aktive Agenten".to_owned()
+            }
+        });
+
+    let mut chips: Vec<(String, String, bool, bool, Option<String>)> = Vec::new();
+    if let Some(ref swarm) = summary.swarm {
+        for w in &swarm.workers {
+            if w.status.is_active() || w.status == quorum_core::agents::AgentStatus::Waiting {
+                let roster = w.roster_name.clone().unwrap_or_else(|| w.title.clone());
+                chips.push((
+                    format!("@{roster}"),
+                    w.status.label_de().to_owned(),
+                    w.status.is_active(),
+                    true,
+                    Some(roster),
+                ));
+            }
+        }
+    }
+    for a in &summary.agents {
+        if a.status.is_active() || a.status == quorum_core::agents::AgentStatus::Waiting {
+            chips.push((
+                a.title.clone(),
+                a.status.label_de().to_owned(),
+                a.status.is_active(),
+                false,
+                a.roster_name.clone(),
+            ));
+        }
+    }
+
+    let total_chips = chips.len();
+    let overflow = total_chips.saturating_sub(5);
+
+    Some(
+        div()
+            .w_full()
+            .px(em(11.0))
+            .py(em(7.0))
+            .rounded(theme.radius)
+            .bg(with_alpha(theme.surface, 0.92))
+            .border_1()
+            .border_color(if summary.active_count > 0 {
+                with_alpha(theme.accent, 0.38)
+            } else {
+                theme.border_strong
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(em(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(em(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(5.0))
+                            .when(summary.active_count > 0, |r| {
+                                r.child(pulsing_dot("live-agent-island-dot", theme.accent, em(6.5)))
+                            })
+                            .child(icon(
+                                if is_swarm { "network" } else { "bot" },
+                                13.0,
+                                theme.accent,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(em(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(SharedString::from(heading)),
+                            ),
+                    )
+                    .children(chips.into_iter().take(5).enumerate().map(
+                        |(idx, (label, status_lbl, active_now, _is_sw, handle))| {
+                            let tone = if active_now { theme.accent } else { theme.warn };
+                            let bg = if active_now {
+                                theme.accent_soft
+                            } else {
+                                theme.warn_soft
+                            };
+                            let mention = handle.clone();
+                            div()
+                                .id(SharedString::from(format!("live-agent-chip-{idx}")))
+                                .px(em(7.0))
+                                .py(em(2.5))
+                                .rounded_full()
+                                .bg(bg)
+                                .border_1()
+                                .border_color(with_alpha(tone, 0.3))
+                                .flex()
+                                .items_center()
+                                .gap(em(4.0))
+                                .text_size(em(10.5))
+                                .text_color(tone)
+                                .when(mention.is_some(), |el| {
+                                    let h = mention.clone().unwrap_or_default();
+                                    el.cursor_pointer()
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            format!("@{h} im Chat ansprechen"),
+                                            None,
+                                        ))
+                                        .hover(|s| s.bg(theme.hover))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.mention_agent_in_composer(&h, cx);
+                                        }))
+                                })
+                                .child(SharedString::from(label))
+                                .child(
+                                    div()
+                                        .text_size(em(9.5))
+                                        .text_color(with_alpha(tone, 0.8))
+                                        .child(SharedString::from(format!("· {status_lbl}"))),
+                                )
+                        },
+                    ))
+                    .when(overflow > 0, |row| {
+                        row.child(
+                            div()
+                                .text_size(em(10.5))
+                                .text_color(theme.subtle)
+                                .child(SharedString::from(format!("+{overflow} weitere"))),
+                        )
+                    }),
+            )
+            .child(
+                btn_ghost(theme)
+                    .id("live-agent-open-dock")
+                    .px(em(7.0))
+                    .py(em(3.0))
+                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                        this.toggle_dock(DockPanel::Agents, cx);
+                    }))
+                    .child(icon("bot", 12.0, theme.accent))
+                    .child("Agenten"),
+            )
+            .into_any_element(),
+    )
 }
 
 fn render_goal_banner(

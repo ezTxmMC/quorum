@@ -2949,6 +2949,9 @@
         }
 
         const goalTriggerActive = ui.goalArmed || session.goal?.status === 'active';
+        const agSum = session.agentsSummary;
+        const agTotal = agSum?.totalCount || 0;
+        const agActive = agSum?.activeCount || 0;
         const actionsHtml = `
           <div class="actions-left">
             ${renderUsageTrigger(session)}
@@ -2956,6 +2959,10 @@
               ${icon('flag', 13)}
               ${ui.goalArmed ? '<span>Ziel</span>' : session.goal?.status === 'active' ? `<span>${session.goal.iteration || 1}${session.goal.maxIterations ? `/${session.goal.maxIterations}` : ''}</span>` : ''}
             </button>
+            ${agTotal > 0 ? `<button class="goal-trigger ${agActive > 0 ? 'active' : ''}" data-open-sheet="agents" title="Swarm & Agenten">
+              ${icon('bot', 13)}
+              <span>${agSum.swarmTitle ? 'Swarm' : 'Agenten'} · ${agActive > 0 ? agActive : agTotal}</span>
+            </button>` : ''}
             ${messages.length >= 4 || session.compacting ? `<button class="icon-btn sm" data-action="compact-session" ${(session.running || session.compacting) ? 'disabled' : ''} title="Verlauf kompaktieren">${icon('fold', 14, session.compacting ? 'spin' : '')}</button>` : ''}
           </div>
           <div class="actions-right">
@@ -3202,6 +3209,26 @@
             </div>
             <div class="field-hint">Tipp: Du kannst auch direkt <code style="font-family:var(--font-mono)">/goal [--max N] &lt;Ziel&gt;</code> im Chat schreiben.</div>
           `;
+        } else if (ui.sheet === 'agents' && session) {
+          const agSum = session.agentsSummary;
+          title = agSum?.swarmTitle ? `Swarm · ${agSum.swarmTitle}` : 'Swarm & Agenten';
+          const items = agSum?.items || [];
+          body = items.length
+            ? `<div class="opt-list">
+                ${items.map((a) => `<div class="card" style="gap:5px">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                    <span style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px">
+                      <span class="status-dot ${a.active ? 'accent' : a.waiting ? 'warn' : 'ok'}"></span>
+                      <span>${a.kind === 'swarm' ? `@${esc(a.name)}` : esc(a.name)}</span>
+                    </span>
+                    <span class="sb-conn-tag">${esc(a.status)}</span>
+                  </div>
+                  ${a.model ? `<div style="font-size:11.5px;color:var(--c-text-subtle)">${esc(a.model)}</div>` : ''}
+                  ${a.activity ? `<div style="font-size:12px;color:var(--c-text-muted)">${esc(a.activity)}</div>` : ''}
+                  ${a.kind === 'swarm' ? `<button class="btn" style="align-self:flex-start;padding:5px 10px;font-size:12px" data-mention-agent="${esc(a.name)}">@${esc(a.name)} ansprechen</button>` : ''}
+                </div>`).join('')}
+              </div>`
+            : `<div style="font-size:12.5px;color:var(--c-text-subtle)">Keine Swarm-Worker oder Subagenten in diesem Chat aktiv.</div>`;
         } else if (ui.sheet === 'rename') {
           const target = (remote?.sessions || []).find((s) => s.id === ui.sheetContext);
           title = 'Chat umbenennen';
@@ -3783,6 +3810,16 @@
         if (target.dataset.goalMax !== undefined) {
           ui.goalMaxIterations = Number(target.dataset.goalMax) || 0;
           render();
+          return;
+        }
+
+        if (target.dataset.mentionAgent) {
+          const name = target.dataset.mentionAgent;
+          const prefix = `@${name} `;
+          setCurrentDraft(ui.draft.trim() ? `${prefix}${ui.draft}` : prefix);
+          ui.sheet = null;
+          render();
+          document.getElementById('composer-ta')?.focus({ preventScroll: true });
           return;
         }
 

@@ -105,6 +105,22 @@ export interface RemoteHostSettingsSummary {
   providerSystemPrompts?: Record<string, string>;
 }
 
+export interface RemoteAgentPill {
+  name: string;
+  kind: 'swarm' | 'subagent' | 'workflow' | 'agent';
+  status: string;
+  model?: string;
+  activity?: string;
+}
+
+export interface RemoteAgentsSummary {
+  activeCount: number;
+  waitingCount: number;
+  totalCount: number;
+  swarmTitle?: string;
+  items: RemoteAgentPill[];
+}
+
 export interface RemoteSessionSummary {
   id: string;
   title: string;
@@ -120,6 +136,7 @@ export interface RemoteSessionSummary {
   permissionMode: ModeId;
   systemPrompt?: string;
   goal?: RemoteGoalSummary;
+  agentsSummary?: RemoteAgentsSummary;
   pinned?: boolean;
   updatedAt: number;
   createdAt: number;
