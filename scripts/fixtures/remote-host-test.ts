@@ -142,6 +142,13 @@ async function main(): Promise<void> {
         running: true,
         compacting: false,
         queuedCount: 1,
+        goal: {
+          objective: 'Alle Tests grün machen',
+          status: 'active',
+          iteration: 2,
+          maxIterations: 12,
+          verifyCmd: 'npm test',
+        },
       },
     ],
     details: {
@@ -173,6 +180,10 @@ async function main(): Promise<void> {
     providers: [],
     projects: ['/tmp/project-a', '/tmp/project-b'],
     limits: [],
+    hostSettings: {
+      systemPrompt: 'Immer präzise antworten.',
+      providerSystemPrompts: { claude: 'Nutze Pureline.' },
+    },
   };
 
   try {
@@ -207,9 +218,14 @@ async function main(): Promise<void> {
     const projected = stateMsg.state as {
       selectedSessionId: string;
       selectedDetail: { id: string; messages: { id: string }[] };
+      hostSettings?: { systemPrompt?: string; providerSystemPrompts?: Record<string, string> };
+      sessions: { id: string; goal?: { objective: string; status: string } }[];
     };
     assert.equal(projected.selectedSessionId, 's1');
     assert.equal(projected.selectedDetail.id, 's1');
+    assert.equal(projected.hostSettings?.systemPrompt, 'Immer präzise antworten.');
+    assert.equal(projected.hostSettings?.providerSystemPrompts?.claude, 'Nutze Pureline.');
+    assert.equal(projected.sessions[1]?.goal?.objective, 'Alle Tests grün machen');
 
     // 2. Switching selected session projects the requested session detail.
     const switchedPromise = nextMessage(ws1, (m) => m.type === 'state');
@@ -221,7 +237,7 @@ async function main(): Promise<void> {
     assert.equal(switchedState.selectedSessionId, 's2');
     assert.equal(switchedState.selectedDetail.queued.length, 1);
 
-    // 3. Command forwarding from mobile to Desktop.
+    // 3. Command forwarding from mobile to Desktop (including parity commands).
     ws1.send(
       JSON.stringify({
         type: 'command',
@@ -233,6 +249,18 @@ async function main(): Promise<void> {
     if (forwarded.type === 'send_message') {
       assert.equal(forwarded.text, 'Hallo vom Handy');
       assert.equal(forwarded.sessionId, 's2');
+    }
+    ws1.send(
+      JSON.stringify({
+        type: 'command',
+        command: { type: 'start_goal', sessionId: 's2', objective: 'Deploy prüfen', maxIterations: 8 },
+      }),
+    );
+    const goalCmd = await waitFor(() => receivedCommands[1], 'forwarded goal command');
+    assert.equal(goalCmd.type, 'start_goal');
+    if (goalCmd.type === 'start_goal') {
+      assert.equal(goalCmd.objective, 'Deploy prüfen');
+      assert.equal(goalCmd.maxIterations, 8);
     }
     ws1.close();
 

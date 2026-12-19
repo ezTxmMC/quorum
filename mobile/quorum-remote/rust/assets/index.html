@@ -279,6 +279,7 @@
       border-radius: 10px;
     }
     .seg.three { grid-template-columns: 1fr 1fr 1fr; }
+    .seg.four { grid-template-columns: 1fr 1fr 1fr 1fr; }
     .seg button {
       padding: 7px 10px;
       border-radius: 7px;
@@ -488,6 +489,164 @@
       padding: 2px 7px;
       border-radius: 5px;
       background: var(--c-bg-hover);
+    }
+    .code-head-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .code-lines-badge {
+      font-size: 10px;
+      color: var(--c-text-subtle);
+      background: var(--c-bg);
+      border: 1px solid var(--c-border);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .code-fold-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 6px 10px;
+      border-top: 1px solid var(--c-border);
+      background: var(--c-bg-elevated);
+      color: var(--c-accent);
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .code-fold-btn:active { background: var(--c-bg-hover); }
+    .goal-banner {
+      margin: 8px 10px 0;
+      padding: 9px 11px;
+      border-radius: var(--radius);
+      background: var(--c-bg-elevated);
+      border: 1px solid rgba(124, 140, 255, 0.34);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .goal-banner.achieved { border-color: rgba(74, 222, 128, 0.38); }
+    .goal-banner.stopped, .goal-banner.blocked, .goal-banner.max_reached, .goal-banner.max-reached { border-color: rgba(251, 191, 36, 0.38); }
+    .goal-banner.failed { border-color: rgba(248, 113, 113, 0.38); }
+    .goal-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .goal-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--c-accent-soft);
+      color: var(--c-accent);
+    }
+    .goal-banner.achieved .goal-badge { background: rgba(74, 222, 128, 0.14); color: var(--c-ok); }
+    .goal-banner.stopped .goal-badge, .goal-banner.blocked .goal-badge, .goal-banner.max_reached .goal-badge, .goal-banner.max-reached .goal-badge {
+      background: rgba(251, 191, 36, 0.14);
+      color: var(--c-warn);
+    }
+    .goal-banner.failed .goal-badge { background: var(--c-bad-soft); color: var(--c-bad); }
+    .goal-round { font-size: 11px; color: var(--c-text-subtle); font-variant-numeric: tabular-nums; }
+    .goal-obj { font-size: 12.5px; font-weight: 500; line-height: 1.38; color: var(--c-text); }
+    .goal-note { font-size: 11.5px; color: var(--c-text-muted); line-height: 1.35; }
+    .goal-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+    .goal-mini-btn {
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--c-border-strong);
+      background: var(--c-bg);
+      color: var(--c-text);
+      font-size: 11px;
+      font-weight: 500;
+    }
+    .goal-mini-btn.danger { color: var(--c-bad); border-color: rgba(248, 113, 113, 0.35); background: var(--c-bad-soft); }
+    .goal-mini-btn.accent { color: var(--c-accent-text); background: var(--c-accent); border-color: transparent; }
+
+    .chat-search-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      background: var(--c-bg-elevated);
+      border-bottom: 1px solid var(--c-border);
+      flex-shrink: 0;
+    }
+    .chat-search-bar input {
+      flex: 1;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--c-border);
+      background: var(--c-bg-input);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .chat-search-bar input:focus { border-color: var(--c-accent); }
+    .chat-search-count { font-size: 11px; color: var(--c-text-subtle); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .msg.search-current .msg-bubble { outline: 1.5px solid var(--c-accent); outline-offset: 2px; border-radius: 10px; }
+    .msg.search-match { opacity: 1; }
+    .msg.search-dim { opacity: 0.35; }
+    .msg-head-copy {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 10.5px;
+      color: var(--c-text-subtle);
+    }
+    .msg-head-copy:active { background: var(--c-bg-hover); color: var(--c-text); }
+    .field-textarea {
+      width: 100%;
+      min-height: 82px;
+      max-height: 200px;
+      resize: vertical;
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--c-border);
+      background: var(--c-bg-input);
+      color: var(--c-text);
+      font-size: 13px;
+      line-height: 1.45;
+      outline: none;
+    }
+    .field-textarea:focus { border-color: var(--c-accent); }
+    .goal-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 8px;
+      color: var(--c-text-subtle);
+      font-size: 11px;
+      font-weight: 500;
+    }
+    .goal-trigger.armed, .goal-trigger.active {
+      background: var(--c-accent-soft);
+      color: var(--c-accent);
+    }
+    .prompt-layer-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .prompt-pill {
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--c-accent-soft);
+      color: var(--c-accent);
+      font-weight: 500;
     }
     .code-wrap pre {
       margin: 0;
@@ -1249,12 +1408,14 @@
       const PROVIDER_COLORS = {
         claude: '#d97757',
         codex: '#10a37f',
-        antigravity: '#7c8cff',
-        gemini: '#4f8ff7',
-        ollama: '#a78bfa',
-        kimi: '#f472b6',
-        api: '#38bdf8',
-        local: '#fbbf24',
+        antigravity: '#4c8bf5',
+        gemini: '#4c8bf5',
+        kimi: '#38bdf8',
+        opencode: '#e6c34a',
+        acp: '#34d399',
+        ollama: '#d6d3cd',
+        local: '#8fb7a8',
+        api: '#a78bfa',
       };
 
       const GROUP_OPTIONS = [
@@ -1321,6 +1482,13 @@
           case 'download': return `<svg ${s}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
           case 'refresh': return `<svg ${s}><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
           case 'cpu': return `<svg ${s}><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>`;
+          case 'flag': return `<svg ${s}><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`;
+          case 'pencil': return `<svg ${s}><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>`;
+          case 'copy': return `<svg ${s}><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`;
+          case 'git-branch': return `<svg ${s}><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`;
+          case 'archive': return `<svg ${s}><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>`;
+          case 'chevron-up': return `<svg ${s}><polyline points="18 15 12 9 6 15"/></svg>`;
+          case 'play': return `<svg ${s}><polygon points="6 3 20 12 6 21 6 3"/></svg>`;
           default: return '';
         }
       }
@@ -1385,7 +1553,24 @@
         return '';
       }
 
-      function renderMarkdown(raw) {
+      const CODE_FOLD_THRESHOLD = 28;
+      const CODE_FOLD_PREVIEW = 18;
+
+      function renderCodeBlockHtml(f, key) {
+        const lines = f.code.split('\n');
+        const lineCount = lines.length;
+        const canFold = lineCount > CODE_FOLD_THRESHOLD;
+        const expanded = !canFold || ui.expandedCode.has(key);
+        const shownCode = expanded ? f.code : lines.slice(0, CODE_FOLD_PREVIEW).join('\n');
+        const encoded = esc(encodeURIComponent(f.code));
+        const lineBadge = lineCount > 1 ? `<span class="code-lines-badge">${lineCount} Zeilen</span>` : '';
+        const foldBtn = canFold
+          ? `<button class="code-fold-btn" data-toggle-code="${esc(key)}">${expanded ? `${icon('chevron-up', 12)}<span>Einklappen</span>` : `${icon('chevron-down', 12)}<span>Alle ${lineCount} Zeilen anzeigen</span>`}</button>`
+          : '';
+        return `<div class="code-wrap"><div class="code-head"><span class="code-head-left"><span>${esc(f.lang)}</span>${lineBadge}</span><button class="code-copy" data-copy="${encoded}">Kopieren</button></div><pre><code>${esc(shownCode)}</code></pre>${foldBtn}</div>`;
+      }
+
+      function renderMarkdown(raw, blockPrefix = 'md') {
         const src = String(raw || '');
         const fences = [];
         const tokenized = src.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
@@ -1406,11 +1591,8 @@
           const codeMatch = line.match(/^\u0000CODE(\d+)\u0000$/);
           if (codeMatch) {
             closeLists();
-            const f = fences[Number(codeMatch[1])];
-            const encoded = esc(encodeURIComponent(f.code));
-            htmlLines.push(
-              `<div class="code-wrap"><div class="code-head"><span>${esc(f.lang)}</span><button class="code-copy" data-copy="${encoded}">Kopieren</button></div><pre><code>${esc(f.code)}</code></pre></div>`
-            );
+            const idx = Number(codeMatch[1]);
+            htmlLines.push(renderCodeBlockHtml(fences[idx], `${blockPrefix}:c${idx}`));
             continue;
           }
           const h3 = line.match(/^###\s+(.+)/);
@@ -1443,9 +1625,8 @@
         closeLists();
 
         return htmlLines.join('').replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => {
-          const f = fences[Number(idx)];
-          const encoded = esc(encodeURIComponent(f.code));
-          return `<div class="code-wrap"><div class="code-head"><span>${esc(f.lang)}</span><button class="code-copy" data-copy="${encoded}">Kopieren</button></div><pre><code>${esc(f.code)}</code></pre></div>`;
+          const num = Number(idx);
+          return renderCodeBlockHtml(fences[num], `${blockPrefix}:c${num}`);
         });
       }
 
@@ -1460,9 +1641,9 @@
       const ui = {
         snap: null,
         drawerOpen: false,
-        sheet: null, // null | 'model' | 'mode' | 'options' | 'usage' | 'view' | 'chat-actions' | 'settings'
+        sheet: null, // null | 'model' | 'mode' | 'options' | 'usage' | 'view' | 'chat-actions' | 'settings' | 'goal' | 'rename'
         sheetContext: null,
-        settingsTab: 'connection', // 'connection' | 'app' | 'updates'
+        settingsTab: 'connection', // 'connection' | 'app' | 'host' | 'updates'
         connectTab: 'direct',
         directAuth: 'code', // 'code' | 'password'
         form: {
@@ -1477,11 +1658,28 @@
         formInitialized: false,
         search: '',
         draft: '',
+        draftsByChat: new Map(),
+        activeDraftChatId: null,
+        goalArmed: false,
+        goalMaxIterations: 12,
+        goalVerifyCmd: '',
+        chatSearchOpen: false,
+        chatSearchQuery: '',
+        chatSearchCursor: 0,
+        renameDraft: '',
+        chatPromptDraft: '',
+        chatPromptChatId: null,
+        globalPromptDraft: '',
+        globalPromptSynced: null,
+        providerPromptTab: null,
+        providerPromptDraft: '',
+        providerPromptSyncedKey: null,
         modelTabProvider: null,
         dismissedUpdateTag: null,
         installError: null,
         collapsed: new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]')),
         openDetails: new Set(),
+        expandedCode: new Set(),
         pendingScrollSessionId: null,
         forceScrollBottomNext: false,
         isNearBottom: true,
@@ -1491,6 +1689,9 @@
           update: '',
           mainMode: '',
           connectHtml: '',
+          searchBarOpen: false,
+          searchCountText: '',
+          goalHtml: '',
           bannerHtml: '',
           messagesSessionId: null,
           messagesEmptyKey: '',
@@ -1764,8 +1965,80 @@
         return res;
       }
 
+      function syncDraftForSession(sessionId) {
+        if (!sessionId || ui.activeDraftChatId === sessionId) return;
+        if (ui.activeDraftChatId) {
+          if (ui.draft.trim()) ui.draftsByChat.set(ui.activeDraftChatId, ui.draft);
+          else ui.draftsByChat.delete(ui.activeDraftChatId);
+        }
+        ui.activeDraftChatId = sessionId;
+        ui.draft = ui.draftsByChat.get(sessionId) || '';
+      }
+
+      function setCurrentDraft(value) {
+        ui.draft = value;
+        const s = activeSession();
+        if (s) {
+          ui.activeDraftChatId = s.id;
+          if (value.trim()) ui.draftsByChat.set(s.id, value);
+          else ui.draftsByChat.delete(s.id);
+        }
+      }
+
+      function plainMessageText(m) {
+        const blocks = m?.blocks || [];
+        return blocks
+          .filter((b) => b.kind === 'text' && b.text)
+          .map((b) => b.text)
+          .join('\n')
+          .trim();
+      }
+
+      function goalStatusLabel(status) {
+        switch (status) {
+          case 'active': return 'Ziel aktiv';
+          case 'achieved': return 'Ziel erreicht';
+          case 'stopped': return 'Gestoppt';
+          case 'blocked': return 'Blockiert';
+          case 'max-reached':
+          case 'max_reached': return 'Rundenlimit';
+          case 'failed': return 'Fehlgeschlagen';
+          default: return 'Ziel';
+        }
+      }
+
+      function searchMatchingIndices(messages, query) {
+        const needle = (query || '').trim().toLowerCase();
+        if (!needle) return [];
+        const matches = [];
+        for (let i = 0; i < messages.length; i++) {
+          const m = messages[i];
+          const haystack = (m.blocks || [])
+            .map((b) => [b.text, b.name, typeof b.input === 'string' ? b.input : '', b.output].filter(Boolean).join(' '))
+            .join(' ')
+            .toLowerCase();
+          if (haystack.includes(needle)) matches.push(i);
+        }
+        return matches;
+      }
+
+      function scrollToSearchMatch(indices) {
+        if (!indices.length) return;
+        const safeIdx = ((ui.chatSearchCursor % indices.length) + indices.length) % indices.length;
+        ui.chatSearchCursor = safeIdx;
+        const msgEl = document.getElementById('messages-list');
+        const target = msgEl?.children[indices[safeIdx]];
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+
       async function selectSession(sessionId) {
+        syncDraftForSession(sessionId);
         ui.drawerOpen = false;
+        ui.chatSearchOpen = false;
+        ui.chatSearchQuery = '';
+        ui.chatSearchCursor = 0;
         if (sessionId !== ui.cache.messagesSessionId) {
           ui.pendingScrollSessionId = sessionId;
         }
@@ -1778,12 +2051,33 @@
         const text = ui.draft.trim();
         const s = activeSession();
         if (!text || !s) return;
-        ui.draft = '';
+        setCurrentDraft('');
         ui.forceScrollBottomNext = true;
+        if (ui.goalArmed && mode === 'direct') {
+          ui.goalArmed = false;
+          render();
+          const cmd = {
+            type: 'start_goal',
+            sessionId: s.id,
+            objective: text,
+            maxIterations: ui.goalMaxIterations,
+          };
+          if (ui.goalVerifyCmd.trim()) {
+            cmd.verifyCmd = ui.goalVerifyCmd.trim();
+          }
+          const res = await sendCommand(cmd);
+          if (!res.ok) {
+            setCurrentDraft(text);
+            ui.goalArmed = true;
+            ui.forceScrollBottomNext = false;
+            render();
+          }
+          return;
+        }
         render();
         const res = await sendCommand({ type: 'send_message', sessionId: s.id, text, mode });
         if (!res.ok) {
-          ui.draft = text;
+          setCurrentDraft(text);
           ui.forceScrollBottomNext = false;
           render();
         }
@@ -1903,12 +2197,16 @@
       function renderSessionRow(s, activeId, showProjectSub) {
         const color = PROVIDER_COLORS[s.provider] || '#7c8cff';
         const proj = projectNameOf(s.cwd);
+        const hasDraft = Boolean(s.id !== activeId && ui.draftsByChat.get(s.id)?.trim());
+        const goalActive = s.goal?.status === 'active';
         return `<div class="sb-chat-row ${s.id === activeId ? 'active' : ''}">
           <span class="provider-mark" style="background:${color}"></span>
           <button class="sb-chat-main" data-select-session="${esc(s.id)}">
             <span class="sb-chat-title">${esc(s.title || 'Neuer Chat')}</span>
             ${showProjectSub && proj ? `<span class="sb-chat-sub">${icon('folder', 10)}<span>${esc(proj)}</span></span>` : ''}
           </button>
+          ${goalActive ? `<span style="color:var(--c-accent);display:inline-flex" title="Ziel aktiv">${icon('flag', 11)}</span>` : ''}
+          ${hasDraft ? `<span style="color:var(--c-warn);display:inline-flex" title="Entwurf">${icon('pencil', 10)}</span>` : ''}
           ${s.running
             ? `<span class="status-dot accent" title="Läuft"></span>`
             : `<span class="sb-chat-ago">${esc(ago(s.updatedAt))}</span>`}
@@ -2181,14 +2479,14 @@
         </div>`;
       }
 
-      function renderMessage(m, msgKey) {
+      function renderMessage(m, msgKey, searchClass = '') {
         if (m.compaction) {
           return `<div class="compaction-pill">Verlauf kompaktiert · ${m.compaction.messages} Nachrichten (${compactNum(m.compaction.tokensBefore)} → ${compactNum(m.compaction.tokensAfter)} tok)</div>`;
         }
         const blocks = m.blocks || [];
         if (m.role === 'user') {
           const text = blocks.filter((b) => b.kind === 'text').map((b) => b.text).join('\n');
-          return `<div class="msg user"><div class="msg-bubble">${esc(text)}</div></div>`;
+          return `<div class="msg user ${searchClass}"><div class="msg-bubble">${esc(text)}</div></div>`;
         }
 
         const parts = [];
@@ -2196,12 +2494,18 @@
           const b = blocks[idx];
           const detailKey = `${msgKey}:${idx}:${b.kind}`;
           if (b.kind === 'text' && b.text) {
-            parts.push(renderMarkdown(b.text));
+            parts.push(renderMarkdown(b.text, detailKey));
           } else if (b.kind === 'thinking' && b.text) {
             parts.push(`<details class="block-card" data-detail-key="${esc(detailKey)}"><summary>${icon('sparkles', 12)}<span>Gedankengang</span></summary><div class="block-card-body">${esc(b.text)}</div></details>`);
           } else if (b.kind === 'tool') {
-            const stateIcon = b.status === 'running' ? icon('refresh', 12, 'spin') : b.status === 'error' ? icon('x', 12) : icon('check', 12);
-            const body = [b.input, b.output].filter(Boolean).join('\n\n');
+            const status = b.status || (b.running ? 'running' : b.isError ? 'error' : 'done');
+            const stateIcon = status === 'running' ? icon('refresh', 12, 'spin') : status === 'error' ? icon('x', 12) : icon('check', 12);
+            const inputStr = typeof b.input === 'string'
+              ? b.input
+              : b.input && typeof b.input === 'object'
+                ? JSON.stringify(b.input, null, 2)
+                : '';
+            const body = [inputStr, b.output].filter(Boolean).join('\n\n');
             parts.push(`<details class="block-card" data-detail-key="${esc(detailKey)}"><summary>${stateIcon}<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.name || 'Werkzeug')}${b.summary ? ` · ${esc(b.summary)}` : ''}</span></summary>${body ? `<div class="block-card-body">${esc(body)}</div>` : ''}</details>`);
           } else if (b.kind === 'image' && b.src) {
             parts.push(`<img src="${esc(b.src)}" alt="" style="max-width:100%;border-radius:10px;margin:6px 0;border:1px solid var(--c-border)" />`);
@@ -2209,6 +2513,7 @@
         }
 
         const provColor = PROVIDER_COLORS[m.provider] || '#7c8cff';
+        const copyText = plainMessageText(m);
         const metaPieces = [];
         if (m.usage?.inputTokens || m.usage?.outputTokens) {
           metaPieces.push(`${compactNum((m.usage.inputTokens || 0) + (m.usage.outputTokens || 0))} tok`);
@@ -2217,10 +2522,11 @@
           metaPieces.push(`${(m.usage.durationMs / 1000).toFixed(1)}s`);
         }
 
-        return `<div class="msg assistant">
-          <div class="msg-head">
+        return `<div class="msg assistant ${searchClass}">
+          <div class="msg-head" style="width:100%">
             <span class="provider-mark" style="background:${provColor};width:7px;height:7px"></span>
             <span>${esc(m.model || m.provider || 'Quorum')}</span>
+            ${copyText ? `<button class="msg-head-copy" data-copy-text="${esc(encodeURIComponent(copyText))}" title="Antwort kopieren">${icon('copy', 11)}<span>Kopieren</span></button>` : ''}
           </div>
           <div class="msg-bubble">${parts.join('') || '<span style="color:var(--c-text-subtle)">…</span>'}</div>
           ${m.error ? `<div class="msg-error">${esc(m.error)}</div>` : ''}
@@ -2253,7 +2559,7 @@
         // Compute highest load (used%) for color tone, show desktop-matching percentage
         const usedVals = own.map((m) => (m.kind === 'used' ? m.percent : 100 - m.percent));
         const maxUsed = Math.max(0, Math.min(100, Math.max(...usedVals)));
-        const showUsed = session.provider === 'claude';
+        const showUsed = session.provider === 'claude' || session.provider === 'kimi';
         const shown = showUsed ? maxUsed : 100 - maxUsed;
         const tone = barTone(maxUsed);
         return `<button class="usage-trigger" data-open-sheet="usage" title="Nutzung & Limits">
@@ -2261,6 +2567,30 @@
           <span class="mini-bar"><span class="mini-bar-fill ${tone}" style="width:${Math.round(shown)}%"></span></span>
           <span>${Math.round(shown)}%</span>
         </button>`;
+      }
+
+      function renderGoalBannerHtml(session) {
+        const g = session?.goal;
+        if (!g) return '';
+        const status = g.status || 'active';
+        const isActive = status === 'active';
+        const canResume = !isActive && status !== 'achieved';
+        const roundLabel = g.maxIterations > 0
+          ? `Runde ${g.iteration || 1}/${g.maxIterations}`
+          : `Runde ${g.iteration || 1} · ∞`;
+        return `<div class="goal-banner ${esc(status)}">
+          <div class="goal-head">
+            <span class="goal-badge">${icon('flag', 11)}<span>${esc(goalStatusLabel(status))}</span></span>
+            <span class="goal-round">${esc(roundLabel)}</span>
+            <div class="goal-actions">
+              ${isActive ? `<button class="goal-mini-btn danger" data-goal-action="stop_goal">Stopp</button>` : ''}
+              ${canResume ? `<button class="goal-mini-btn accent" data-goal-action="resume_goal">Weiter</button>` : ''}
+              <button class="icon-btn xs" data-goal-action="clear_goal" title="Ziel entfernen">${icon('x', 12)}</button>
+            </div>
+          </div>
+          <div class="goal-obj">${esc(g.objective)}</div>
+          ${g.lastNote ? `<div class="goal-note">${esc(g.lastNote)}</div>` : ''}
+        </div>`;
       }
 
       function patchMessages(msgEl, session, provMeta, detail) {
@@ -2282,6 +2612,13 @@
         const autoScroll = ui.snap?.settings?.autoScroll !== false;
         const wasAtBottom = (msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight) < 64;
         const prevScrollTop = msgEl.scrollTop;
+
+        const searchActive = ui.chatSearchOpen && ui.chatSearchQuery.trim().length > 0;
+        const searchMatches = searchActive ? searchMatchingIndices(messages, ui.chatSearchQuery) : [];
+        const currentMatchMsgIdx = searchMatches.length
+          ? searchMatches[((ui.chatSearchCursor % searchMatches.length) + searchMatches.length) % searchMatches.length]
+          : -1;
+        const searchMatchSet = searchActive ? new Set(searchMatches) : null;
 
         if (messages.length === 0) {
           const emptyHtml = `<div class="empty-chat">
@@ -2311,7 +2648,14 @@
         for (let i = 0; i < messages.length; i++) {
           const m = messages[i];
           const msgId = m.id || `${session.id}:${i}`;
-          const html = renderMessage(m, msgId);
+          const searchClass = !searchActive
+            ? ''
+            : i === currentMatchMsgIdx
+              ? 'search-match search-current'
+              : searchMatchSet.has(i)
+                ? 'search-match'
+                : 'search-dim';
+          const html = renderMessage(m, msgId, searchClass);
           const prev = ui.cache.msgItems[i];
           const existingNode = msgEl.children[i];
           if (prev && prev.id === msgId && prev.html === html && existingNode) {
@@ -2355,7 +2699,7 @@
           return;
         }
 
-        if (autoScroll && wasAtBottom) {
+        if (autoScroll && wasAtBottom && !searchActive) {
           msgEl.scrollTop = msgEl.scrollHeight;
           ui.isNearBottom = true;
         } else {
@@ -2421,6 +2765,8 @@
 
         if (ui.cache.mainMode !== 'chat') {
           mainEl.innerHTML = `
+            <div id="chat-search-slot" style="flex-shrink:0"></div>
+            <div id="chat-goal" style="flex-shrink:0"></div>
             <div id="chat-banner" style="flex-shrink:0"></div>
             <div id="messages-list" class="messages"></div>
             <div class="composer-wrap">
@@ -2434,6 +2780,9 @@
             </div>
           `;
           ui.cache.mainMode = 'chat';
+          ui.cache.searchBarOpen = false;
+          ui.cache.searchCountText = '';
+          ui.cache.goalHtml = '';
           ui.cache.bannerHtml = '';
           ui.cache.messagesSessionId = null;
           ui.cache.messagesEmptyKey = '';
@@ -2453,6 +2802,8 @@
           }
         }
 
+        syncDraftForSession(session.id);
+
         const detail = ui.snap?.remote?.selectedDetail;
         const provMeta = activeProviderMeta(session);
         const provColor = PROVIDER_COLORS[session.provider] || '#7c8cff';
@@ -2463,8 +2814,51 @@
         const hasExtraFlags = Boolean(
           (session.permissionMode && session.permissionMode !== 'default') ||
           session.speed ||
-          session.ultracode
+          session.ultracode ||
+          session.systemPrompt
         );
+
+        const searchSlot = document.getElementById('chat-search-slot');
+        if (searchSlot) {
+          if (ui.chatSearchOpen && !ui.cache.searchBarOpen) {
+            searchSlot.innerHTML = `<div class="chat-search-bar">
+              <span style="color:var(--c-text-subtle);display:inline-flex">${icon('search', 14)}</span>
+              <input id="chat-search-input" type="text" placeholder="Im Chat suchen …" autocomplete="off" />
+              <span id="chat-search-count" class="chat-search-count"></span>
+              <button class="icon-btn xs" data-action="chat-search-prev" aria-label="Vorheriger Treffer">${icon('chevron-up', 14)}</button>
+              <button class="icon-btn xs" data-action="chat-search-next" aria-label="Nächster Treffer">${icon('chevron-down', 14)}</button>
+              <button class="icon-btn xs" data-action="close-chat-search" aria-label="Suche schließen">${icon('x', 14)}</button>
+            </div>`;
+            ui.cache.searchBarOpen = true;
+            ui.cache.searchCountText = '';
+            const inp = document.getElementById('chat-search-input');
+            if (inp) {
+              inp.value = ui.chatSearchQuery;
+              inp.focus({ preventScroll: true });
+            }
+          } else if (!ui.chatSearchOpen && ui.cache.searchBarOpen) {
+            searchSlot.innerHTML = '';
+            ui.cache.searchBarOpen = false;
+            ui.cache.searchCountText = '';
+          }
+          if (ui.chatSearchOpen) {
+            const matches = searchMatchingIndices(messages, ui.chatSearchQuery);
+            const cur = matches.length ? (((ui.chatSearchCursor % matches.length) + matches.length) % matches.length) + 1 : 0;
+            const countText = ui.chatSearchQuery.trim() ? `${cur}/${matches.length}` : '';
+            if (countText !== ui.cache.searchCountText) {
+              const cEl = document.getElementById('chat-search-count');
+              if (cEl) cEl.textContent = countText;
+              ui.cache.searchCountText = countText;
+            }
+          }
+        }
+
+        const goalHtml = renderGoalBannerHtml(session);
+        if (goalHtml !== ui.cache.goalHtml) {
+          const goalEl = document.getElementById('chat-goal');
+          if (goalEl) goalEl.innerHTML = goalHtml;
+          ui.cache.goalHtml = goalHtml;
+        }
 
         const bannerHtml = banner
           ? `<div class="banner-inline ${banner.kind === 'error' ? 'error' : 'info'}">
@@ -2495,6 +2889,7 @@
               <div class="queue-title">In der Warteschlange (${queued.length})</div>
               ${queued.map((q) => `<div class="queue-item">
                 <span>${esc(q.text)}</span>
+                <button class="icon-btn xs" data-edit-queued="${esc(q.id)}" data-edit-queued-text="${esc(encodeURIComponent(q.text))}" title="Bearbeiten">${icon('pencil', 11)}</button>
                 <button class="icon-btn xs" style="color:var(--c-accent)" data-send-queued="${esc(q.id)}" title="Jetzt senden">${icon('send', 12)}</button>
                 <button class="icon-btn xs" data-unqueue="${esc(q.id)}" title="Entfernen">${icon('x', 12)}</button>
               </div>`).join('')}
@@ -2508,7 +2903,9 @@
 
         const ta = document.getElementById('composer-ta');
         if (ta) {
-          const placeholder = `Nachricht an ${provMeta?.name || session.provider} …`;
+          const placeholder = ui.goalArmed
+            ? `Ziel für ${provMeta?.name || session.provider} eingeben …`
+            : `Nachricht an ${provMeta?.name || session.provider} …`;
           if (placeholder !== ui.cache.composerPlaceholder) {
             ta.placeholder = placeholder;
             ui.cache.composerPlaceholder = placeholder;
@@ -2551,9 +2948,14 @@
           ui.cache.composerControls = controlsHtml;
         }
 
+        const goalTriggerActive = ui.goalArmed || session.goal?.status === 'active';
         const actionsHtml = `
           <div class="actions-left">
             ${renderUsageTrigger(session)}
+            <button class="goal-trigger ${goalTriggerActive ? 'active' : ''}" data-open-sheet="goal" title="Zielmodus (/goal)">
+              ${icon('flag', 13)}
+              ${ui.goalArmed ? '<span>Ziel</span>' : session.goal?.status === 'active' ? `<span>${session.goal.iteration || 1}${session.goal.maxIterations ? `/${session.goal.maxIterations}` : ''}</span>` : ''}
+            </button>
             ${messages.length >= 4 || session.compacting ? `<button class="icon-btn sm" data-action="compact-session" ${(session.running || session.compacting) ? 'disabled' : ''} title="Verlauf kompaktieren">${icon('fold', 14, session.compacting ? 'spin' : '')}</button>` : ''}
           </div>
           <div class="actions-right">
@@ -2694,12 +3096,54 @@
               </div>
             </div>` : ''}
             <div class="sheet-section">
+              <div class="sheet-sec-title">Chat-System-Prompt</div>
+              ${(() => {
+                const hs = remote?.hostSettings || {};
+                const hasGlobal = Boolean(hs.systemPrompt && hs.systemPrompt.trim());
+                const hasProv = Boolean(hs.providerSystemPrompts?.[session.provider]?.trim());
+                if (ui.chatPromptChatId !== session.id) {
+                  ui.chatPromptChatId = session.id;
+                  ui.chatPromptDraft = session.systemPrompt || '';
+                }
+                return `<div class="card">
+                  ${(hasGlobal || hasProv) ? `<div class="prompt-layer-pills">
+                    ${hasGlobal ? '<span class="prompt-pill">Global aktiv</span>' : ''}
+                    ${hasProv ? `<span class="prompt-pill">${esc(prov?.name || session.provider)} aktiv</span>` : ''}
+                  </div>` : ''}
+                  <textarea id="chat-prompt-ta" class="field-textarea" placeholder="Zusätzliche Anweisungen nur für diesen Chat …">${esc(ui.chatPromptDraft)}</textarea>
+                  <div style="display:flex;gap:8px">
+                    <button class="btn btn-primary" style="flex:1" data-action="save-chat-prompt">Speichern</button>
+                    ${(ui.chatPromptDraft || session.systemPrompt) ? `<button class="btn" data-action="clear-chat-prompt">Leeren</button>` : ''}
+                  </div>
+                </div>`;
+              })()}
+            </div>
+            <div class="sheet-section">
               <div class="sheet-sec-title">Aktionen</div>
               <div class="opt-list">
                 <button class="opt-item" data-pin-session="${esc(session.id)}" data-pin-val="${session.pinned ? '0' : '1'}">
                   ${icon('pin', 15)}
                   <span class="opt-item-text"><span class="opt-item-label">${session.pinned ? 'Chat lösen' : 'Chat anheften'}</span></span>
                 </button>
+                <button class="opt-item" data-open-rename="${esc(session.id)}">
+                  ${icon('pencil', 15)}
+                  <span class="opt-item-text"><span class="opt-item-label">Chat umbenennen</span></span>
+                </button>
+                <button class="opt-item" data-duplicate-session="${esc(session.id)}">
+                  ${icon('git-branch', 15)}
+                  <span class="opt-item-text"><span class="opt-item-label">Chat duplizieren (Fork)</span></span>
+                </button>
+                <button class="opt-item" data-action="copy-last-reply">
+                  ${icon('copy', 15)}
+                  <span class="opt-item-text"><span class="opt-item-label">Letzte Antwort kopieren</span></span>
+                </button>
+                ${session.cwd ? `<button class="opt-item" data-export-zip="${esc(session.id)}">
+                  ${icon('archive', 15)}
+                  <span class="opt-item-text">
+                    <span class="opt-item-label">Workspace als Sandbox-ZIP</span>
+                    <span class="opt-item-hint">Isoliertes .zip-Archiv in .quorum/exports erstellen</span>
+                  </span>
+                </button>` : ''}
                 <button class="opt-item" data-action="compact-session">
                   ${icon('fold', 15)}
                   <span class="opt-item-text"><span class="opt-item-label">Verlauf kompaktieren</span></span>
@@ -2711,6 +3155,65 @@
               </div>
             </div>
           `;
+        } else if (ui.sheet === 'goal' && session) {
+          title = 'Zielmodus (/goal)';
+          const g = session.goal;
+          const rounds = [
+            { val: 5, label: '5' },
+            { val: 12, label: '12' },
+            { val: 25, label: '25' },
+            { val: 50, label: '50' },
+            { val: 0, label: '∞' },
+          ];
+          body = `
+            ${g ? `<div class="card">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <span class="goal-badge">${icon('flag', 11)}<span>${esc(goalStatusLabel(g.status))}</span></span>
+                <span class="goal-round">${g.maxIterations > 0 ? `Runde ${g.iteration || 1}/${g.maxIterations}` : `Runde ${g.iteration || 1} · ∞`}</span>
+              </div>
+              <div class="goal-obj">${esc(g.objective)}</div>
+              ${g.verifyCmd ? `<div class="field-hint mono">Verify: ${esc(g.verifyCmd)}</div>` : ''}
+              ${g.lastNote ? `<div class="goal-note">${esc(g.lastNote)}</div>` : ''}
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                ${g.status === 'active' ? `<button class="btn btn-danger" style="flex:1" data-goal-action="stop_goal">Stoppen</button>` : ''}
+                ${g.status !== 'active' && g.status !== 'achieved' ? `<button class="btn btn-primary" style="flex:1" data-goal-action="resume_goal">${icon('play', 13)}<span>Fortsetzen</span></button>` : ''}
+                <button class="btn" data-goal-action="clear_goal">Entfernen</button>
+              </div>
+            </div>` : ''}
+            <div class="card">
+              <div class="switch-row">
+                <div class="switch-text">
+                  <div class="switch-title">Nächste Nachricht als Ziel starten</div>
+                  <div class="switch-desc">KI arbeitet selbstständig weiter, bis das Ziel erreicht und verifiziert ist</div>
+                </div>
+                <button class="switch ${ui.goalArmed ? 'on' : ''}" data-action="toggle-goal-armed"></button>
+              </div>
+            </div>
+            <div class="sheet-section">
+              <div class="sheet-sec-title">Maximale Runden</div>
+              <div class="chip-grid">
+                ${rounds.map((r) => `<button class="pill-choice ${ui.goalMaxIterations === r.val ? 'active' : ''}" data-goal-max="${r.val}">${r.label}</button>`).join('')}
+              </div>
+            </div>
+            <div class="field-group">
+              <label class="field-label">Verifizierungsbefehl (optional)</label>
+              <input id="goal-verify-input" class="field-input mono" placeholder="z. B. cargo test oder npm test" value="${esc(ui.goalVerifyCmd)}" />
+              <span class="field-hint">Wird nach jedem Durchlauf auf dem Desktop ausgeführt, um das Ziel objektiv zu prüfen.</span>
+            </div>
+            <div class="field-hint">Tipp: Du kannst auch direkt <code style="font-family:var(--font-mono)">/goal [--max N] &lt;Ziel&gt;</code> im Chat schreiben.</div>
+          `;
+        } else if (ui.sheet === 'rename') {
+          const target = (remote?.sessions || []).find((s) => s.id === ui.sheetContext);
+          title = 'Chat umbenennen';
+          if (target) {
+            body = `
+              <div class="field-group">
+                <label class="field-label">Neuer Titel</label>
+                <input id="rename-chat-input" class="field-input" value="${esc(ui.renameDraft)}" placeholder="Chat-Titel …" />
+              </div>
+              <button class="btn btn-primary btn-full" data-action="submit-rename" data-rename-id="${esc(target.id)}">Speichern</button>
+            `;
+          }
         } else if (ui.sheet === 'usage' && session) {
           title = 'Nutzung & Limits';
           const { own, all } = currentProviderLimits(session.provider);
@@ -2718,7 +3221,7 @@
           const tokens = sessionTokenTotal();
           const renderMeter = (m) => {
             const used = m.kind === 'used' ? m.percent : 100 - m.percent;
-            const showUsed = m.provider === 'claude';
+            const showUsed = m.provider === 'claude' || m.provider === 'kimi';
             const shown = Math.max(0, Math.min(100, showUsed ? used : 100 - used));
             return `<div class="meter-card">
               <div class="meter-head">
@@ -2789,6 +3292,14 @@
               <button class="opt-item" data-pin-session="${esc(target.id)}" data-pin-val="${target.pinned ? '0' : '1'}">
                 ${icon('pin', 15)}
                 <span class="opt-item-text"><span class="opt-item-label">${target.pinned ? 'Chat lösen' : 'Chat anheften'}</span></span>
+              </button>
+              <button class="opt-item" data-open-rename="${esc(target.id)}">
+                ${icon('pencil', 15)}
+                <span class="opt-item-text"><span class="opt-item-label">Umbenennen</span></span>
+              </button>
+              <button class="opt-item" data-duplicate-session="${esc(target.id)}">
+                ${icon('git-branch', 15)}
+                <span class="opt-item-text"><span class="opt-item-label">Duplizieren (Fork)</span></span>
               </button>
               <button class="opt-item" data-compact-id="${esc(target.id)}">
                 ${icon('fold', 15)}
@@ -2919,6 +3430,56 @@
                 </div>
               </div>
             `;
+          } else if (ui.settingsTab === 'host') {
+            if (status.phase !== 'connected' || !remote) {
+              tabBody = `<div class="alert-box info"><span>Verbinde dich zuerst mit Quorum Desktop, um globale und anbieterspezifische System-Prompts zu bearbeiten.</span></div>`;
+            } else {
+              const hs = remote.hostSettings || {};
+              const serverGlobal = hs.systemPrompt || '';
+              if (ui.globalPromptSynced !== serverGlobal) {
+                ui.globalPromptSynced = serverGlobal;
+                ui.globalPromptDraft = serverGlobal;
+              }
+              const provList = remote.providers || [];
+              const selProv = ui.providerPromptTab && provList.some((p) => p.id === ui.providerPromptTab)
+                ? ui.providerPromptTab
+                : (session?.provider || provList[0]?.id || 'claude');
+              ui.providerPromptTab = selProv;
+              const serverProvPrompt = hs.providerSystemPrompts?.[selProv] || '';
+              const provSyncKey = `${selProv}:${serverProvPrompt}`;
+              if (ui.providerPromptSyncedKey !== provSyncKey) {
+                ui.providerPromptSyncedKey = provSyncKey;
+                ui.providerPromptDraft = serverProvPrompt;
+              }
+              tabBody = `
+                <div class="sheet-section">
+                  <div class="sheet-sec-title">Globaler System-Prompt</div>
+                  <div class="card">
+                    <textarea id="host-global-prompt-ta" class="field-textarea" placeholder="Gilt automatisch für alle Anbieter & Chats auf dem Host …">${esc(ui.globalPromptDraft)}</textarea>
+                    <div style="display:flex;gap:8px">
+                      <button class="btn btn-primary" style="flex:1" data-action="save-global-prompt">Speichern</button>
+                      ${(ui.globalPromptDraft || serverGlobal) ? `<button class="btn" data-action="clear-global-prompt">Leeren</button>` : ''}
+                    </div>
+                  </div>
+                </div>
+                ${provList.length ? `<div class="sheet-section">
+                  <div class="sheet-sec-title">System-Prompt pro Anbieter</div>
+                  <div class="provider-tabs">
+                    ${provList.map((p) => `<button class="provider-tab ${p.id === selProv ? 'active' : ''}" data-host-prompt-provider="${esc(p.id)}">
+                      <span class="provider-mark" style="background:${PROVIDER_COLORS[p.id] || '#7c8cff'}"></span>
+                      <span>${esc(p.name)}</span>
+                    </button>`).join('')}
+                  </div>
+                  <div class="card">
+                    <textarea id="host-provider-prompt-ta" class="field-textarea" placeholder="Standard-Anweisungen nur für ${esc(provList.find((p) => p.id === selProv)?.name || selProv)} …">${esc(ui.providerPromptDraft)}</textarea>
+                    <div style="display:flex;gap:8px">
+                      <button class="btn btn-primary" style="flex:1" data-action="save-provider-prompt">Speichern</button>
+                      ${(ui.providerPromptDraft || serverProvPrompt) ? `<button class="btn" data-action="clear-provider-prompt">Leeren</button>` : ''}
+                    </div>
+                  </div>
+                </div>` : ''}
+              `;
+            }
           } else if (ui.settingsTab === 'updates') {
             let upCard = '';
             if (up.phase === 'checking') {
@@ -2992,8 +3553,9 @@
           }
 
           body = `
-            <div class="seg three">
-              <button class="${ui.settingsTab === 'connection' ? 'active' : ''}" data-settings-tab="connection">Verbindung</button>
+            <div class="seg four">
+              <button class="${ui.settingsTab === 'connection' ? 'active' : ''}" data-settings-tab="connection">Host</button>
+              <button class="${ui.settingsTab === 'host' ? 'active' : ''}" data-settings-tab="host">Prompts</button>
               <button class="${ui.settingsTab === 'app' ? 'active' : ''}" data-settings-tab="app">App</button>
               <button class="${ui.settingsTab === 'updates' ? 'active' : ''}" data-settings-tab="updates">Updates</button>
             </div>
@@ -3047,7 +3609,7 @@
           return;
         }
 
-        const identity = `${ui.sheet}:${ui.settingsTab}:${ui.modelTabProvider || ''}:${ui.sheetContext || ''}:${ui.connectTab}:${ui.directAuth}`;
+        const identity = `${ui.sheet}:${ui.settingsTab}:${ui.modelTabProvider || ''}:${ui.providerPromptTab || ''}:${ui.sheetContext || ''}:${ui.connectTab}:${ui.directAuth}`;
         if (content.title !== ui.cache.sheetTitle) {
           titleEl.textContent = content.title;
           ui.cache.sheetTitle = content.title;
@@ -3124,6 +3686,7 @@
               <span>${esc(topSub)}</span>
             </div>
           </div>
+          ${isConnected && session ? `<button class="icon-btn ${ui.chatSearchOpen ? 'active' : ''}" data-action="toggle-chat-search" aria-label="Im Chat suchen">${icon('search', 17)}</button>` : ''}
           ${isConnected ? `<button class="icon-btn" data-action="new-session" aria-label="Neuer Chat">${icon('plus', 18)}</button>` : ''}
           <button class="icon-btn" data-open-settings="${hasUpdate ? 'updates' : 'connection'}" aria-label="Einstellungen">
             ${icon('settings', 17)}
@@ -3191,6 +3754,90 @@
           return;
         }
 
+        if (target.dataset.copyText) {
+          const text = decodeURIComponent(target.dataset.copyText);
+          navigator.clipboard?.writeText(text).then(() => showToast('Antwort kopiert')).catch(() => showToast('Kopieren nicht möglich'));
+          return;
+        }
+
+        if (target.dataset.toggleCode) {
+          const key = target.dataset.toggleCode;
+          if (!ui.expandedCode.delete(key)) {
+            ui.expandedCode.add(key);
+          }
+          render();
+          return;
+        }
+
+        if (target.dataset.goalAction) {
+          const s = activeSession();
+          if (s) {
+            await sendCommand({ type: target.dataset.goalAction, sessionId: s.id });
+            if (ui.sheet === 'goal') {
+              render();
+            }
+          }
+          return;
+        }
+
+        if (target.dataset.goalMax !== undefined) {
+          ui.goalMaxIterations = Number(target.dataset.goalMax) || 0;
+          render();
+          return;
+        }
+
+        if (target.dataset.openRename) {
+          const id = target.dataset.openRename;
+          const t = (ui.snap?.remote?.sessions || []).find((s) => s.id === id);
+          ui.sheetContext = id;
+          ui.renameDraft = t?.title || '';
+          ui.sheet = 'rename';
+          render();
+          const inp = document.getElementById('rename-chat-input');
+          if (inp) {
+            inp.focus({ preventScroll: true });
+            inp.select?.();
+          }
+          return;
+        }
+
+        if (target.dataset.duplicateSession) {
+          await sendCommand({ type: 'duplicate_session', sessionId: target.dataset.duplicateSession });
+          ui.sheet = null;
+          showToast('Chat dupliziert (Fork)');
+          render();
+          return;
+        }
+
+        if (target.dataset.exportZip) {
+          const res = await sendCommand({ type: 'export_workspace_zip', sessionId: target.dataset.exportZip });
+          ui.sheet = null;
+          if (res.ok) showToast('Sandbox-ZIP wird auf dem Host erstellt …');
+          render();
+          return;
+        }
+
+        if (target.dataset.hostPromptProvider) {
+          ui.providerPromptTab = target.dataset.hostPromptProvider;
+          ui.providerPromptSyncedKey = null;
+          render();
+          return;
+        }
+
+        if (target.dataset.editQueued) {
+          const s = activeSession();
+          if (s) {
+            const qText = decodeURIComponent(target.dataset.editQueuedText || '');
+            if (qText) {
+              setCurrentDraft(ui.draft.trim() ? `${ui.draft}\n${qText}` : qText);
+            }
+            await sendCommand({ type: 'unqueue', sessionId: s.id, itemId: target.dataset.editQueued });
+            render();
+            document.getElementById('composer-ta')?.focus({ preventScroll: true });
+          }
+          return;
+        }
+
         if (target.dataset.selectSession) {
           await selectSession(target.dataset.selectSession);
           return;
@@ -3225,6 +3872,8 @@
           ui.sheet = target.dataset.openSheet;
           if (ui.sheet === 'model') {
             ui.modelTabProvider = activeSession()?.provider || null;
+          } else if (ui.sheet === 'options') {
+            ui.chatPromptChatId = null;
           }
           render();
           return;
@@ -3233,6 +3882,8 @@
         if (target.dataset.openSettings) {
           ui.drawerOpen = false;
           ui.settingsTab = target.dataset.openSettings;
+          ui.globalPromptSynced = null;
+          ui.providerPromptSyncedKey = null;
           ui.sheet = 'settings';
           render();
           return;
@@ -3463,13 +4114,126 @@
             }
             render();
             break;
+          case 'toggle-goal-armed':
+            ui.goalArmed = !ui.goalArmed;
+            render();
+            break;
+          case 'toggle-chat-search':
+            ui.chatSearchOpen = !ui.chatSearchOpen;
+            if (!ui.chatSearchOpen) {
+              ui.chatSearchQuery = '';
+              ui.chatSearchCursor = 0;
+            }
+            render();
+            break;
+          case 'close-chat-search':
+            ui.chatSearchOpen = false;
+            ui.chatSearchQuery = '';
+            ui.chatSearchCursor = 0;
+            render();
+            break;
+          case 'chat-search-prev':
+          case 'chat-search-next': {
+            const detail = ui.snap?.remote?.selectedDetail;
+            const matches = searchMatchingIndices(detail?.messages || [], ui.chatSearchQuery);
+            if (matches.length) {
+              ui.chatSearchCursor += target.dataset.action === 'chat-search-next' ? 1 : -1;
+              render();
+              scrollToSearchMatch(matches);
+            }
+            break;
+          }
+          case 'copy-last-reply': {
+            const detail = ui.snap?.remote?.selectedDetail;
+            const msgs = detail?.messages || [];
+            let text = '';
+            for (let i = msgs.length - 1; i >= 0; i--) {
+              if (msgs[i].role === 'assistant') {
+                text = plainMessageText(msgs[i]);
+                if (text) break;
+              }
+            }
+            if (!text) {
+              showToast('Keine Antwort zum Kopieren vorhanden');
+            } else {
+              navigator.clipboard?.writeText(text).then(() => showToast('Letzte Antwort kopiert')).catch(() => showToast('Kopieren nicht möglich'));
+            }
+            ui.sheet = null;
+            render();
+            break;
+          }
+          case 'submit-rename': {
+            const id = target.dataset.renameId;
+            const title = ui.renameDraft.trim();
+            if (id && title) {
+              await sendCommand({ type: 'rename_session', sessionId: id, title });
+              ui.sheet = null;
+              showToast('Chat umbenannt');
+              render();
+            }
+            break;
+          }
+          case 'save-chat-prompt': {
+            const s = activeSession();
+            if (s) {
+              await sendCommand({ type: 'set_chat_system_prompt', sessionId: s.id, prompt: ui.chatPromptDraft.trim() || undefined });
+              showToast('Chat-System-Prompt gespeichert');
+            }
+            break;
+          }
+          case 'clear-chat-prompt': {
+            const s = activeSession();
+            if (s) {
+              ui.chatPromptDraft = '';
+              await sendCommand({ type: 'set_chat_system_prompt', sessionId: s.id, prompt: '' });
+              showToast('Chat-System-Prompt geleert');
+              render();
+            }
+            break;
+          }
+          case 'save-global-prompt': {
+            const prompt = ui.globalPromptDraft.trim();
+            ui.globalPromptSynced = prompt;
+            await sendCommand({ type: 'set_global_system_prompt', prompt: prompt || undefined });
+            showToast('Globaler System-Prompt gespeichert');
+            break;
+          }
+          case 'clear-global-prompt': {
+            ui.globalPromptDraft = '';
+            ui.globalPromptSynced = '';
+            await sendCommand({ type: 'set_global_system_prompt', prompt: '' });
+            showToast('Globaler System-Prompt geleert');
+            render();
+            break;
+          }
+          case 'save-provider-prompt': {
+            const prov = ui.providerPromptTab;
+            if (prov) {
+              const prompt = ui.providerPromptDraft.trim();
+              ui.providerPromptSyncedKey = `${prov}:${prompt}`;
+              await sendCommand({ type: 'set_provider_system_prompt', provider: prov, prompt: prompt || undefined });
+              showToast('Anbieter-System-Prompt gespeichert');
+            }
+            break;
+          }
+          case 'clear-provider-prompt': {
+            const prov = ui.providerPromptTab;
+            if (prov) {
+              ui.providerPromptDraft = '';
+              ui.providerPromptSyncedKey = `${prov}:`;
+              await sendCommand({ type: 'set_provider_system_prompt', provider: prov, prompt: '' });
+              showToast('Anbieter-System-Prompt geleert');
+              render();
+            }
+            break;
+          }
         }
       });
 
       document.addEventListener('input', (event) => {
         const el = event.target;
         if (el.id === 'composer-ta') {
-          ui.draft = el.value;
+          setCurrentDraft(el.value);
           el.style.height = 'auto';
           el.style.height = `${Math.min(140, el.scrollHeight)}px`;
           const sendBtn = document.querySelector('[data-action="send-msg"]');
@@ -3484,6 +4248,34 @@
           render();
           return;
         }
+        if (el.id === 'chat-search-input') {
+          ui.chatSearchQuery = el.value;
+          ui.chatSearchCursor = 0;
+          render();
+          const matches = searchMatchingIndices(ui.snap?.remote?.selectedDetail?.messages || [], ui.chatSearchQuery);
+          if (matches.length) scrollToSearchMatch(matches);
+          return;
+        }
+        if (el.id === 'goal-verify-input') {
+          ui.goalVerifyCmd = el.value;
+          return;
+        }
+        if (el.id === 'rename-chat-input') {
+          ui.renameDraft = el.value;
+          return;
+        }
+        if (el.id === 'chat-prompt-ta') {
+          ui.chatPromptDraft = el.value;
+          return;
+        }
+        if (el.id === 'host-global-prompt-ta') {
+          ui.globalPromptDraft = el.value;
+          return;
+        }
+        if (el.id === 'host-provider-prompt-ta') {
+          ui.providerPromptDraft = el.value;
+          return;
+        }
         if (el.dataset?.form) {
           ui.form[el.dataset.form] = el.value;
         }
@@ -3496,12 +4288,33 @@
             void submitMessage('direct');
           }
         }
+        if (event.target?.id === 'rename-chat-input' && event.key === 'Enter') {
+          event.preventDefault();
+          const btn = document.querySelector('[data-action="submit-rename"]');
+          btn?.click();
+        }
+        if (event.target?.id === 'chat-search-input' && event.key === 'Enter') {
+          event.preventDefault();
+          const matches = searchMatchingIndices(ui.snap?.remote?.selectedDetail?.messages || [], ui.chatSearchQuery);
+          if (matches.length) {
+            ui.chatSearchCursor += event.shiftKey ? -1 : 1;
+            render();
+            scrollToSearchMatch(matches);
+          }
+        }
       });
 
       // Android hardware/gesture Back button hook called by MainActivity.kt
       window.__quorumHandleBack = () => {
         if (ui.sheet) {
           ui.sheet = null;
+          render();
+          return true;
+        }
+        if (ui.chatSearchOpen) {
+          ui.chatSearchOpen = false;
+          ui.chatSearchQuery = '';
+          ui.chatSearchCursor = 0;
           render();
           return true;
         }

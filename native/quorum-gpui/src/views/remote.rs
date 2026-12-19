@@ -651,25 +651,38 @@ fn render_connected_remote_chats(
             .first()
             .and_then(|s| s["id"].as_str().map(ToOwned::to_owned))
     });
-    let detail_messages = selected_id
-        .as_deref()
-        .and_then(|sid| {
-            app.remote_ui
-                .client_state
-                .as_ref()?
-                .get("details")?
-                .get(sid)
-        })
-        .and_then(|d| d["messages"].as_array())
-        .cloned()
-        .unwrap_or_default();
-    let selected_running = selected_id.as_deref().is_some_and(|sid| {
+    let selected_session = selected_id.as_deref().and_then(|sid| {
         sessions
             .iter()
             .find(|s| s["id"].as_str() == Some(sid))
-            .and_then(|s| s["running"].as_bool())
-            .unwrap_or(false)
+            .cloned()
     });
+    let selected_detail = app.remote_ui.client_state.as_ref().and_then(|state| {
+        let projected = state.get("selectedDetail").filter(|d| d.is_object());
+        if let Some(detail) = projected {
+            let matches_selected = selected_id
+                .as_deref()
+                .is_none_or(|sid| detail["id"].as_str() == Some(sid));
+            if matches_selected {
+                return Some(detail);
+            }
+        }
+        selected_id
+            .as_deref()
+            .and_then(|sid| state.get("details")?.get(sid))
+    });
+    let detail_messages = selected_detail
+        .and_then(|d| d["messages"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let detail_queued = selected_detail
+        .and_then(|d| d["queued"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let selected_running = selected_session
+        .as_ref()
+        .and_then(|s| s["running"].as_bool())
+        .unwrap_or(false);
     let stop_sid = selected_id.clone();
     let no_sessions = sessions.is_empty();
     let no_messages = detail_messages.is_empty();
@@ -738,8 +751,7 @@ fn render_connected_remote_chats(
                                 .id("rc-new-remote-chat")
                                 .w_full()
                                 .on_click(cx.listener(|this, _ev, _win, _cx| {
-                                    this.remote_client
-                                        .send_command(serde_json::json!({ "kind": "new_session" }));
+                                    this.send_remote_new_session();
                                 }))
                                 .child(icon("plus", 14.0, theme.accent_fg))
                                 .child("Neuer Remote-Chat"),
@@ -759,6 +771,7 @@ fn render_connected_remote_chats(
                             let prov = s["provider"].as_str().unwrap_or("claude").to_owned();
                             let pinned = s["pinned"].as_bool().unwrap_or(false);
                             let running = s["running"].as_bool().unwrap_or(false);
+                            let goal_active = s["goal"]["status"].as_str() == Some("active");
                             let active = selected_id.as_deref() == Some(id.as_str());
                             let click_id = id.clone();
                             let pin_id = id.clone();
@@ -796,6 +809,9 @@ fn render_connected_remote_chats(
                                         .truncate()
                                         .child(SharedString::from(title)),
                                 )
+                                .when(goal_active, |row| {
+                                    row.child(icon("flag", 11.0, theme.accent))
+                                })
                                 .when(running, |row| {
                                     row.child(pulsing_dot(
                                         SharedString::from(format!("rc-run-{id}")),
@@ -825,7 +841,7 @@ fn render_connected_remote_chats(
                                                 .on_click(cx.listener(
                                                     move |this, _ev, _win, cx| {
                                                         cx.stop_propagation();
-                                                        this.send_remote_pin(&pin_id);
+                                                        this.send_remote_pin(&pin_id, !pinned);
                                                     },
                                                 ))
                                                 .child(icon(
@@ -861,6 +877,12 @@ fn render_connected_remote_chats(
                         .h_full()
                         .flex()
                         .flex_col()
+                        .when_some(selected_session.clone(), |col, sess| {
+                            col.child(render_remote_chat_header(app, &sess, cx))
+                                .when(sess["goal"].is_object(), |col2| {
+                                    col2.child(render_remote_goal_banner(app, &sess, cx))
+                                })
+                        })
                         .child(
                             div()
                                 .id("rc-messages-scroll")
@@ -893,49 +915,18 @@ fn render_connected_remote_chats(
                                     )
                                 })
                                 .children(detail_messages.into_iter().enumerate().map(|(mi, msg)| {
-                                    let role = msg["role"].as_str().unwrap_or("assistant");
-                                    let msg_id = msg["id"].as_str().unwrap_or("");
-                                    let text = msg["blocks"]
-                                        .as_array()
-                                        .map(|arr| {
-                                            arr.iter()
-                                                .filter_map(|b| b["text"].as_str())
-                                                .collect::<Vec<_>>()
-                                                .join("\n")
-                                        })
-                                        .unwrap_or_default();
-                                    let body: AnyElement = if role == "user" {
-                                        div()
-                                            .text_size(em(13.5))
-                                            .text_color(theme.text)
-                                            .child(SharedString::from(text))
-                                            .into_any_element()
-                                    } else {
-                                        render_markdown(
-                                            theme,
-                                            app.lang,
-                                            &text,
-                                            &format!("rc-{msg_id}-{mi}"),
-                                            false,
-                                        )
-                                    };
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .when(role == "user", |d| d.justify_end())
-                                        .child(
-                                            div()
-                                                .max_w(em(680.0))
-                                                .px(em(14.0))
-                                                .py(em(10.0))
-                                                .rounded(theme.radius_lg)
-                                                .bg(theme.surface)
-                                                .border_1()
-                                                .border_color(theme.border)
-                                                .child(body),
-                                        )
+                                    render_remote_message(app, &msg, mi)
                                 })),
                         )
+                        .when(!detail_queued.is_empty(), |col| {
+                            let q_sid = selected_id.clone().unwrap_or_default();
+                            col.child(render_remote_queue_strip(
+                                app,
+                                &q_sid,
+                                &detail_queued,
+                                cx,
+                            ))
+                        })
                         .child(
                             div()
                                 .w_full()
@@ -988,6 +979,473 @@ fn render_connected_remote_chats(
                         ),
                 ),
         )
+        .into_any_element()
+}
+
+fn render_remote_chat_header(
+    app: &QuorumApp,
+    sess: &serde_json::Value,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let sid = sess["id"].as_str().unwrap_or_default().to_owned();
+    let title = sess["title"].as_str().unwrap_or("Chat").to_owned();
+    let prov = sess["provider"].as_str().unwrap_or("claude").to_owned();
+    let model_label = sess["modelLabel"]
+        .as_str()
+        .or_else(|| sess["model"].as_str())
+        .unwrap_or(&prov)
+        .to_owned();
+    let effort = sess["effort"]
+        .as_str()
+        .filter(|e| !e.is_empty())
+        .map(ToOwned::to_owned);
+    let has_cwd = sess["cwd"].as_str().is_some_and(|c| !c.trim().is_empty());
+    let fork_id = sid.clone();
+    let zip_id = sid.clone();
+    let compact_id = sid;
+
+    div()
+        .w_full()
+        .px(em(14.0))
+        .py(em(8.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(em(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(em(8.0))
+                .min_w_0()
+                .flex_1()
+                .child(provider_mark(&prov, 14.0))
+                .child(
+                    div()
+                        .text_size(em(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .truncate()
+                        .child(SharedString::from(title)),
+                )
+                .child(badge(theme, model_label, theme.muted, theme.overlay))
+                .when_some(effort, |row, eff| {
+                    row.child(badge(theme, eff, theme.accent, theme.accent_soft))
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(em(4.0))
+                .child(
+                    icon_btn(theme, 26.0)
+                        .id("rc-hdr-fork")
+                        .tooltip(simple_tooltip(*theme, "Chat duplizieren (Fork)", None))
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.send_remote_duplicate(&fork_id);
+                            this.set_toast_tone("Remote-Chat dupliziert.", ToastTone::Ok, cx);
+                        }))
+                        .child(icon("git-branch", 13.0, theme.muted)),
+                )
+                .when(has_cwd, |row| {
+                    row.child(
+                        icon_btn(theme, 26.0)
+                            .id("rc-hdr-zip")
+                            .tooltip(simple_tooltip(
+                                *theme,
+                                "Workspace als Sandbox-ZIP auf Host erstellen",
+                                None,
+                            ))
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                this.send_remote_export_zip(&zip_id);
+                                this.set_toast_tone(
+                                    "Sandbox-ZIP auf Host gestartet.",
+                                    ToastTone::Info,
+                                    cx,
+                                );
+                            }))
+                            .child(icon("folder-archive", 13.0, theme.muted)),
+                    )
+                })
+                .child(
+                    icon_btn(theme, 26.0)
+                        .id("rc-hdr-compact")
+                        .tooltip(simple_tooltip(*theme, "Verlauf kompaktieren", None))
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.send_remote_compact(&compact_id);
+                            this.set_toast_tone(
+                                "Kompaktierung auf Host gestartet.",
+                                ToastTone::Info,
+                                cx,
+                            );
+                        }))
+                        .child(icon("minimize-2", 13.0, theme.muted)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_remote_goal_banner(
+    app: &QuorumApp,
+    sess: &serde_json::Value,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let sid = sess["id"].as_str().unwrap_or_default().to_owned();
+    let goal = &sess["goal"];
+    let status = goal["status"].as_str().unwrap_or("active");
+    let objective = goal["objective"].as_str().unwrap_or_default().to_owned();
+    let last_note = goal["lastNote"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .map(ToOwned::to_owned);
+    let iter = goal["iteration"].as_u64().unwrap_or(1);
+    let max_iter = goal["maxIterations"].as_u64().unwrap_or(0);
+    let round_text = if max_iter > 0 {
+        format!("Runde {iter}/{max_iter}")
+    } else {
+        format!("Runde {iter} · ∞")
+    };
+    let (status_label, tone_fg, tone_bg) = match status {
+        "achieved" => ("Ziel erreicht", theme.ok, theme.ok_soft),
+        "stopped" => ("Gestoppt", theme.warn, theme.warn_soft),
+        "blocked" => ("Blockiert", theme.warn, theme.warn_soft),
+        "max-reached" | "max_reached" => ("Rundenlimit", theme.warn, theme.warn_soft),
+        "failed" => ("Fehlgeschlagen", theme.bad, theme.bad_soft),
+        _ => ("Ziel aktiv", theme.accent, theme.accent_soft),
+    };
+    let is_active = status == "active";
+    let can_resume = !is_active && status != "achieved";
+    let stop_sid = sid.clone();
+    let resume_sid = sid.clone();
+    let clear_sid = sid;
+
+    div()
+        .w_full()
+        .px(em(14.0))
+        .py(em(8.0))
+        .bg(theme.overlay)
+        .border_b_1()
+        .border_color(with_alpha(tone_fg, 0.3))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(em(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(em(3.0))
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(6.0))
+                        .child(icon("flag", 12.0, tone_fg))
+                        .child(badge(theme, status_label, tone_fg, tone_bg))
+                        .child(
+                            div()
+                                .text_size(em(11.0))
+                                .text_color(theme.subtle)
+                                .child(SharedString::from(round_text)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(em(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child(SharedString::from(objective)),
+                )
+                .when_some(last_note, |col, note| {
+                    col.child(
+                        div()
+                            .text_size(em(11.5))
+                            .text_color(theme.muted)
+                            .child(SharedString::from(note)),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(em(6.0))
+                .when(is_active, |row| {
+                    row.child(
+                        btn_danger(theme)
+                            .id("rc-goal-stop")
+                            .on_click(cx.listener(move |this, _ev, _win, _cx| {
+                                this.send_remote_goal_action(&stop_sid, "stop_goal");
+                            }))
+                            .child(icon("square", 11.0, theme.bad))
+                            .child("Stopp"),
+                    )
+                })
+                .when(can_resume, |row| {
+                    row.child(
+                        btn_primary(theme)
+                            .id("rc-goal-resume")
+                            .on_click(cx.listener(move |this, _ev, _win, _cx| {
+                                this.send_remote_goal_action(&resume_sid, "resume_goal");
+                            }))
+                            .child(icon("play", 11.0, theme.accent_fg))
+                            .child("Weiter"),
+                    )
+                })
+                .child(
+                    icon_btn(theme, 24.0)
+                        .id("rc-goal-clear")
+                        .tooltip(simple_tooltip(*theme, "Ziel entfernen", None))
+                        .on_click(cx.listener(move |this, _ev, _win, _cx| {
+                            this.send_remote_goal_action(&clear_sid, "clear_goal");
+                        }))
+                        .child(icon("x", 12.0, theme.muted)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_remote_message(app: &QuorumApp, msg: &serde_json::Value, mi: usize) -> AnyElement {
+    let theme = &app.theme;
+    let role = msg["role"].as_str().unwrap_or("assistant");
+    let msg_id = msg["id"].as_str().unwrap_or("");
+    let blocks = msg["blocks"].as_array();
+
+    if role == "user" {
+        let text = blocks
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        return div()
+            .w_full()
+            .flex()
+            .justify_end()
+            .child(
+                div()
+                    .max_w(em(680.0))
+                    .px(em(14.0))
+                    .py(em(10.0))
+                    .rounded(theme.radius_lg)
+                    .bg(theme.overlay)
+                    .border_1()
+                    .border_color(theme.border_strong)
+                    .text_size(em(13.5))
+                    .text_color(theme.text)
+                    .child(SharedString::from(text)),
+            )
+            .into_any_element();
+    }
+
+    let mut children: Vec<AnyElement> = Vec::new();
+    if let Some(arr) = blocks {
+        for (bi, block) in arr.iter().enumerate() {
+            let kind = block["kind"].as_str().unwrap_or("text");
+            match kind {
+                "text" => {
+                    if let Some(text) = block["text"].as_str()
+                        && !text.is_empty()
+                    {
+                        children.push(render_markdown(
+                            theme,
+                            app.lang,
+                            text,
+                            &format!("rc-{msg_id}-{mi}-{bi}"),
+                            false,
+                        ));
+                    }
+                }
+                "thinking" => {
+                    if let Some(text) = block["text"].as_str()
+                        && !text.trim().is_empty()
+                    {
+                        let preview: String = text.trim().chars().take(180).collect();
+                        children.push(
+                            div()
+                                .px(em(10.0))
+                                .py(em(7.0))
+                                .rounded(theme.radius_sm)
+                                .bg(theme.overlay)
+                                .border_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .child(icon("sparkles", 12.0, theme.subtle))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(em(11.5))
+                                        .text_color(theme.subtle)
+                                        .truncate()
+                                        .child(SharedString::from(preview)),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+                "tool" => {
+                    let name = block["name"].as_str().unwrap_or("Werkzeug");
+                    let status = block["status"].as_str().unwrap_or_else(|| {
+                        if block["running"].as_bool().unwrap_or(false) {
+                            "running"
+                        } else if block["isError"].as_bool().unwrap_or(false) {
+                            "error"
+                        } else {
+                            "done"
+                        }
+                    });
+                    let (icon_name, icon_color) = match status {
+                        "running" => ("wrench", theme.accent),
+                        "error" => ("x", theme.bad),
+                        _ => ("check", theme.ok),
+                    };
+                    children.push(
+                        div()
+                            .px(em(10.0))
+                            .py(em(6.0))
+                            .rounded(theme.radius_sm)
+                            .bg(theme.overlay)
+                            .border_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .gap(em(7.0))
+                            .child(icon(icon_name, 12.0, icon_color))
+                            .child(
+                                div()
+                                    .text_size(em(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted)
+                                    .child(SharedString::from(name.to_owned())),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(err) = msg["error"].as_str().filter(|e| !e.is_empty()) {
+        children.push(
+            div()
+                .px(em(10.0))
+                .py(em(7.0))
+                .rounded(theme.radius_sm)
+                .bg(theme.bad_soft)
+                .border_1()
+                .border_color(with_alpha(theme.bad, 0.3))
+                .text_size(em(12.0))
+                .text_color(theme.bad)
+                .child(SharedString::from(err.to_owned()))
+                .into_any_element(),
+        );
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .child(
+            div()
+                .max_w(em(720.0))
+                .px(em(14.0))
+                .py(em(10.0))
+                .rounded(theme.radius_lg)
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border)
+                .flex()
+                .flex_col()
+                .gap(em(8.0))
+                .children(children),
+        )
+        .into_any_element()
+}
+
+fn render_remote_queue_strip(
+    app: &QuorumApp,
+    sid: &str,
+    queued: &[serde_json::Value],
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    div()
+        .w_full()
+        .px(em(12.0))
+        .py(em(8.0))
+        .border_t_1()
+        .border_color(theme.border)
+        .bg(theme.overlay)
+        .flex()
+        .flex_col()
+        .gap(em(4.0))
+        .child(
+            div()
+                .text_size(em(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.subtle)
+                .child(SharedString::from(format!(
+                    "IN DER WARTESCHLANGE ({})",
+                    queued.len()
+                ))),
+        )
+        .children(queued.iter().map(|q| {
+            let qid = q["id"].as_str().unwrap_or_default().to_owned();
+            let qtext = q["text"].as_str().unwrap_or_default().to_owned();
+            let send_sid = sid.to_owned();
+            let send_qid = qid.clone();
+            let drop_sid = sid.to_owned();
+            let drop_qid = qid.clone();
+            div()
+                .w_full()
+                .px(em(8.0))
+                .py(em(4.0))
+                .rounded(theme.radius_sm)
+                .bg(theme.surface)
+                .flex()
+                .items_center()
+                .gap(em(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(em(12.0))
+                        .text_color(theme.text)
+                        .truncate()
+                        .child(SharedString::from(qtext)),
+                )
+                .child(
+                    icon_btn(theme, 22.0)
+                        .id(SharedString::from(format!("rc-q-send-{qid}")))
+                        .tooltip(simple_tooltip(*theme, "Jetzt senden", None))
+                        .on_click(cx.listener(move |this, _ev, _win, _cx| {
+                            this.send_remote_send_queued_now(&send_sid, &send_qid);
+                        }))
+                        .child(icon("send", 11.5, theme.accent)),
+                )
+                .child(
+                    icon_btn(theme, 22.0)
+                        .id(SharedString::from(format!("rc-q-rm-{qid}")))
+                        .tooltip(simple_tooltip(*theme, "Entfernen", None))
+                        .on_click(cx.listener(move |this, _ev, _win, _cx| {
+                            this.send_remote_unqueue(&drop_sid, &drop_qid);
+                        }))
+                        .child(icon("x", 11.5, theme.muted)),
+                )
+        }))
         .into_any_element()
 }
 

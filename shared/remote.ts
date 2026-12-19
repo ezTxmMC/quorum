@@ -91,6 +91,20 @@ export interface RemoteProviderOption {
   models: RemoteModelOption[];
 }
 
+export interface RemoteGoalSummary {
+  objective: string;
+  status: 'active' | 'achieved' | 'stopped' | 'blocked' | 'max-reached' | 'max_reached' | 'failed';
+  iteration: number;
+  maxIterations: number;
+  verifyCmd?: string;
+  lastNote?: string;
+}
+
+export interface RemoteHostSettingsSummary {
+  systemPrompt?: string;
+  providerSystemPrompts?: Record<string, string>;
+}
+
 export interface RemoteSessionSummary {
   id: string;
   title: string;
@@ -104,6 +118,8 @@ export interface RemoteSessionSummary {
   ultracode?: boolean;
   chatMode: ChatMode;
   permissionMode: ModeId;
+  systemPrompt?: string;
+  goal?: RemoteGoalSummary;
   pinned?: boolean;
   updatedAt: number;
   createdAt: number;
@@ -155,6 +171,7 @@ export interface RemoteSnapshot {
   providers: RemoteProviderOption[];
   projects: string[];
   limits: RemoteLimitItem[];
+  hostSettings?: RemoteHostSettingsSummary;
 }
 
 export type RemoteCommand =
@@ -172,7 +189,17 @@ export type RemoteCommand =
   | { type: 'set_cwd'; sessionId: string; cwd: string }
   | { type: 'pin_session'; sessionId: string; pinned: boolean }
   | { type: 'delete_session'; sessionId: string }
+  | { type: 'duplicate_session'; sessionId: string }
+  | { type: 'rename_session'; sessionId: string; title: string }
   | { type: 'compact_session'; sessionId: string; focus?: string }
+  | { type: 'start_goal'; sessionId: string; objective: string; maxIterations?: number; verifyCmd?: string }
+  | { type: 'stop_goal'; sessionId: string }
+  | { type: 'resume_goal'; sessionId: string }
+  | { type: 'clear_goal'; sessionId: string }
+  | { type: 'set_global_system_prompt'; prompt?: string }
+  | { type: 'set_provider_system_prompt'; provider: ProviderId; prompt?: string }
+  | { type: 'set_chat_system_prompt'; sessionId: string; prompt?: string }
+  | { type: 'export_workspace_zip'; sessionId?: string }
   | { type: 'dismiss_banner'; sessionId: string };
 
 export const DEFAULT_REMOTE_PORT = 3847;

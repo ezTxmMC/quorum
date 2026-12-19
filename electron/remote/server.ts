@@ -613,6 +613,7 @@ export class RemoteHost {
         providers: snapshot.providers,
         projects: snapshot.projects,
         limits: snapshot.limits,
+        hostSettings: snapshot.hostSettings ?? null,
       },
     });
   }

@@ -269,6 +269,10 @@ impl QuorumApp {
             .map(|s| s.cwd.clone())
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        self.export_workspace_zip_for_cwd(cwd, cx);
+    }
+
+    pub fn export_workspace_zip_for_cwd(&mut self, cwd: String, cx: &mut Context<Self>) {
         let workspace = PathBuf::from(&cwd);
         if !workspace.is_dir() {
             self.set_toast_tone("Kein gültiger Projektordner aktiv.", ToastTone::Warn, cx);

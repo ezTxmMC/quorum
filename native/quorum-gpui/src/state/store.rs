@@ -297,6 +297,7 @@ impl AppStore {
             existing.extra.entry(k).or_insert(v);
         }
         self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        self.remote_rev = self.remote_rev.wrapping_add(1);
         true
     }
 
@@ -984,29 +985,122 @@ impl AppStore {
         for s in self.data.sessions.iter().take(2) {
             detail_ids.insert(s.id.clone());
         }
-        let providers: Vec<Value> = self
-            .statuses
-            .values()
-            .map(|st| {
-                json!({
-                    "id": st.id,
-                    "installed": st.installed,
-                    "version": st.version,
+
+        let enabled = enabled_providers(
+            &self.data.settings.provider_order,
+            &self.data.settings.disabled_providers,
+        );
+        let show_older = self.data.settings.show_older_models.unwrap_or(false);
+        let mut model_labels: HashMap<(String, String), String> = HashMap::new();
+        let mut providers: Vec<Value> = Vec::with_capacity(enabled.len());
+
+        for pid in &enabled {
+            let meta = crate::state::catalog::provider_meta(pid);
+            let installed = self.statuses.get(*pid).is_some_and(|st| st.installed);
+            let custom = self
+                .data
+                .settings
+                .custom_models
+                .get(*pid)
+                .map(Vec::as_slice);
+            let all_models =
+                crate::state::catalog::all_models_for_provider(pid, &self.statuses, custom);
+            let mut models_json: Vec<Value> = Vec::with_capacity(all_models.len());
+
+            for m in &all_models {
+                let display = crate::state::catalog::model_display_label(m);
+                model_labels.insert(((*pid).to_owned(), m.id.clone()), display.clone());
+                if crate::state::catalog::is_model_hidden(
+                    pid,
+                    &m.id,
+                    &self.data.settings.hidden_models,
+                ) {
+                    continue;
+                }
+                if !show_older && m.legacy.unwrap_or(false) {
+                    continue;
+                }
+                let efforts = crate::state::catalog::model_efforts(pid, Some(m));
+                models_json.push(json!({
+                    "id": m.id,
+                    "label": display,
+                    "group": m.group,
+                    "efforts": efforts,
+                    "speedTiers": m.speed_tiers,
+                    "image": m.image.unwrap_or(false),
+                    "imageEngine": m.image_engine,
+                    "legacy": m.legacy.unwrap_or(false),
+                }));
+            }
+
+            let modes_json: Vec<Value> = crate::state::catalog::modes_for_provider(pid)
+                .iter()
+                .map(|mode| {
+                    json!({
+                        "id": mode.id,
+                        "label": mode.label,
+                        "hint": mode.hint,
+                    })
                 })
-            })
-            .collect();
-        let limits: Vec<Value> = self
-            .cli_usage
-            .values()
-            .filter(|u| u.ok && !u.meters.is_empty() && self.is_provider_enabled(&u.provider))
-            .map(|u| {
-                json!({
-                    "provider": u.provider,
-                    "partial": u.partial,
-                    "meters": u.meters,
-                })
-            })
-            .collect();
+                .collect();
+
+            providers.push(json!({
+                "id": meta.id,
+                "name": meta.name,
+                "vendor": meta.vendor,
+                "color": format!("#{:06x}", meta.color),
+                "installed": installed,
+                "textOnly": matches!(*pid, "ollama" | "local" | "api"),
+                "supportsDirect": meta.supports_direct,
+                "supportsUltracode": meta.supports_ultracode,
+                "modes": modes_json,
+                "models": models_json,
+            }));
+        }
+
+        let now = now_ms();
+        let codex_limits = self
+            .usage_report
+            .as_ref()
+            .and_then(|r| r.codex_limits.as_ref());
+        let mut limits: Vec<Value> = Vec::new();
+        for pid in &enabled {
+            if !matches!(*pid, "claude" | "codex" | "antigravity" | "kimi") {
+                continue;
+            }
+            let meters = crate::state::usage::current_meters(
+                pid,
+                self.cli_usage.get(*pid),
+                codex_limits,
+                now,
+            );
+            for meter in meters {
+                limits.push(json!({
+                    "provider": pid,
+                    "label": meter.label,
+                    "percent": meter.used,
+                    "kind": "used",
+                    "reset": meter.reset,
+                }));
+            }
+        }
+
+        let mut provider_prompts = serde_json::Map::new();
+        for (pid, opts) in &self.data.settings.provider_defaults {
+            if let Some(prompt) = opts
+                .system_prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                provider_prompts.insert(pid.clone(), Value::String(prompt.to_owned()));
+            }
+        }
+        let host_settings = json!({
+            "systemPrompt": self.data.settings.system_prompt,
+            "providerSystemPrompts": provider_prompts,
+        });
+
         RemoteSnapshotInputs {
             sessions: self.data.sessions.clone(),
             detail_ids,
@@ -1015,6 +1109,8 @@ impl AppStore {
             recent_projects: self.data.recent_projects.clone(),
             providers,
             limits,
+            model_labels,
+            host_settings,
         }
     }
 }
@@ -1032,6 +1128,81 @@ fn is_image_path(path: &str) -> bool {
     )
 }
 
+fn project_remote_block(block: &Block) -> Value {
+    match block {
+        Block::Tool {
+            id,
+            name,
+            input,
+            output,
+            running,
+            is_error,
+            ..
+        } => {
+            let status = if running.unwrap_or(false) {
+                "running"
+            } else if is_error.unwrap_or(false) {
+                "error"
+            } else {
+                "done"
+            };
+            let input_str = match input {
+                Value::Null => None,
+                Value::String(s) if s.is_empty() => None,
+                Value::String(s) => Some(s.clone()),
+                other => serde_json::to_string_pretty(other).ok(),
+            };
+            json!({
+                "kind": "tool",
+                "id": id,
+                "name": name,
+                "status": status,
+                "running": running.unwrap_or(false),
+                "isError": is_error.unwrap_or(false),
+                "input": input_str,
+                "output": output,
+            })
+        }
+        other => serde_json::to_value(other).unwrap_or(Value::Null),
+    }
+}
+
+fn project_remote_message(msg: &Message) -> Value {
+    let blocks: Vec<Value> = msg.blocks.iter().map(project_remote_block).collect();
+    json!({
+        "id": msg.id,
+        "role": msg.role,
+        "provider": msg.provider,
+        "model": msg.model,
+        "blocks": blocks,
+        "createdAt": msg.created_at,
+        "error": msg.error,
+        "usage": msg.usage,
+        "compaction": msg.compaction,
+    })
+}
+
+fn session_live_activity(session: &ChatSession) -> Option<String> {
+    let last = session.messages.last()?;
+    if last.role != "assistant" {
+        return Some("Antwortet …".to_owned());
+    }
+    for block in last.blocks.iter().rev() {
+        match block {
+            Block::Tool { name, running, .. } if running.unwrap_or(false) => {
+                if name.is_empty() {
+                    return Some("Werkzeug läuft …".to_owned());
+                }
+                return Some(format!("{name} …"));
+            }
+            Block::Thinking { .. } => return Some("Denkt nach …".to_owned()),
+            Block::Text { .. } => return Some("Antwortet …".to_owned()),
+            _ => {}
+        }
+    }
+    Some("Antwortet …".to_owned())
+}
+
 pub struct RemoteSnapshotInputs {
     pub sessions: Vec<SharedSession>,
     pub detail_ids: HashSet<String>,
@@ -1040,6 +1211,8 @@ pub struct RemoteSnapshotInputs {
     pub recent_projects: Vec<String>,
     pub providers: Vec<Value>,
     pub limits: Vec<Value>,
+    pub model_labels: HashMap<(String, String), String>,
+    pub host_settings: Value,
 }
 
 impl RemoteSnapshotInputs {
@@ -1057,18 +1230,53 @@ impl RemoteSnapshotInputs {
         for s in &self.sessions {
             let running = self.running_ids.contains(&s.id);
             let queued_list = self.queued.get(&s.id).cloned().unwrap_or_default();
+            let model_label = s
+                .options
+                .model
+                .as_deref()
+                .map(|mid| {
+                    let canon = crate::state::catalog::canonical_model(&s.provider, mid);
+                    self.model_labels
+                        .get(&(s.provider.clone(), canon.clone()))
+                        .or_else(|| self.model_labels.get(&(s.provider.clone(), mid.to_owned())))
+                        .cloned()
+                        .unwrap_or(canon)
+                })
+                .unwrap_or_else(|| {
+                    crate::state::catalog::provider_meta(&s.provider)
+                        .name
+                        .to_owned()
+                });
+            let goal_json = s.goal.as_ref().map(|g| {
+                json!({
+                    "objective": g.objective,
+                    "status": g.status,
+                    "iteration": g.iteration,
+                    "maxIterations": g.max_iterations,
+                    "verifyCmd": g.verify_cmd,
+                    "lastNote": g.last_note,
+                })
+            });
+            let activity = if running {
+                session_live_activity(s)
+            } else {
+                None
+            };
             sessions.push(json!({
                 "id": s.id,
                 "title": s.title,
                 "cwd": s.cwd,
                 "provider": s.provider,
                 "model": s.options.model,
-                "modelLabel": s.options.model.clone().unwrap_or_else(|| s.provider.clone()),
+                "modelLabel": model_label,
+                "imageGen": s.options.image_gen,
                 "effort": s.options.effort,
                 "speed": s.options.speed,
                 "ultracode": s.options.ultracode.unwrap_or(false),
-                "chatMode": s.options.chat_mode.clone().unwrap_or_else(|| "agent".to_owned()),
+                "chatMode": s.options.chat_mode.clone().unwrap_or_else(|| "coding".to_owned()),
                 "permissionMode": crate::state::catalog::current_mode_id(&s.provider, &s.options),
+                "systemPrompt": s.options.system_prompt,
+                "goal": goal_json,
                 "pinned": s.pinned.unwrap_or(false),
                 "updatedAt": s.updated_at,
                 "createdAt": s.created_at,
@@ -1076,13 +1284,15 @@ impl RemoteSnapshotInputs {
                 "running": running,
                 "compacting": false,
                 "queuedCount": queued_list.len(),
+                "activity": activity,
             }));
             if self.detail_ids.contains(&s.id) {
+                let messages: Vec<Value> = s.messages.iter().map(project_remote_message).collect();
                 details.insert(
                     s.id.clone(),
                     json!({
                         "id": s.id,
-                        "messages": s.messages,
+                        "messages": messages,
                         "queued": queued_list,
                     }),
                 );
@@ -1097,6 +1307,7 @@ impl RemoteSnapshotInputs {
             "providers": self.providers,
             "projects": self.recent_projects,
             "limits": self.limits,
+            "hostSettings": self.host_settings,
         })
     }
 }
@@ -1289,6 +1500,105 @@ mod tests {
         assert_eq!(
             req["options"]["systemPrompt"],
             "Always follow Pureline 2.0\n\nPrefer cargo clippy checks\n\nFocus on auth module"
+        );
+    }
+
+    #[test]
+    fn remote_snapshot_projects_providers_limits_goals_tools_and_host_settings() {
+        let mut data = PersistedData::default();
+        data.settings.provider_order = vec!["kimi".to_owned(), "claude".to_owned()];
+        data.settings.disabled_providers = vec!["codex".to_owned()];
+        data.settings.system_prompt = Some("Global prompt".to_owned());
+        data.settings.provider_defaults.insert(
+            "kimi".to_owned(),
+            ProviderOptions {
+                system_prompt: Some("Kimi prompt".to_owned()),
+                ..Default::default()
+            },
+        );
+        let mut store = AppStore::new(data);
+        let sid = store.create_session(Some("/tmp/demo".to_owned()), Some("kimi".to_owned()));
+        if let Some(sess) = store.data.sessions.iter_mut().find(|s| s.id == sid) {
+            sess.options.system_prompt = Some("Chat prompt".to_owned());
+            sess.goal = Some(quorum_core::goal::GoalState::new(
+                "Alle Checks grün".to_owned(),
+                Some("cargo test".to_owned()),
+                10,
+            ));
+            sess.messages.push(Message {
+                id: "m1".to_owned(),
+                role: "assistant".to_owned(),
+                blocks: vec![Block::Tool {
+                    id: "t1".to_owned(),
+                    name: "run_command".to_owned(),
+                    input: json!({ "cmd": "cargo test" }),
+                    output: Some("ok".to_owned()),
+                    running: Some(false),
+                    is_error: Some(false),
+                    extra: HashMap::new(),
+                }],
+                ..Default::default()
+            });
+        }
+        store.cli_usage.insert(
+            "kimi".to_owned(),
+            CliUsage {
+                provider: "kimi".to_owned(),
+                ok: true,
+                meters: vec![crate::state::models::UsageMeter {
+                    label: "Monthly limit".to_owned(),
+                    percent: 42.0,
+                    reset: Some("resets in 5d".to_owned()),
+                    group: None,
+                    kind: "used".to_owned(),
+                }],
+                ..Default::default()
+            },
+        );
+        // Codex is disabled so its limits must not be projected.
+        store.usage_report = Some(UsageReport {
+            days: Vec::new(),
+            codex_limits: Some(crate::state::models::CodexLimits {
+                plan: Some("pro".to_owned()),
+                primary: Some(crate::state::models::RateWindow {
+                    used_percent: 30.0,
+                    window_minutes: 300,
+                    resets_at: 2_000_000_000,
+                }),
+                secondary: None,
+                at: now_ms(),
+            }),
+        });
+
+        let snap = store.remote_snapshot_inputs().into_json();
+        let providers = snap["providers"].as_array().unwrap();
+        assert_eq!(providers[0]["id"], "kimi");
+        assert!(!providers.iter().any(|p| p["id"] == "codex"));
+        let kimi_models = providers[0]["models"].as_array().unwrap();
+        assert!(!kimi_models.is_empty());
+        assert_eq!(kimi_models[0]["efforts"], json!(["low", "high", "max"]));
+
+        let limits = snap["limits"].as_array().unwrap();
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0]["provider"], "kimi");
+        assert_eq!(limits[0]["label"], "Monthly limit");
+        assert_eq!(limits[0]["kind"], "used");
+
+        let s0 = &snap["sessions"][0];
+        assert_eq!(s0["chatMode"], "coding");
+        assert_eq!(s0["modelLabel"], "Kimi K3.1 Pro");
+        assert_eq!(s0["systemPrompt"], "Chat prompt");
+        assert_eq!(s0["goal"]["objective"], "Alle Checks grün");
+        assert_eq!(s0["goal"]["status"], "active");
+
+        let tool_block = &snap["details"][&sid]["messages"][0]["blocks"][0];
+        assert_eq!(tool_block["status"], "done");
+        assert!(tool_block["input"].is_string());
+
+        assert_eq!(snap["hostSettings"]["systemPrompt"], "Global prompt");
+        assert_eq!(
+            snap["hostSettings"]["providerSystemPrompts"]["kimi"],
+            "Kimi prompt"
         );
     }
 }
