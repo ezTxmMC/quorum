@@ -1,15 +1,19 @@
 use crate::app::QuorumApp;
+use crate::i18n::tr;
 use crate::state::catalog::{cli_commands, ordered_providers, provider_meta};
 use crate::state::store::ToastTone;
-use crate::theme::em;
+use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
 use crate::ui::icons::icon;
 use crate::ui::motion::spinning_icon;
-use crate::ui::primitives::{badge, btn, btn_ghost, btn_primary, section_card, simple_tooltip};
+use crate::ui::primitives::{
+    badge, btn, btn_ghost, btn_primary, section_card, simple_tooltip, view_header,
+};
 use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
+    let lang = app.lang;
     let active_provider = app.tools_provider.as_str();
     let meta = provider_meta(active_provider);
     let status = app.store.statuses.get(active_provider);
@@ -39,6 +43,12 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                 .flex()
                 .flex_col()
                 .gap(em(16.0))
+                .child(view_header(
+                    theme,
+                    "wrench",
+                    tr(lang, "CLI-Werkzeuge"),
+                    tr(lang, "Provider-CLIs prüfen, erkennen und direkt ausführen"),
+                ))
                 .child(div().flex().flex_wrap().gap(em(6.0)).children(
                     providers.into_iter().map(|pid| {
                         let pm = provider_meta(pid);
@@ -50,6 +60,11 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                 theme.accent_soft
                             } else {
                                 theme.surface
+                            })
+                            .border_color(if selected {
+                                with_alpha(theme.accent, 0.45)
+                            } else {
+                                theme.border
                             })
                             .text_color(if selected { theme.accent } else { theme.text })
                             .when(!is_installed && !selected, |b| b.opacity(0.65))
@@ -83,7 +98,11 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                         )
                                         .child(badge(
                                             theme,
-                                            if installed { "Installiert" } else { "Fehlt" },
+                                            if installed {
+                                                tr(lang, "Installiert")
+                                            } else {
+                                                tr(lang, "Fehlt")
+                                            },
                                             if installed { theme.ok } else { theme.bad },
                                             if installed {
                                                 theme.ok_soft
@@ -110,9 +129,9 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                             icon("refresh-cw", 13.0, theme.muted)
                                         })
                                         .child(if detecting {
-                                            "Prüft …"
+                                            tr(lang, "Prüft …")
                                         } else {
-                                            "Neu erkennen"
+                                            tr(lang, "Neu erkennen")
                                         }),
                                 ),
                         )

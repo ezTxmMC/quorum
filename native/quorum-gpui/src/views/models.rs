@@ -1,12 +1,14 @@
 use crate::app::QuorumApp;
+use crate::i18n::tr;
 use crate::theme::em;
 use crate::ui::icons::icon;
 use crate::ui::motion::spinning_icon;
-use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, section_card};
+use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, section_card, view_header};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
+    let lang = app.lang;
     let py_ready = app
         .py_status
         .as_ref()
@@ -28,6 +30,12 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                 .flex()
                 .flex_col()
                 .gap(em(16.0))
+                .child(view_header(
+                    theme,
+                    "cpu",
+                    tr(lang, "Lokale Modelle"),
+                    tr(lang, "Lokale KI-Modelle & Python-Laufzeit verwalten"),
+                ))
                 .child(
                     section_card(theme).child(
                         div()
@@ -45,16 +53,17 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                             .text_size(em(14.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.text)
-                                            .child(
+                                            .child(tr(
+                                                lang,
                                                 "Lokale KI-Laufzeit (Python · llama.cpp · Diffusers)",
-                                            ),
+                                            )),
                                     )
                                     .child(badge(
                                         theme,
                                         if py_ready {
-                                            "Bereit"
+                                            tr(lang, "Bereit")
                                         } else {
-                                            "Nicht eingerichtet"
+                                            tr(lang, "Nicht eingerichtet")
                                         },
                                         if py_ready { theme.ok } else { theme.warn },
                                         if py_ready {
@@ -86,9 +95,9 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                                 icon("refresh-cw", 13.0, theme.muted)
                                             })
                                             .child(if app.models_busy {
-                                                "Lädt …"
+                                                tr(lang, "Lädt …")
                                             } else {
-                                                "Aktualisieren"
+                                                tr(lang, "Aktualisieren")
                                             }),
                                     )
                                     .when(!py_ready, |d| {
@@ -99,7 +108,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                                     this.setup_python_env(cx);
                                                 }))
                                                 .child(icon("download", 13.0, theme.accent_fg))
-                                                .child("Einrichten"),
+                                                .child(tr(lang, "Einrichten")),
                                         )
                                     }),
                             ),
@@ -118,7 +127,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         .text_size(em(13.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text)
-                                        .child("Hugging Face durchsuchen"),
+                                        .child(tr(lang, "Hugging Face durchsuchen")),
                                 ),
                         )
                         .child(
@@ -143,7 +152,11 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         } else {
                                             icon("search", 13.0, theme.accent_fg)
                                         })
-                                        .child(if app.models_busy { "Sucht …" } else { "Suchen" }),
+                                        .child(if app.models_busy {
+                                            tr(lang, "Sucht …")
+                                        } else {
+                                            tr(lang, "Suchen")
+                                        }),
                                 ),
                         )
                         .when(
@@ -154,7 +167,10 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                         .py(em(10.0))
                                         .text_size(em(12.0))
                                         .text_color(theme.subtle)
-                                        .child("Keine passenden Modelle auf Hugging Face gefunden."),
+                                        .child(tr(
+                                            lang,
+                                            "Keine passenden Modelle auf Hugging Face gefunden.",
+                                        )),
                                 )
                             },
                         )

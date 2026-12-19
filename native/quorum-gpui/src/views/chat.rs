@@ -19,7 +19,8 @@ use crate::ui::motion::{
 use crate::ui::primitives::{
     anchored_above_popover, anchored_above_right_popover, animated_progress_bar, btn, btn_ghost,
     btn_primary, composer_shell, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
-    icon_for_danger_btn, island_float, simple_tooltip, status_dot, toggle_pill_animated,
+    icon_for_danger_btn, island_float, section_eyebrow, simple_tooltip, status_dot,
+    toggle_pill_animated,
 };
 use gpui::{
     AnimationExt, AnyElement, BoxShadow, ClipboardItem, Context, ExternalPaths, FontWeight,
@@ -451,7 +452,8 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.subtle)
                                             .child(SharedString::from(format!(
-                                                "Warteschlange ({})",
+                                                "{} ({})",
+                                                tr(app.lang, "Warteschlange"),
                                                 queued.len()
                                             ))),
                                     )
@@ -466,7 +468,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                             .gap(em(8.0))
                                             .px(em(8.0))
                                             .py(em(4.0))
-                                            .rounded(em(6.0))
+                                            .rounded(theme.radius_sm)
                                             .bg(theme.overlay)
                                             .child(
                                                 div()
@@ -478,8 +480,13 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                                     .child(SharedString::from(item.text)),
                                             )
                                             .child(
-                                                icon_btn(theme, 22.0)
+                                                icon_btn_danger(theme, 22.0)
                                                     .id(SharedString::from(format!("q-rm-{qid}")))
+                                                    .tooltip(simple_tooltip(
+                                                        *theme,
+                                                        tr(app.lang, "Aus Warteschlange entfernen"),
+                                                        None,
+                                                    ))
                                                     .on_click(cx.listener(
                                                         move |this, _ev, _win, cx| {
                                                             if let Some(list) =
@@ -490,7 +497,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                                             cx.notify();
                                                         },
                                                     ))
-                                                    .child(icon("x", 12.0, theme.subtle)),
+                                                    .child(icon_for_danger_btn("x", 12.0, theme)),
                                             )
                                     })),
                             ),
@@ -1509,14 +1516,10 @@ fn render_mode_card(
         .flex_col()
         .gap(em(1.0))
         .child(
-            div()
+            section_eyebrow(theme, tr(app.lang, "BERECHTIGUNGEN FÜR DIESEN CHAT"))
                 .px(em(10.0))
                 .pt(em(6.0))
-                .pb(em(4.0))
-                .text_size(em(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.subtle)
-                .child("BERECHTIGUNGEN FÜR DIESEN CHAT"),
+                .pb(em(4.0)),
         )
         .children(meta.modes.iter().map(|choice| {
             let selected = choice.id == meta.mode_id;
@@ -2620,6 +2623,7 @@ fn render_goal_banner(
                     row.child(
                         icon_btn(theme, 24.0)
                             .id("goal-banner-clear")
+                            .tooltip(simple_tooltip(*theme, tr(lang, "Ausblenden"), None))
                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                 this.clear_goal_in_session(&sid_clear, cx);
                             }))
@@ -2707,7 +2711,7 @@ fn render_goal_card(
                         } else {
                             theme.text
                         })
-                        .child("Nächste Nachricht als Ziel"),
+                        .child(tr(lang, "Nächste Nachricht als Ziel")),
                 )
                 .child(toggle_pill_animated(
                     "goal-arm-pill",

@@ -3,6 +3,7 @@ use crate::i18n::tr;
 use crate::state::store::Route;
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
+use crate::ui::icons::icon;
 use crate::ui::motion::pulsing_dot;
 use crate::ui::primitives::{
     btn_ghost, icon_btn, icon_btn_danger, icon_for_btn, icon_for_danger_btn, simple_tooltip,
@@ -48,6 +49,7 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .children(valid_tabs.into_iter().map(|(tab_id, session)| {
             let active = app.store.active_session_id.as_deref() == Some(tab_id.as_str());
             let running = app.store.is_session_running(&tab_id);
+            let has_active_goal = session.goal.as_ref().is_some_and(|g| g.status.is_active());
             let select_id = tab_id.clone();
             let close_id = tab_id.clone();
             let middle_close_id = tab_id.clone();
@@ -112,6 +114,9 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             .into_any_element()
                         } else {
                             provider_mark(&session.provider, 11.0)
+                        })
+                        .when(has_active_goal, |row| {
+                            row.child(icon("flag", 11.0, theme.accent))
                         })
                         .child(
                             div()

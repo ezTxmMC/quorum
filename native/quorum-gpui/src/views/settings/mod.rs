@@ -146,7 +146,7 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                     .max_w(relative(0.94))
                     .h(em(690.0))
                     .max_h(relative(0.90))
-                    .rounded(em(14.0))
+                    .rounded(theme.radius_lg)
                     .flex()
                     .overflow_hidden()
                     .on_click(|_ev, _win, cx| cx.stop_propagation())

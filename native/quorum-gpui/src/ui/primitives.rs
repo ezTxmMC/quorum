@@ -277,6 +277,109 @@ pub fn section_card(theme: &Theme) -> Div {
         .bg(with_alpha(theme.surface, 0.55))
 }
 
+pub fn section_eyebrow(theme: &Theme, text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(em(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.subtle)
+        .child(text.into())
+}
+
+pub fn view_header(
+    theme: &Theme,
+    icon_name: &'static str,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(em(12.0))
+        .pb(em(4.0))
+        .child(
+            div()
+                .w(em(36.0))
+                .h(em(36.0))
+                .rounded(theme.radius)
+                .bg(theme.accent_soft)
+                .border_1()
+                .border_color(with_alpha(theme.accent, 0.30))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .child(icon(icon_name, 17.0, theme.accent)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(em(2.0))
+                .child(
+                    div()
+                        .text_size(em(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .truncate()
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_size(em(12.0))
+                        .text_color(theme.subtle)
+                        .truncate()
+                        .child(subtitle.into()),
+                ),
+        )
+}
+
+pub fn empty_state(
+    theme: &Theme,
+    icon_name: &'static str,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(em(8.0))
+        .py(em(48.0))
+        .px(em(20.0))
+        .child(
+            div()
+                .w(em(44.0))
+                .h(em(44.0))
+                .rounded(theme.radius_lg)
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(icon_name, 20.0, theme.accent)),
+        )
+        .child(
+            div()
+                .text_size(em(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .max_w(em(360.0))
+                .text_size(em(12.0))
+                .text_color(theme.subtle)
+                .child(subtitle.into()),
+        )
+}
+
 // Exact 32x18 toggle pill with spring-animated 14px white knob matching src/components/ui.tsx.
 pub fn toggle_pill_animated(id: impl Into<ElementId>, theme: &Theme, active: bool) -> AnyElement {
     toggle_switch_animated(id, theme, active, false)

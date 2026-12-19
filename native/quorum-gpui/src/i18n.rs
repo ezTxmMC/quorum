@@ -157,6 +157,44 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Fortsetzen" => "Resume",
         "Max. Runden" => "Max rounds",
         "Prüfbefehl (optional)" => "Verify command (optional)",
+        "Nächste Nachricht als Ziel" => "Start next message as goal",
+        "Ausblenden" => "Dismiss",
+        "Aus Warteschlange entfernen" => "Remove from queue",
+        "Workflow löschen" => "Delete workflow",
+        "Noch keine Workflows angelegt." => "No workflows created yet.",
+        "Erstelle einen neuen Workflow oder wähle links einen aus." => {
+            "Create a new workflow or select one on the left."
+        }
+        "Ungespeichert" => "Unsaved",
+        "Läuft …" => "Running …",
+        "Bereit" => "Ready",
+        "Nicht eingerichtet" => "Not configured",
+        "Einrichten" => "Set up",
+        "Suchen" => "Search",
+        "Sucht …" => "Searching …",
+        "Installiert" => "Installed",
+        "Fehlt" => "Missing",
+        "Neu erkennen" => "Re-detect",
+        "Prüft …" => "Checking …",
+        "Android-App laden" => "Download Android App",
+        "Lokale KI-Modelle & Python-Laufzeit verwalten" => {
+            "Manage local AI models & Python runtime"
+        }
+        "Provider-CLIs prüfen, erkennen und direkt ausführen" => {
+            "Inspect, detect and run provider CLIs directly"
+        }
+        "Lokale KI-Laufzeit (Python · llama.cpp · Diffusers)" => {
+            "Local AI Runtime (Python · llama.cpp · Diffusers)"
+        }
+        "Hugging Face durchsuchen" => "Search Hugging Face",
+        "Keine passenden Modelle auf Hugging Face gefunden." => {
+            "No matching models found on Hugging Face."
+        }
+        "Warteschlange" => "Queue",
+        "Aktives Ziel" => "Active Goal",
+        "Arbeitsverzeichnis ist sauber." => "Working directory is clean.",
+        "BERECHTIGUNGEN FÜR DIESEN CHAT" => "PERMISSIONS FOR THIS CHAT",
+        "NEUES TERMINAL MIT …" => "NEW TERMINAL WITH …",
         _ => key,
     }
 }

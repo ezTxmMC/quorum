@@ -9,7 +9,8 @@ use crate::ui::ansi::{
 use crate::ui::icons::icon;
 use crate::ui::motion::{SPRING_SMOOTH, chevron_indicator, spring_phase};
 use crate::ui::primitives::{
-    anchored_above_popover, badge, h_divider, icon_btn, icon_for_btn, island_float, simple_tooltip,
+    anchored_above_popover, badge, h_divider, icon_btn, icon_for_btn, island_float,
+    section_eyebrow, simple_tooltip,
 };
 use gpui::{
     AnimationExt, AnyElement, Context, Empty, Font, FontStyle, FontWeight, HighlightStyle,
@@ -504,14 +505,10 @@ fn render_shell_picker_card(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
         .flex_col()
         .gap(em(2.0))
         .child(
-            div()
+            section_eyebrow(theme, tr(app.lang, "NEUES TERMINAL MIT …"))
                 .px(em(8.0))
                 .pt(em(4.0))
-                .pb(em(3.0))
-                .text_size(em(10.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.subtle)
-                .child("NEUES TERMINAL MIT …"),
+                .pb(em(3.0)),
         )
         .children(shells.into_iter().map(|sh| {
             let is_default = default_shell == Some(sh.path.as_str());

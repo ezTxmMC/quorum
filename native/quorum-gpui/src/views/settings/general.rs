@@ -3,7 +3,7 @@ use crate::app::QuorumApp;
 use crate::i18n::{Lang, tr};
 use crate::theme::{ACCENT_PRESETS, ThemeMode, em, rgb_u32, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::primitives::{SegmentedOption, btn, section_card, segmented_slider};
+use crate::ui::primitives::{SegmentedOption, btn, kbd_chip, section_card, segmented_slider};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*};
 
 pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -240,19 +240,7 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
                                         .text_color(theme.muted)
                                         .child(desc),
                                 )
-                                .child(
-                                    div()
-                                        .px(em(6.0))
-                                        .py(em(2.0))
-                                        .rounded(em(5.0))
-                                        .bg(theme.surface)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .font_family("JetBrains Mono")
-                                        .text_size(em(10.5))
-                                        .text_color(theme.muted)
-                                        .child(keys),
-                                )
+                                .child(kbd_chip(theme, keys))
                         })),
                 ),
         )

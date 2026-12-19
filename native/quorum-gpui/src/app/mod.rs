@@ -8,7 +8,7 @@ mod workspace;
 
 pub use terminal::{PopoutTermEvent, TermOp};
 
-use crate::i18n::Lang;
+use crate::i18n::{Lang, tr};
 use crate::shell::{dock, frame, sidebar, tabs, terminal as shell_terminal, topbar};
 use crate::state::{
     backend::{Backend, BackendEvent},
@@ -23,7 +23,7 @@ use crate::ui::{
     ansi::AnsiTerminalBuffer,
     icons::icon,
     motion::{pop_in, route_enter},
-    primitives::{btn_ghost, icon_btn, island, island_float},
+    primitives::{btn_ghost, icon_btn, icon_for_btn, island, island_float, simple_tooltip},
     text_input::TextInput,
 };
 use crate::views::{
@@ -1975,10 +1975,15 @@ impl Render for QuorumApp {
                             .child(
                                 icon_btn(&theme, 22.0)
                                     .id("toast-dismiss-btn")
+                                    .tooltip(simple_tooltip(
+                                        theme,
+                                        tr(self.lang, "Schließen"),
+                                        None,
+                                    ))
                                     .on_click(cx.listener(|this, _ev, _win, cx| {
                                         this.dismiss_toast(cx);
                                     }))
-                                    .child(icon("x", 12.0, theme.subtle)),
+                                    .child(icon_for_btn("x", 12.0, &theme)),
                             ),
                     )),
                 )

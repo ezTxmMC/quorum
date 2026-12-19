@@ -9,7 +9,7 @@ use crate::ui::icons::icon;
 use crate::ui::motion::{SPRING_SMOOTH, backdrop_in, pop_in, pulsing_dot, spring_scalar_snapped};
 use crate::ui::primitives::{
     btn, btn_ghost, btn_primary, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
-    icon_for_danger_btn, island, island_float, simple_tooltip,
+    icon_for_danger_btn, island, island_float, section_eyebrow, simple_tooltip,
 };
 use gpui::{
     AnimationExt, AnyElement, Context, Empty, FontWeight, MouseButton, MouseDownEvent,
@@ -357,17 +357,18 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                     .child(div().flex_1().min_w_0().child(app.sidebar_search.clone()))
                     .when(!needle.is_empty(), |row| {
                         row.child(
-                            div()
+                            icon_btn(theme, 20.0)
                                 .id("sb-search-clear")
-                                .cursor_pointer()
-                                .p(em(2.0))
-                                .rounded(em(4.0))
-                                .hover(|s| s.bg(theme.hover))
+                                .tooltip(simple_tooltip(
+                                    *theme,
+                                    tr(lang, "Suche leeren"),
+                                    None,
+                                ))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.sidebar_search.update(cx, |i, cx| i.clear(cx));
                                     cx.notify();
                                 }))
-                                .child(icon("x", 12.0, theme.subtle)),
+                                .child(icon_for_btn("x", 12.0, theme)),
                         )
                     }),
             ),
@@ -823,14 +824,26 @@ fn render_chat_row(
             .child(
                 icon_btn(theme, 20.0)
                     .id(SharedString::from(format!("rename-ok-{}", session.id)))
+                    .tooltip(simple_tooltip(*theme, tr(lang, "Speichern"), None))
                     .on_click(cx.listener(|this, _ev, win, cx| {
                         let title = this.rename_input.read(cx).text().to_owned();
                         this.commit_chat_rename(&title, win, cx);
                     }))
                     .child(icon("check", 12.0, theme.ok)),
             )
+            .child(
+                icon_btn(theme, 20.0)
+                    .id(SharedString::from(format!("rename-cancel-{}", session.id)))
+                    .tooltip(simple_tooltip(*theme, tr(lang, "Abbrechen"), Some("Esc")))
+                    .on_click(cx.listener(|this, _ev, win, cx| {
+                        this.cancel_chat_rename(win, cx);
+                    }))
+                    .child(icon_for_btn("x", 12.0, theme)),
+            )
             .into_any_element();
     }
+
+    let has_active_goal = session.goal.as_ref().is_some_and(|g| g.status.is_active());
 
     div()
         .id(SharedString::from(format!("chat-item-{}", session.id)))
@@ -884,6 +897,9 @@ fn render_chat_row(
                 .gap(em(4.0))
                 .flex_shrink_0()
                 .group_hover(row_group.clone(), |s| s.opacity(0.0))
+                .when(has_active_goal, |row| {
+                    row.child(icon("flag", 11.0, theme.accent))
+                })
                 .when(running, |row| {
                     row.child(pulsing_dot(
                         SharedString::from(format!("sb-run-dot-{}", session.id)),
@@ -1202,13 +1218,10 @@ fn render_tools_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
 }
 
 fn menu_heading(theme: &crate::theme::Theme, title: &'static str) -> gpui::Div {
-    div()
+    section_eyebrow(theme, title)
         .px(em(8.0))
         .py(em(3.0))
-        .text_size(em(10.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.subtle)
-        .child(title)
 }
 
 fn menu_option_row(
@@ -1357,10 +1370,11 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                         .child(
                             icon_btn_danger(theme, 22.0)
                                 .id(SharedString::from(format!("3d-del-{}", proj.id)))
+                                .tooltip(simple_tooltip(*theme, tr(lang, "Löschen"), None))
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.delete_threed_project(&del_id, cx);
                                 }))
-                                .child(icon("trash-2", 12.0, theme.subtle)),
+                                .child(icon_for_danger_btn("trash-2", 12.0, theme)),
                         )
                 })),
         )

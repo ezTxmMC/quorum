@@ -274,6 +274,11 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                             .child(
                                 icon_btn(theme, 20.0)
                                     .id("dock-preview-close")
+                                    .tooltip(simple_tooltip(
+                                        *theme,
+                                        tr(app.lang, "Schließen"),
+                                        None,
+                                    ))
                                     .on_click(cx.listener(|this, _ev, _win, cx| {
                                         this.dock_preview_file = None;
                                         cx.notify();
@@ -314,7 +319,7 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                 .w_full()
                 .px(em(8.0))
                 .py(em(5.0))
-                .rounded(em(6.0))
+                .rounded(theme.radius_sm)
                 .flex()
                 .items_center()
                 .gap(em(7.0))
@@ -603,7 +608,7 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
                 div()
                     .text_size(em(12.0))
                     .text_color(theme.subtle)
-                    .child("Arbeitsverzeichnis ist sauber."),
+                    .child(tr(app.lang, "Arbeitsverzeichnis ist sauber.")),
             )
         })
         .children(git.files.iter().map(|(status, path)| {
@@ -616,7 +621,7 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
                 .w_full()
                 .px(em(8.0))
                 .py(em(4.0))
-                .rounded(em(5.0))
+                .rounded(theme.radius_sm)
                 .bg(theme.surface)
                 .flex()
                 .items_center()

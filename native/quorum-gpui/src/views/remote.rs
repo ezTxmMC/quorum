@@ -82,88 +82,43 @@ pub fn render_remote_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                 .items_center()
                 .justify_between()
                 .gap(em(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(3.0))
-                        .p(em(3.0))
-                        .rounded(theme.radius)
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(
-                            btn_ghost(theme)
-                                .id("remote-sub-client")
-                                .px(em(10.0))
-                                .py(em(5.0))
-                                .gap(em(6.0))
-                                .bg(if sub == RemoteSubTab::Client {
-                                    theme.overlay
-                                } else {
-                                    gpui::transparent_black()
-                                })
-                                .text_color(if sub == RemoteSubTab::Client {
-                                    theme.text
-                                } else {
-                                    theme.muted
-                                })
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                .child(div().w(em(360.0)).child(segmented_slider(
+                    "remote-subtab-slider",
+                    theme,
+                    vec![
+                        SegmentedOption {
+                            id: "remote-sub-client",
+                            label: tr(lang, "Mit Host verbinden").into(),
+                            icon: Some("monitor"),
+                            dot: client_connected.then_some(theme.ok),
+                        },
+                        SegmentedOption {
+                            id: "remote-sub-host",
+                            label: if pending_count > 0 {
+                                format!("{} ({pending_count})", tr(lang, "Dieser PC (Host)")).into()
+                            } else {
+                                tr(lang, "Dieser PC (Host)").into()
+                            },
+                            icon: Some("radio"),
+                            dot: (pending_count > 0).then_some(theme.warn),
+                        },
+                    ],
+                    if sub == RemoteSubTab::Client { 0 } else { 1 },
+                    {
+                        let weak = cx.entity().downgrade();
+                        move |idx, _win, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                if idx == 0 {
                                     this.remote_ui.sub_tab = RemoteSubTab::Client;
                                     cx.notify();
-                                }))
-                                .child(icon(
-                                    "monitor",
-                                    13.5,
-                                    if sub == RemoteSubTab::Client {
-                                        theme.accent
-                                    } else {
-                                        theme.subtle
-                                    },
-                                ))
-                                .child(tr(lang, "Mit Host verbinden"))
-                                .when(client_connected, |d| d.child(status_dot(theme.ok, em(6.0)))),
-                        )
-                        .child(
-                            btn_ghost(theme)
-                                .id("remote-sub-host")
-                                .px(em(10.0))
-                                .py(em(5.0))
-                                .gap(em(6.0))
-                                .bg(if sub == RemoteSubTab::Host {
-                                    theme.overlay
                                 } else {
-                                    gpui::transparent_black()
-                                })
-                                .text_color(if sub == RemoteSubTab::Host {
-                                    theme.text
-                                } else {
-                                    theme.muted
-                                })
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.remote_ui.sub_tab = RemoteSubTab::Host;
                                     this.refresh_remote_host(cx);
-                                }))
-                                .child(icon(
-                                    "radio",
-                                    13.5,
-                                    if sub == RemoteSubTab::Host {
-                                        theme.accent
-                                    } else {
-                                        theme.subtle
-                                    },
-                                ))
-                                .child(tr(lang, "Dieser PC (Host)"))
-                                .when(pending_count > 0, |d| {
-                                    d.child(badge(
-                                        theme,
-                                        pending_count.to_string(),
-                                        theme.warn,
-                                        theme.warn_soft,
-                                    ))
-                                }),
-                        ),
-                )
+                                }
+                            });
+                        }
+                    },
+                )))
                 .child(
                     btn(theme)
                         .id("remote-download-apk")
@@ -171,7 +126,7 @@ pub fn render_remote_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                             cx.open_url(RELEASES_URL);
                         }))
                         .child(icon("smartphone", 13.5, theme.muted))
-                        .child("Android-App laden"),
+                        .child(tr(lang, "Android-App laden")),
                 ),
         )
         .child(tab_enter(
@@ -661,16 +616,17 @@ fn render_saved_host_row(
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                             this.connect_saved_remote_host(&host_connect, cx);
                         }))
-                        .child("Verbinden"),
+                        .child(tr(app.lang, "Verbinden")),
                 )
                 .child(
                     icon_btn_danger(theme, 26.0)
                         .id(SharedString::from(format!("rc-saved-rm-{}", host.id)))
+                        .tooltip(simple_tooltip(*theme, tr(app.lang, "Entfernen"), None))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                             this.remote_client.remove_saved_host(&rm_id);
                             cx.notify();
                         }))
-                        .child(icon("trash-2", 13.0, theme.subtle)),
+                        .child(icon_for_danger_btn("trash-2", 13.0, theme)),
                 ),
         )
         .into_any_element()
@@ -857,6 +813,15 @@ fn render_connected_remote_chats(
                                         .child(
                                             icon_btn(theme, 20.0)
                                                 .id(SharedString::from(format!("rc-pin-{id}")))
+                                                .tooltip(simple_tooltip(
+                                                    *theme,
+                                                    if pinned {
+                                                        tr(app.lang, "Lösen")
+                                                    } else {
+                                                        tr(app.lang, "Anheften")
+                                                    },
+                                                    None,
+                                                ))
                                                 .on_click(cx.listener(
                                                     move |this, _ev, _win, cx| {
                                                         cx.stop_propagation();
@@ -864,7 +829,7 @@ fn render_connected_remote_chats(
                                                     },
                                                 ))
                                                 .child(icon(
-                                                    "pin",
+                                                    if pinned { "pin-off" } else { "pin" },
                                                     11.0,
                                                     if pinned { theme.accent } else { theme.subtle },
                                                 )),
@@ -872,6 +837,11 @@ fn render_connected_remote_chats(
                                         .child(
                                             icon_btn_danger(theme, 20.0)
                                                 .id(SharedString::from(format!("rc-del-{id}")))
+                                                .tooltip(simple_tooltip(
+                                                    *theme,
+                                                    tr(app.lang, "Löschen"),
+                                                    None,
+                                                ))
                                                 .on_click(cx.listener(
                                                     move |this, _ev, _win, cx| {
                                                         cx.stop_propagation();
@@ -958,7 +928,7 @@ fn render_connected_remote_chats(
                                                 .max_w(em(680.0))
                                                 .px(em(14.0))
                                                 .py(em(10.0))
-                                                .rounded(em(14.0))
+                                                .rounded(theme.radius_lg)
                                                 .bg(theme.surface)
                                                 .border_1()
                                                 .border_color(theme.border)

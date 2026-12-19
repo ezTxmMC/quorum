@@ -5,7 +5,10 @@ use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
 use crate::ui::motion::spinning_icon;
-use crate::ui::primitives::{badge, btn, btn_danger, btn_primary, icon_btn_danger, section_card};
+use crate::ui::primitives::{
+    badge, btn, btn_danger, btn_primary, empty_state, icon_btn_danger, icon_for_danger_btn,
+    section_card, simple_tooltip,
+};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -60,7 +63,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                 this.refresh_workflows(cx);
                             }))
                             .child(icon("refresh-cw", 13.0, theme.muted))
-                            .child("Aktualisieren"),
+                            .child(tr(lang, "Aktualisieren")),
                     ),
                 )
                 .child(
@@ -78,7 +81,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                     .p(em(10.0))
                                     .text_size(em(12.0))
                                     .text_color(theme.subtle)
-                                    .child("Noch keine Workflows angelegt."),
+                                    .child(tr(lang, "Noch keine Workflows angelegt.")),
                             )
                         })
                         .children(app.store.workflows.iter().map(|wf| {
@@ -91,12 +94,16 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                 .py(em(7.0))
                                 .rounded(theme.radius_sm)
                                 .bg(if is_active {
-                                    theme.active
+                                    theme.accent_soft
                                 } else {
                                     theme.surface
                                 })
                                 .border_1()
-                                .border_color(theme.border)
+                                .border_color(if is_active {
+                                    with_alpha(theme.accent, 0.45)
+                                } else {
+                                    theme.border
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -150,10 +157,15 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                 .child(
                                     icon_btn_danger(theme, 24.0)
                                         .id(SharedString::from(format!("wf-del-{}", wf.id)))
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(lang, "Workflow löschen"),
+                                            None,
+                                        ))
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.delete_workflow(&del_id, cx);
                                         }))
-                                        .child(icon("trash-2", 12.5, theme.subtle)),
+                                        .child(icon_for_danger_btn("trash-2", 12.5, theme)),
                                 )
                         })),
                 ),
@@ -170,27 +182,15 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                 .flex_col()
                 .gap(em(14.0))
                 .when_none(&active, |d| {
-                    d.child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(em(10.0))
-                            .py(em(64.0))
-                            .child(icon("workflow", 28.0, theme.accent))
-                            .child(
-                                div()
-                                    .text_size(em(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child("Workflows"),
-                            )
-                            .child(div().text_size(em(12.5)).text_color(theme.subtle).child(
-                                "Erstelle einen neuen Workflow oder wähle links einen aus.",
-                            )),
-                    )
+                    d.child(empty_state(
+                        theme,
+                        "workflow",
+                        tr(lang, "Workflows"),
+                        tr(
+                            lang,
+                            "Erstelle einen neuen Workflow oder wähle links einen aus.",
+                        ),
+                    ))
                 })
                 .when_some(active.cloned(), |d, wf| {
                     let save_id = wf.id.clone();
@@ -226,7 +226,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                     .when(app.wf_dirty, |row| {
                                         row.child(badge(
                                             theme,
-                                            "Ungespeichert",
+                                            tr(lang, "Ungespeichert"),
                                             theme.warn,
                                             theme.warn_soft,
                                         ))
@@ -249,7 +249,7 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                     11.5,
                                                     theme.accent,
                                                 ))
-                                                .child("Läuft …"),
+                                                .child(tr(lang, "Läuft …")),
                                         )
                                     }),
                             )
@@ -406,11 +406,16 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                 "wf-rm-node-{}",
                                                 node.id
                                             )))
+                                            .tooltip(simple_tooltip(
+                                                *theme,
+                                                tr(lang, "Entfernen"),
+                                                None,
+                                            ))
                                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                                 cx.stop_propagation();
                                                 this.remove_workflow_node(&wf_rm, &node_rm, cx);
                                             }))
-                                            .child(icon("x", 12.5, theme.subtle)),
+                                            .child(icon_for_danger_btn("x", 12.5, theme)),
                                     )
                             })),
                     )
