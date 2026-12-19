@@ -803,6 +803,7 @@ impl AppStore {
             "tool_start" => {
                 let id = event["id"].as_str().unwrap_or_default().to_owned();
                 let name = event["name"].as_str().unwrap_or("tool").to_owned();
+                let parent_id = event["parentId"].as_str().map(ToOwned::to_owned);
                 message.blocks.push(Block::Tool {
                     id,
                     name,
@@ -810,6 +811,7 @@ impl AppStore {
                     output: None,
                     running: Some(true),
                     is_error: Some(false),
+                    parent_id,
                     extra: HashMap::new(),
                 });
             }
@@ -970,6 +972,59 @@ impl AppStore {
         patch(&mut session.options);
         session.updated_at = now_ms();
         self.mark_sessions_dirty();
+    }
+
+    pub fn active_session_agents(&self) -> quorum_core::agents::AgentsSummary {
+        let Some(session) = self.active_session() else {
+            return quorum_core::agents::AgentsSummary::default();
+        };
+        let live_ids: HashSet<&str> = self
+            .runs
+            .values()
+            .filter(|r| r.session_id == session.id)
+            .map(|r| r.message_id.as_str())
+            .collect();
+        let msg_refs: Vec<quorum_core::agents::AgentMessageRef<'_>> = session
+            .messages
+            .iter()
+            .map(|m| {
+                let items = m
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::Tool {
+                            id,
+                            name,
+                            input,
+                            output,
+                            running,
+                            is_error,
+                            parent_id,
+                            ..
+                        } => Some(quorum_core::agents::MessageItem::Tool(
+                            quorum_core::agents::ToolInputBlock {
+                                id: id.as_str(),
+                                name: name.as_str(),
+                                input,
+                                output: output.as_deref(),
+                                running: running.unwrap_or(false),
+                                is_error: is_error.unwrap_or(false),
+                                parent_id: parent_id.as_deref(),
+                            },
+                        )),
+                        Block::Text { text } | Block::Inject { text } => {
+                            Some(quorum_core::agents::MessageItem::Text(text.as_str()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                quorum_core::agents::AgentMessageRef {
+                    id: m.id.as_str(),
+                    items,
+                }
+            })
+            .collect();
+        quorum_core::agents::detect_agents(&msg_refs, &live_ids)
     }
 
     pub fn remote_snapshot_inputs(&self) -> RemoteSnapshotInputs {
@@ -1535,6 +1590,7 @@ mod tests {
                     output: Some("ok".to_owned()),
                     running: Some(false),
                     is_error: Some(false),
+                    parent_id: None,
                     extra: HashMap::new(),
                 }],
                 ..Default::default()

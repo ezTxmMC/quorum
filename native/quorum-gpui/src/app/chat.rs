@@ -1646,6 +1646,7 @@ mod tests {
                             output: Some("cargo test ok".to_owned()),
                             running: Some(false),
                             is_error: Some(false),
+                            parent_id: None,
                             extra: std::collections::HashMap::new(),
                         },
                     ],

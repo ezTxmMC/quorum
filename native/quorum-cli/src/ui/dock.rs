@@ -241,6 +241,170 @@ fn render_agents_tab(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &
     let max_w = area.width.saturating_sub(4) as usize;
 
     if let Some(sess) = app.active_session() {
+        let is_live = app.running_sessions.contains_key(&sess.id);
+        let mut live_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        if is_live && let Some(last) = sess.messages.last() {
+            live_ids.insert(last.id.as_str());
+        }
+        let msg_refs: Vec<quorum_core::agents::AgentMessageRef<'_>> = sess
+            .messages
+            .iter()
+            .map(|m| {
+                let items = m
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::Tool {
+                            id,
+                            name,
+                            input,
+                            output,
+                            running,
+                            is_error,
+                            parent_id,
+                            status,
+                        } => {
+                            let is_running = running.unwrap_or_else(|| {
+                                output.is_none() && status.as_deref() != Some("done")
+                            });
+                            Some(quorum_core::agents::MessageItem::Tool(
+                                quorum_core::agents::ToolInputBlock {
+                                    id: id.as_str(),
+                                    name: name.as_str(),
+                                    input,
+                                    output: output.as_deref(),
+                                    running: is_running,
+                                    is_error: is_error.unwrap_or(false),
+                                    parent_id: parent_id.as_deref(),
+                                },
+                            ))
+                        }
+                        Block::Text { text } => {
+                            Some(quorum_core::agents::MessageItem::Text(text.as_str()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                quorum_core::agents::AgentMessageRef {
+                    id: m.id.as_str(),
+                    items,
+                }
+            })
+            .collect();
+        let summary = quorum_core::agents::detect_agents(&msg_refs, &live_ids);
+
+        if let Some(swarm) = &summary.swarm {
+            let title = swarm.title.as_deref().unwrap_or("Antigravity Swarm");
+            lines.push(Line::from(vec![
+                Span::styled(
+                    " ◈ SWARM: ",
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    truncate_display(title, max_w.saturating_sub(11)),
+                    Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "   {} aktiv · {} wartend · {} Worker",
+                    swarm.active_count,
+                    swarm.waiting_count,
+                    swarm.workers.len()
+                ),
+                Style::default().fg(theme.subtle),
+            )));
+            for worker in &swarm.workers {
+                let (sym, col) = match worker.status {
+                    quorum_core::agents::AgentStatus::Running
+                    | quorum_core::agents::AgentStatus::Background => {
+                        (spinner_glyph(app.tick), theme.accent)
+                    }
+                    quorum_core::agents::AgentStatus::Waiting => ("◐", theme.warn),
+                    quorum_core::agents::AgentStatus::Done => ("✓", theme.ok),
+                    quorum_core::agents::AgentStatus::Failed => ("✗", theme.bad),
+                    _ => ("·", theme.subtle),
+                };
+                let roster = worker.roster_name.as_deref().unwrap_or(&worker.title);
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {sym} "), Style::default().fg(col)),
+                    Span::styled(
+                        format!("@{roster}"),
+                        Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(" [{}]", worker.status.label_de()),
+                        Style::default().fg(col),
+                    ),
+                ]));
+                if let Some(ref model) = worker.model {
+                    lines.push(Line::from(Span::styled(
+                        format!("     {}", truncate_display(model, max_w.saturating_sub(5))),
+                        Style::default().fg(theme.subtle),
+                    )));
+                }
+                if let Some(ref act) = worker.activity {
+                    lines.push(Line::from(Span::styled(
+                        format!("     {}", truncate_display(act, max_w.saturating_sub(5))),
+                        Style::default().fg(theme.muted),
+                    )));
+                }
+            }
+            lines.push(Line::from(""));
+        }
+
+        if !summary.agents.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!(" ◆ AGENTEN & WORKFLOWS ({})", summary.agents.len()),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            for agent in &summary.agents {
+                let (sym, col) = match agent.status {
+                    quorum_core::agents::AgentStatus::Running
+                    | quorum_core::agents::AgentStatus::Background => {
+                        (spinner_glyph(app.tick), theme.accent)
+                    }
+                    quorum_core::agents::AgentStatus::Waiting => ("◐", theme.warn),
+                    quorum_core::agents::AgentStatus::Done => ("✓", theme.ok),
+                    quorum_core::agents::AgentStatus::Failed => ("✗", theme.bad),
+                    _ => ("·", theme.subtle),
+                };
+                let indent = "  ".repeat(agent.depth.min(3));
+                lines.push(Line::from(vec![
+                    Span::styled(format!(" {indent}{sym} "), Style::default().fg(col)),
+                    Span::styled(
+                        truncate_display(&agent.title, max_w.saturating_sub(14 + indent.len())),
+                        Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(" [{}]", agent.status.label_de()),
+                        Style::default().fg(col),
+                    ),
+                ]));
+                if let Some(ref act) = agent.activity {
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "   {indent}{}",
+                            truncate_display(act, max_w.saturating_sub(4 + indent.len()))
+                        ),
+                        Style::default().fg(theme.muted),
+                    )));
+                }
+            }
+            lines.push(Line::from(""));
+        }
+
+        if summary.total_tools > 0 {
+            lines.push(Line::from(Span::styled(
+                format!(" ⚙ WERKZEUGE ({})", summary.total_tools),
+                Style::default().fg(theme.subtle),
+            )));
+        }
+
         for msg in &sess.messages {
             for block in &msg.blocks {
                 if let Block::Tool {
@@ -297,7 +461,7 @@ fn render_agents_tab(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &
 
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
-            " Keine Tool-Aufrufe in diesem Chat.",
+            " Keine Swarm-, Agenten- oder Tool-Aufrufe in diesem Chat.",
             Style::default().fg(theme.subtle),
         )));
     }

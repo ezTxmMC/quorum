@@ -278,7 +278,11 @@ pub enum Block {
         #[serde(default)]
         output: Option<String>,
         #[serde(default)]
+        running: Option<bool>,
+        #[serde(default)]
         is_error: Option<bool>,
+        #[serde(default, rename = "parentId")]
+        parent_id: Option<String>,
         #[serde(default)]
         status: Option<String>,
     },

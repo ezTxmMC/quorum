@@ -572,6 +572,8 @@ pub enum Block {
         running: Option<bool>,
         #[serde(default, rename = "isError")]
         is_error: Option<bool>,
+        #[serde(default, rename = "parentId")]
+        parent_id: Option<String>,
         #[serde(flatten)]
         extra: HashMap<String, Value>,
     },

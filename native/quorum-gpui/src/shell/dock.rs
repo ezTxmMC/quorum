@@ -4,11 +4,12 @@ use crate::state::models::Block;
 use crate::state::store::{DockPanel, Route};
 use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::motion::{SPRING_SMOOTH, spring_phase};
+use crate::ui::motion::{SPRING_SMOOTH, pulsing_dot, spring_phase};
 use crate::ui::primitives::{
     badge, btn_danger, h_divider, icon_btn, icon_for_btn, island, simple_tooltip,
 };
 use gpui::{AnimationExt, AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use quorum_core::agents::{AgentKind, AgentStatus, DetectedAgent, SwarmOverview};
 use std::time::Instant;
 
 pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -38,6 +39,9 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
 
     let theme = &app.theme;
     let lang = app.lang;
+    let agents_summary = app.store.active_session_agents();
+    let agent_tab_count = agents_summary.total_agent_count();
+    let agent_tab_active = agents_summary.active_count > 0;
     let dock_tabs = [
         (DockPanel::Files, "folder-tree", tr(lang, "Dateien")),
         (DockPanel::Agents, "bot", tr(lang, "Agenten")),
@@ -104,6 +108,30 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
                                 if active { theme.accent } else { theme.subtle },
                             ))
                             .child(tab_lbl)
+                            .when(
+                                tab_panel == DockPanel::Agents && agent_tab_count > 0,
+                                |tab| {
+                                    tab.child(
+                                        div()
+                                            .px(em(4.5))
+                                            .py(em(0.5))
+                                            .rounded_full()
+                                            .bg(if agent_tab_active {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.overlay
+                                            })
+                                            .text_size(em(10.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if agent_tab_active {
+                                                theme.accent
+                                            } else {
+                                                theme.subtle
+                                            })
+                                            .child(SharedString::from(agent_tab_count.to_string())),
+                                    )
+                                },
+                            )
                     }),
                 ))
                 .child(
@@ -139,7 +167,7 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
         )
         .child(match panel {
             DockPanel::Files => render_files_dock(app, cx),
-            DockPanel::Agents => render_agents_dock(app, cx),
+            DockPanel::Agents => render_agents_dock(app, &agents_summary, cx),
             DockPanel::Changes => render_changes_dock(app, cx),
         });
 
@@ -350,7 +378,400 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
         .into_any_element()
 }
 
-fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+fn status_palette(
+    theme: &crate::theme::Theme,
+    status: AgentStatus,
+) -> (gpui::Hsla, gpui::Hsla, &'static str) {
+    match status {
+        AgentStatus::Running | AgentStatus::Background => {
+            (theme.accent, theme.accent_soft, status.label_de())
+        }
+        AgentStatus::Waiting => (theme.warn, theme.warn_soft, status.label_de()),
+        AgentStatus::Done => (theme.ok, theme.ok_soft, status.label_de()),
+        AgentStatus::Failed => (theme.bad, theme.bad_soft, status.label_de()),
+        AgentStatus::Stopped | AgentStatus::Ended => {
+            (theme.subtle, theme.overlay, status.label_de())
+        }
+    }
+}
+
+fn render_swarm_section(
+    app: &QuorumApp,
+    swarm: &SwarmOverview,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let heading = swarm
+        .title
+        .clone()
+        .unwrap_or_else(|| "Antigravity Swarm".to_owned());
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(em(6.0))
+        .child(
+            div()
+                .w_full()
+                .p(em(9.0))
+                .rounded(theme.radius_sm)
+                .bg(theme.overlay)
+                .border_1()
+                .border_color(if swarm.active_count > 0 {
+                    with_alpha(theme.accent, 0.42)
+                } else {
+                    theme.border_strong
+                })
+                .flex()
+                .flex_col()
+                .gap(em(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(em(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .min_w_0()
+                                .flex_1()
+                                .child(icon("network", 13.5, theme.accent))
+                                .child(
+                                    div()
+                                        .text_size(em(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(SharedString::from(heading)),
+                                ),
+                        )
+                        .child(badge(theme, "Swarm", theme.accent, theme.accent_soft)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(em(4.0))
+                        .when(swarm.active_count > 0, |row| {
+                            row.child(badge(
+                                theme,
+                                format!("{} aktiv", swarm.active_count),
+                                theme.accent,
+                                theme.accent_soft,
+                            ))
+                        })
+                        .when(swarm.waiting_count > 0, |row| {
+                            row.child(badge(
+                                theme,
+                                format!("{} wartend", swarm.waiting_count),
+                                theme.warn,
+                                theme.warn_soft,
+                            ))
+                        })
+                        .when(swarm.done_count > 0, |row| {
+                            row.child(badge(
+                                theme,
+                                format!("{} fertig", swarm.done_count),
+                                theme.ok,
+                                theme.ok_soft,
+                            ))
+                        })
+                        .child(badge(
+                            theme,
+                            format!("{} Worker", swarm.workers.len()),
+                            theme.muted,
+                            theme.surface,
+                        ))
+                        .when(swarm.board_messages > 0, |row| {
+                            row.child(badge(
+                                theme,
+                                format!("{} Board", swarm.board_messages),
+                                theme.subtle,
+                                theme.surface,
+                            ))
+                        }),
+                ),
+        )
+        .children(
+            swarm
+                .workers
+                .iter()
+                .map(|worker| render_agent_card(app, worker, cx)),
+        )
+        .into_any_element()
+}
+
+fn render_agent_card(
+    app: &QuorumApp,
+    agent: &DetectedAgent,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let (tone, bg, status_lbl) = status_palette(theme, agent.status);
+    let expanded = app.expanded_dock_tools.contains(&agent.id);
+    let toggle_key = agent.id.clone();
+    let has_details = agent.prompt.is_some()
+        || !agent.steps.is_empty()
+        || agent.result.is_some()
+        || agent.forked_from.is_some();
+
+    let card_icon = match agent.kind {
+        AgentKind::SwarmWorker => "network",
+        AgentKind::Workflow => "workflow",
+        AgentKind::Subagent | AgentKind::Agent => "bot",
+    };
+    let display_title = match (agent.kind, &agent.roster_name) {
+        (AgentKind::SwarmWorker, Some(roster)) => format!("@{roster}"),
+        _ => agent.title.clone(),
+    };
+    let subtitle = match (agent.kind, &agent.roster_name) {
+        (AgentKind::SwarmWorker, Some(roster))
+            if agent.title != *roster && !agent.title.is_empty() =>
+        {
+            Some(agent.title.clone())
+        }
+        _ => None,
+    };
+    let indent = em((agent.depth.min(3) as f32) * 10.0);
+
+    div()
+        .w_full()
+        .pl(indent)
+        .child(
+            div()
+                .w_full()
+                .rounded(theme.radius_sm)
+                .bg(theme.surface)
+                .border_1()
+                .border_color(if agent.status.is_active() {
+                    with_alpha(theme.accent, 0.35)
+                } else if expanded {
+                    theme.border_strong
+                } else {
+                    theme.border
+                })
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("dock-agent-{}", agent.id)))
+                        .w_full()
+                        .px(em(9.0))
+                        .py(em(7.0))
+                        .flex()
+                        .flex_col()
+                        .gap(em(4.0))
+                        .when(has_details, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(theme.hover))
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    if !this.expanded_dock_tools.remove(&toggle_key) {
+                                        this.expanded_dock_tools.insert(toggle_key.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(em(6.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(5.0))
+                                        .when(has_details, |r| {
+                                            r.child(icon(
+                                                if expanded {
+                                                    "chevron-down"
+                                                } else {
+                                                    "chevron-right"
+                                                },
+                                                11.0,
+                                                theme.subtle,
+                                            ))
+                                        })
+                                        .when(agent.status.is_active(), |r| {
+                                            r.child(pulsing_dot(
+                                                SharedString::from(format!(
+                                                    "dock-agent-pulse-{}",
+                                                    agent.id
+                                                )),
+                                                theme.accent,
+                                                em(6.5),
+                                            ))
+                                        })
+                                        .when(!agent.status.is_active(), |r| {
+                                            r.child(icon(card_icon, 12.0, tone))
+                                        })
+                                        .child(
+                                            div()
+                                                .text_size(em(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.text)
+                                                .truncate()
+                                                .child(SharedString::from(display_title)),
+                                        ),
+                                )
+                                .child(badge(theme, status_lbl, tone, bg)),
+                        )
+                        .when_some(subtitle, |col, sub| {
+                            col.child(
+                                div()
+                                    .text_size(em(11.0))
+                                    .text_color(theme.muted)
+                                    .truncate()
+                                    .child(SharedString::from(sub)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(em(4.0))
+                                .when_some(
+                                    agent.agent_type.clone().filter(|t| t != "swarm"),
+                                    |r, t| r.child(badge(theme, t, theme.muted, theme.overlay)),
+                                )
+                                .when_some(agent.model.clone(), |r, m| {
+                                    r.child(badge(theme, m, theme.subtle, theme.base))
+                                })
+                                .when_some(
+                                    agent.workspace.clone().filter(|w| w != "inherit"),
+                                    |r, w| {
+                                        r.child(badge(theme, w, theme.accent, theme.accent_soft))
+                                    },
+                                )
+                                .when(!agent.steps.is_empty(), |r| {
+                                    r.child(badge(
+                                        theme,
+                                        format!("{} Schritte", agent.steps.len()),
+                                        theme.subtle,
+                                        theme.base,
+                                    ))
+                                }),
+                        )
+                        .when_some(agent.activity.clone(), |col, act| {
+                            col.child(
+                                div()
+                                    .text_size(em(10.5))
+                                    .text_color(theme.subtle)
+                                    .truncate()
+                                    .child(SharedString::from(act)),
+                            )
+                        }),
+                )
+                .when(expanded && has_details, |card| {
+                    let prompt_preview = agent
+                        .prompt
+                        .as_deref()
+                        .map(|p| p.chars().take(900).collect::<String>());
+                    let result_preview = agent
+                        .result
+                        .as_deref()
+                        .map(|r| r.chars().take(1000).collect::<String>());
+                    card.child(
+                        div()
+                            .w_full()
+                            .p(em(8.0))
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .bg(theme.base)
+                            .flex()
+                            .flex_col()
+                            .gap(em(6.0))
+                            .when_some(agent.forked_from.clone(), |b, f| {
+                                b.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(5.0))
+                                        .text_size(em(10.5))
+                                        .text_color(theme.muted)
+                                        .child(icon("git-branch", 11.0, theme.accent))
+                                        .child(SharedString::from(format!("Geforkt von @{f}"))),
+                                )
+                            })
+                            .when_some(prompt_preview, |b, p| {
+                                b.child(
+                                    div()
+                                        .text_size(em(10.5))
+                                        .line_height(em(15.0))
+                                        .text_color(theme.muted)
+                                        .child(SharedString::from(p)),
+                                )
+                            })
+                            .when(!agent.steps.is_empty(), |b| {
+                                b.child(
+                                    div()
+                                        .pt(em(4.0))
+                                        .border_t_1()
+                                        .border_color(with_alpha(theme.border, 0.6))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(em(3.0))
+                                        .children(agent.steps.iter().rev().take(12).map(|step| {
+                                            let (ico, col) = if step.running {
+                                                ("activity", theme.accent)
+                                            } else if step.is_error {
+                                                ("x", theme.bad)
+                                            } else {
+                                                ("check", theme.ok)
+                                            };
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(em(5.0))
+                                                .font_family("JetBrains Mono")
+                                                .text_size(em(10.0))
+                                                .text_color(theme.subtle)
+                                                .child(icon(ico, 10.5, col))
+                                                .child(div().flex_1().min_w_0().truncate().child(
+                                                    SharedString::from(step.summary.clone()),
+                                                ))
+                                        })),
+                                )
+                            })
+                            .when_some(result_preview, |b, out| {
+                                b.child(
+                                    div()
+                                        .pt(em(4.0))
+                                        .border_t_1()
+                                        .border_color(with_alpha(theme.border, 0.6))
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(10.5))
+                                        .line_height(em(15.0))
+                                        .text_color(if agent.status == AgentStatus::Failed {
+                                            theme.bad
+                                        } else {
+                                            theme.subtle
+                                        })
+                                        .child(SharedString::from(out)),
+                                )
+                            }),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn render_agents_dock(
+    app: &QuorumApp,
+    summary: &quorum_core::agents::AgentsSummary,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
     let theme = &app.theme;
     let tools: Vec<(String, String, bool, bool, String, Option<String>)> = app
         .store
@@ -407,6 +828,13 @@ fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
         .active_session_id
         .as_deref()
         .and_then(|id| app.store.active_run_id(id));
+    let has_structured = summary.has_agents_or_swarm();
+    let tools_expanded = if has_structured {
+        app.expanded_dock_tools.contains("__dock_tools_open")
+    } else {
+        !app.expanded_dock_tools.contains("__dock_tools_closed")
+    };
+    let tool_count = tools.len();
 
     div()
         .id("dock-agents-body")
@@ -444,124 +872,217 @@ fn render_agents_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
                     ),
             )
         })
-        .when(tools.is_empty(), |d| {
+        .when_some(summary.swarm.as_ref(), |d, swarm| {
+            d.child(render_swarm_section(app, swarm, cx))
+        })
+        .when(!summary.agents.is_empty(), |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(em(6.0))
+                    .child(
+                        div()
+                            .px(em(2.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(5.0))
+                                    .text_size(em(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.subtle)
+                                    .child(icon("bot", 11.5, theme.subtle))
+                                    .child(SharedString::from(format!(
+                                        "AGENTEN & WORKFLOWS ({})",
+                                        summary.agents.len()
+                                    ))),
+                            ),
+                    )
+                    .children(
+                        summary
+                            .agents
+                            .iter()
+                            .map(|agent| render_agent_card(app, agent, cx)),
+                    ),
+            )
+        })
+        .when(!has_structured && tools.is_empty(), |d| {
             d.child(
                 div()
                     .p(em(8.0))
                     .text_size(em(12.0))
                     .text_color(theme.subtle)
-                    .child("Keine Tool- oder Agenten-Aufrufe in diesem Chat."),
+                    .child("Keine Swarm-, Agenten- oder Tool-Aufrufe in diesem Chat."),
             )
         })
-        .children(tools.into_iter().rev().take(60).map(
-            |(key, name, running, err, input_str, output_opt)| {
-                let (tone, bg, label) = if running {
-                    (theme.accent, theme.accent_soft, "läuft")
-                } else if err {
-                    (theme.bad, theme.bad_soft, "Fehler")
-                } else {
-                    (theme.ok, theme.ok_soft, "ok")
-                };
-                let expanded = app.expanded_dock_tools.contains(&key);
-                let toggle_key = key.clone();
-                let has_details = !input_str.is_empty() || output_opt.is_some();
+        .when(!tools.is_empty(), |d| {
+            let toggle_structured = has_structured;
+            d.child(
                 div()
+                    .id("dock-tools-toggle")
                     .w_full()
+                    .px(em(4.0))
+                    .py(em(4.0))
                     .rounded(theme.radius_sm)
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(if expanded {
-                        theme.border_strong
-                    } else {
-                        theme.border
-                    })
-                    .overflow_hidden()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                        let key = if toggle_structured {
+                            "__dock_tools_open"
+                        } else {
+                            "__dock_tools_closed"
+                        };
+                        if !this.expanded_dock_tools.remove(key) {
+                            this.expanded_dock_tools.insert(key.to_owned());
+                        }
+                        cx.notify();
+                    }))
                     .child(
                         div()
-                            .id(SharedString::from(format!("dock-tool-{key}")))
-                            .w_full()
-                            .px(em(9.0))
-                            .py(em(6.0))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(em(6.0))
-                            .when(has_details, |d| {
-                                d.cursor_pointer().hover(|s| s.bg(theme.hover)).on_click(
-                                    cx.listener(move |this, _ev, _win, cx| {
-                                        if !this.expanded_dock_tools.remove(&toggle_key) {
-                                            this.expanded_dock_tools.insert(toggle_key.clone());
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
+                            .gap(em(5.0))
+                            .text_size(em(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.subtle)
+                            .child(icon(
+                                if tools_expanded {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                11.0,
+                                theme.subtle,
+                            ))
+                            .child(icon("wrench", 11.0, theme.subtle))
+                            .child(SharedString::from(format!("WERKZEUGE ({tool_count})"))),
+                    ),
+            )
+            .when(tools_expanded, |list| {
+                list.children(tools.into_iter().rev().take(60).map(
+                    |(key, name, running, err, input_str, output_opt)| {
+                        let (tone, bg, label) = if running {
+                            (theme.accent, theme.accent_soft, "läuft")
+                        } else if err {
+                            (theme.bad, theme.bad_soft, "Fehler")
+                        } else {
+                            (theme.ok, theme.ok_soft, "ok")
+                        };
+                        let expanded = app.expanded_dock_tools.contains(&key);
+                        let toggle_key = key.clone();
+                        let has_details = !input_str.is_empty() || output_opt.is_some();
+                        div()
+                            .w_full()
+                            .rounded(theme.radius_sm)
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(if expanded {
+                                theme.border_strong
+                            } else {
+                                theme.border
                             })
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
+                                    .id(SharedString::from(format!("dock-tool-{key}")))
+                                    .w_full()
+                                    .px(em(9.0))
+                                    .py(em(6.0))
                                     .flex()
                                     .items_center()
-                                    .gap(em(5.0))
-                                    .when(has_details, |r| {
-                                        r.child(icon(
-                                            if expanded {
-                                                "chevron-down"
-                                            } else {
-                                                "chevron-right"
-                                            },
-                                            11.0,
-                                            theme.subtle,
-                                        ))
+                                    .justify_between()
+                                    .gap(em(6.0))
+                                    .when(has_details, |d| {
+                                        d.cursor_pointer().hover(|s| s.bg(theme.hover)).on_click(
+                                            cx.listener(move |this, _ev, _win, cx| {
+                                                if !this.expanded_dock_tools.remove(&toggle_key) {
+                                                    this.expanded_dock_tools
+                                                        .insert(toggle_key.clone());
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
                                     })
                                     .child(
                                         div()
-                                            .font_family("JetBrains Mono")
-                                            .text_size(em(11.5))
-                                            .text_color(theme.text)
-                                            .truncate()
-                                            .child(SharedString::from(name)),
-                                    ),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(5.0))
+                                            .when(has_details, |r| {
+                                                r.child(icon(
+                                                    if expanded {
+                                                        "chevron-down"
+                                                    } else {
+                                                        "chevron-right"
+                                                    },
+                                                    11.0,
+                                                    theme.subtle,
+                                                ))
+                                            })
+                                            .child(
+                                                div()
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(em(11.5))
+                                                    .text_color(theme.text)
+                                                    .truncate()
+                                                    .child(SharedString::from(name)),
+                                            ),
+                                    )
+                                    .child(badge(theme, label, tone, bg)),
                             )
-                            .child(badge(theme, label, tone, bg)),
-                    )
-                    .when(expanded && has_details, |card| {
-                        card.child(
-                            div()
-                                .w_full()
-                                .p(em(8.0))
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .bg(theme.base)
-                                .flex()
-                                .flex_col()
-                                .gap(em(6.0))
-                                .font_family("JetBrains Mono")
-                                .text_size(em(10.5))
-                                .line_height(em(15.0))
-                                .when(!input_str.is_empty(), |box_el| {
-                                    box_el.child(
-                                        div()
-                                            .text_color(theme.muted)
-                                            .child(SharedString::from(input_str)),
-                                    )
-                                })
-                                .when_some(output_opt, |box_el, out| {
-                                    box_el.child(
-                                        div()
-                                            .pt(em(4.0))
-                                            .border_t_1()
-                                            .border_color(with_alpha(theme.border, 0.6))
-                                            .text_color(if err { theme.bad } else { theme.subtle })
-                                            .child(SharedString::from(out)),
-                                    )
-                                }),
-                        )
-                    })
-            },
-        ))
+                            .when(expanded && has_details, |card| {
+                                card.child(
+                                    div()
+                                        .w_full()
+                                        .p(em(8.0))
+                                        .border_t_1()
+                                        .border_color(theme.border)
+                                        .bg(theme.base)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(em(6.0))
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(10.5))
+                                        .line_height(em(15.0))
+                                        .when(!input_str.is_empty(), |box_el| {
+                                            box_el.child(
+                                                div()
+                                                    .text_color(theme.muted)
+                                                    .child(SharedString::from(input_str)),
+                                            )
+                                        })
+                                        .when_some(output_opt, |box_el, out| {
+                                            box_el.child(
+                                                div()
+                                                    .pt(em(4.0))
+                                                    .border_t_1()
+                                                    .border_color(with_alpha(theme.border, 0.6))
+                                                    .text_color(if err {
+                                                        theme.bad
+                                                    } else {
+                                                        theme.subtle
+                                                    })
+                                                    .child(SharedString::from(out)),
+                                            )
+                                        }),
+                                )
+                            })
+                    },
+                ))
+            })
+        })
         .into_any_element()
 }
 

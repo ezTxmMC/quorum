@@ -68,6 +68,28 @@ pub fn render_topbar(
         .and_then(|id| app.store.terminal_by_chat.get(id))
         .is_some_and(|t| t.open);
     let panels_active = app.panels_menu_open || app.store.active_dock.is_some();
+    let agents_pill = if is_chat && app.store.active_dock != Some(DockPanel::Agents) {
+        let summary = app.store.active_session_agents();
+        if summary.active_count > 0 {
+            let is_swarm = summary.swarm.is_some();
+            let lbl = if is_swarm {
+                format!("Swarm · {}", summary.active_count)
+            } else if summary.active_count == 1 {
+                "1 Agent".to_owned()
+            } else {
+                format!("{} Agenten", summary.active_count)
+            };
+            Some((if is_swarm { "network" } else { "bot" }, lbl, true))
+        } else if let Some(ref swarm) = summary.swarm
+            && !swarm.workers.is_empty()
+        {
+            Some(("network", format!("Swarm · {}", swarm.workers.len()), false))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let update_badge = match app.store.updater.status.as_str() {
         "ready" => Some((tr(lang, "Update bereit"), theme.ok, theme.ok_soft)),
@@ -358,7 +380,57 @@ pub fn render_topbar(
                                 .child(kbd_chip(theme, "Ctrl+K")),
                         )
                         .when(is_chat, |row| {
-                            row.child(
+                            row.when_some(agents_pill, |r, (ico, lbl, active_now)| {
+                                r.child(
+                                    div()
+                                        .id("topbar-agents-pill")
+                                        .px(em(9.0))
+                                        .py(em(4.0))
+                                        .rounded_full()
+                                        .bg(if active_now {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.overlay
+                                        })
+                                        .border_1()
+                                        .border_color(if active_now {
+                                            with_alpha(theme.accent, 0.35)
+                                        } else {
+                                            theme.border
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(5.0))
+                                        .text_size(em(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if active_now {
+                                            theme.accent
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .cursor_pointer()
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(lang, "Agenten & Swarm im Dock öffnen"),
+                                            None,
+                                        ))
+                                        .hover(|s| s.bg(theme.hover))
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.toggle_dock(DockPanel::Agents, cx);
+                                        }))
+                                        .child(icon(
+                                            ico,
+                                            12.0,
+                                            if active_now {
+                                                theme.accent
+                                            } else {
+                                                theme.subtle
+                                            },
+                                        ))
+                                        .child(SharedString::from(lbl)),
+                                )
+                            })
+                            .child(
                                 icon_btn(theme, 32.0)
                                     .id("topbar-terminal-toggle")
                                     .tooltip(simple_tooltip(
@@ -485,6 +557,10 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
         .map(|s| s.cwd.clone())
         .unwrap_or_default();
 
+    let agents_summary = app.store.active_session_agents();
+    let agents_badge_count = agents_summary.total_agent_count();
+    let agents_badge_active = agents_summary.active_count > 0;
+
     let items = [
         (DockPanel::Files, "folder-tree", tr(lang, "Dateien")),
         (DockPanel::Agents, "bot", tr(lang, "Agenten")),
@@ -519,6 +595,8 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             .on_click(|_ev, _win, cx| cx.stop_propagation())
                             .children(items.into_iter().map(|(panel, ico, label)| {
                                 let open = app.store.active_dock == Some(panel);
+                                let show_agent_count =
+                                    panel == DockPanel::Agents && agents_badge_count > 0;
                                 div()
                                     .id(SharedString::from(format!("panel-menu-{ico}")))
                                     .w_full()
@@ -561,6 +639,29 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                     .child(label),
                                             ),
                                     )
+                                    .when(show_agent_count, |row| {
+                                        row.child(
+                                            div()
+                                                .px(em(5.0))
+                                                .py(em(1.0))
+                                                .rounded_full()
+                                                .bg(if agents_badge_active {
+                                                    theme.accent_soft
+                                                } else {
+                                                    theme.overlay
+                                                })
+                                                .text_size(em(10.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(if agents_badge_active {
+                                                    theme.accent
+                                                } else {
+                                                    theme.subtle
+                                                })
+                                                .child(SharedString::from(
+                                                    agents_badge_count.to_string(),
+                                                )),
+                                        )
+                                    })
                                     .when(open, |row| row.child(icon("check", 13.0, theme.accent)))
                             }))
                             .child(div().my(em(3.0)).child(h_divider(theme)))

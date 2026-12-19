@@ -1,4 +1,5 @@
 //! Framework-independent native services. No file access belongs in a render callback.
+pub mod agents;
 pub mod archive;
 pub mod jobs;
 pub mod journal;

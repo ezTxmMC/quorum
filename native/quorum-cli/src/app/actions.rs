@@ -685,7 +685,9 @@ impl QuorumTuiApp {
                             name: ev["name"].as_str().unwrap_or("Tool").to_owned(),
                             input: ev["input"].clone(),
                             output: None,
+                            running: Some(true),
                             is_error: None,
+                            parent_id: ev["parentId"].as_str().map(ToOwned::to_owned),
                             status: Some("running".to_owned()),
                         });
                     }
@@ -697,6 +699,7 @@ impl QuorumTuiApp {
                             if let Block::Tool {
                                 id,
                                 output,
+                                running,
                                 is_error,
                                 status,
                                 ..
@@ -704,6 +707,7 @@ impl QuorumTuiApp {
                                 && (id == tid || tid.is_empty())
                             {
                                 *output = out;
+                                *running = Some(false);
                                 *is_error = is_err;
                                 *status = Some("done".to_owned());
                                 break;
