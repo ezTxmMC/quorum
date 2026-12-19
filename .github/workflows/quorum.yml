@@ -151,7 +151,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             lld pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev
+            libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev \
+            squashfs-tools file
       - uses: Swatinem/rust-cache@v2
         with:
           key: ci-linux
@@ -208,7 +209,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             lld pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev
+            libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev \
+            squashfs-tools file
 
       - name: Cache Rust Build
         uses: Swatinem/rust-cache@v2
@@ -231,55 +233,28 @@ jobs:
           npm run icons
           npm run build
 
-      - name: Package Quorum Linux Bundle
+      - name: Package Linux AppImage & Debian Packages
         env:
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
-        run: |
-          set -euo pipefail
-          VERSION_CLEAN="${RELEASE_TAG#v}"
-          STAGE="release/quorum-${RELEASE_TAG}-linux-x64"
-          mkdir -p "$STAGE/dist-service" "$STAGE/dist-electron" "$STAGE/native/bin" "$STAGE/python" "$STAGE/share/applications" "$STAGE/share/icons/hicolor/512x512/apps"
-          printf '{"name":"quorum","version":"%s"}\n' "$VERSION_CLEAN" > "$STAGE/package.json"
-          cp .cargo-target/release/quorum-gpui "$STAGE/quorum"
-          cp native/bin/quorum-cli "$STAGE/quorum-cli"
-          cp dist-service/quorum-service.mjs "$STAGE/dist-service/"
-          cp dist-electron/chat-worker.js "$STAGE/dist-electron/"
-          cp native/bin/quorum-chat-host native/bin/quorum-3d-engine native/bin/quorum-updater "$STAGE/native/bin/"
-          cp python/*.py python/requirements.txt "$STAGE/python/"
-          cp build/icon.png "$STAGE/share/icons/hicolor/512x512/apps/de.eztxm.quorum.png"
-          cat > "$STAGE/share/applications/de.eztxm.quorum.desktop" <<'DESKTOP'
-          [Desktop Entry]
-          Type=Application
-          Name=Quorum
-          Comment=Native GPUI workspace for AI chats, workflows and 3D Studio
-          Exec=quorum
-          Icon=de.eztxm.quorum
-          Categories=Development;
-          StartupWMClass=de.eztxm.quorum
-          DESKTOP
-          tar -czf "release/Quorum-${RELEASE_TAG}-linux-x64.tar.gz" -C release "quorum-${RELEASE_TAG}-linux-x64"
+          REQUIRE_DEB: '1'
+        run: bash scripts/packaging/linux.sh
 
-          # Headless terminal & remote-server bundle (zero GUI/Vulkan/Wayland dependencies).
-          CLI_STAGE="release/quorum-cli-${RELEASE_TAG}-linux-x64"
-          mkdir -p "$CLI_STAGE/dist-service" "$CLI_STAGE/dist-electron" "$CLI_STAGE/native/bin"
-          printf '{"name":"quorum-cli","version":"%s"}\n' "$VERSION_CLEAN" > "$CLI_STAGE/package.json"
-          cp native/bin/quorum-cli "$CLI_STAGE/quorum-cli"
-          cp dist-service/quorum-service.mjs "$CLI_STAGE/dist-service/"
-          cp dist-electron/chat-worker.js "$CLI_STAGE/dist-electron/"
-          cp native/bin/quorum-chat-host "$CLI_STAGE/native/bin/"
-          tar -czf "release/Quorum-CLI-${RELEASE_TAG}-linux-x64.tar.gz" -C release "quorum-cli-${RELEASE_TAG}-linux-x64"
-
-      - name: Publish Linux Package to Release
+      - name: Publish Linux Packages to Release
         if: needs.meta.outputs.should_publish == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
-          ARCHIVE="release/Quorum-${RELEASE_TAG}-linux-x64.tar.gz"
-          CLI_ARCHIVE="release/Quorum-CLI-${RELEASE_TAG}-linux-x64.tar.gz"
+          shopt -s nullglob
+          FILES=(release/*.AppImage release/*.deb)
+          if (( ${#FILES[@]} == 0 )); then
+            echo "No Linux release packages found" >&2
+            exit 1
+          fi
+
           for attempt in 1 2 3; do
-            if gh release upload "$RELEASE_TAG" "$ARCHIVE" "$CLI_ARCHIVE" --clobber; then
+            if gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -288,7 +263,7 @@ jobs:
             sleep $((attempt * 5))
           done
 
-          (cd release && sha256sum "Quorum-${RELEASE_TAG}-linux-x64.tar.gz" "Quorum-CLI-${RELEASE_TAG}-linux-x64.tar.gz") > checksums-linux-x64.txt
+          (cd release && sha256sum *.AppImage *.deb) > checksums-linux-x64.txt
           : > existing-sums.txt
           gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -O existing-sums.txt --clobber 2>/dev/null || true
           cat existing-sums.txt checksums-linux-x64.txt 2>/dev/null | awk 'NF>=2 { sums[$2]=$1 } END { for (f in sums) print sums[f] "  " f }' | sort -k2 > SHA256SUMS.txt
@@ -357,31 +332,20 @@ jobs:
           npm run build:cli-native
           cargo build --release --locked --manifest-path native/quorum-gpui/Cargo.toml
 
-      - name: Package Platform Bundle
+      - name: Package Platform Installers
         env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
           MATRIX_NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
-          VERSION_CLEAN="${RELEASE_TAG#v}"
-          STAGE="release/quorum-${RELEASE_TAG}-${MATRIX_NAME}"
-          mkdir -p "$STAGE/dist-service" "$STAGE/dist-electron" "$STAGE/native/bin" "$STAGE/python"
-          printf '{"name":"quorum","version":"%s"}\n' "$VERSION_CLEAN" > "$STAGE/package.json"
-          cp dist-service/quorum-service.mjs "$STAGE/dist-service/"
-          cp dist-electron/chat-worker.js "$STAGE/dist-electron/"
-          cp native/bin/quorum-chat-host* native/bin/quorum-3d-engine* "$STAGE/native/bin/"
-          cp python/*.py python/requirements.txt "$STAGE/python/"
           if [ "$MATRIX_NAME" = "windows-x64" ]; then
-            cp .cargo-target/release/quorum-gpui.exe "$STAGE/Quorum.exe"
-            cp native/bin/quorum-cli.exe "$STAGE/quorum-cli.exe"
-            powershell -Command "Compress-Archive -Path '$STAGE' -DestinationPath 'release/Quorum-${RELEASE_TAG}-windows-x64.zip' -Force"
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows.ps1
           else
-            cp .cargo-target/release/quorum-gpui "$STAGE/quorum"
-            cp native/bin/quorum-cli "$STAGE/quorum-cli"
-            tar -czf "release/Quorum-${RELEASE_TAG}-macos-arm64.tar.gz" -C release "quorum-${RELEASE_TAG}-macos-arm64"
+            bash scripts/packaging/macos.sh
           fi
 
-      - name: Publish Platform Package to Release
+      - name: Publish Platform Packages to Release
         if: needs.meta.outputs.should_publish == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -390,7 +354,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          FILES=(release/*.zip release/*.tar.gz)
+          FILES=(release/*.exe release/*.dmg release/*.zip)
           if (( ${#FILES[@]} == 0 )); then
             echo "No release packages found for ${MATRIX_NAME}" >&2
             exit 1
@@ -408,7 +372,7 @@ jobs:
 
           (
             cd release
-            for f in *.zip *.tar.gz; do
+            for f in *.exe *.dmg *.zip; do
               [ -e "$f" ] || continue
               if command -v sha256sum >/dev/null 2>&1; then
                 sha256sum "$f"

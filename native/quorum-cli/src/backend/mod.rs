@@ -100,7 +100,7 @@ fn spawn_node_service(event_tx: mpsc::Sender<BackendEvent>) -> Result<Service, S
         "Quorum-Service (dist-service/quorum-service.mjs) nicht gefunden.".to_owned()
     })?;
     let script = assets.join("dist-service").join("quorum-service.mjs");
-    let node = resolve_node_binary();
+    let node = resolve_node_binary(&assets);
     let mut cmd = Command::new(&node);
     cmd.arg(&script)
         .arg(&assets)
@@ -120,16 +120,33 @@ fn spawn_node_service(event_tx: mpsc::Sender<BackendEvent>) -> Result<Service, S
             .unwrap_or(Value::Null);
         let _ = event_tx.send(BackendEvent { channel, payload });
     })
-    .map_err(|err| format!("Node-Service-Start fehlgeschlagen ({node}): {err}"))
+    .map_err(|err| {
+        format!(
+            "Node-Service-Start fehlgeschlagen ({}): {err}",
+            node.display()
+        )
+    })
 }
 
-fn resolve_node_binary() -> String {
+fn resolve_node_binary(assets: &Path) -> PathBuf {
     if let Ok(explicit) = std::env::var("QUORUM_NODE")
         && !explicit.trim().is_empty()
     {
-        return explicit;
+        return PathBuf::from(explicit);
     }
-    "node".to_owned()
+    let bundled_name = if cfg!(windows) { "node.exe" } else { "node" };
+    let bundled = assets.join("native").join("bin").join(bundled_name);
+    if bundled.is_file() {
+        return bundled;
+    }
+    #[cfg(target_os = "macos")]
+    for candidate in ["/opt/homebrew/bin/node", "/usr/local/bin/node"] {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return path;
+        }
+    }
+    PathBuf::from("node")
 }
 
 fn resolve_resource_dir() -> Option<PathBuf> {
@@ -140,6 +157,19 @@ fn resolve_resource_dir() -> Option<PathBuf> {
         }
     }
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent()
+            && let Some(parent) = dir.parent()
+        {
+            for rel in [
+                parent.join("Resources"),
+                parent.join("lib").join("quorum"),
+                parent.join("share").join("quorum"),
+            ] {
+                if has_service_bundle(&rel) {
+                    return Some(rel);
+                }
+            }
+        }
         let mut cur = exe.parent().map(Path::to_path_buf);
         for _ in 0..6 {
             let Some(dir) = cur else {

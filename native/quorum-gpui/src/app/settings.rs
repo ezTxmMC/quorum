@@ -562,15 +562,21 @@ impl QuorumApp {
 
     pub fn install_update(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
+        let lang = self.store.data.settings.language.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { backend.call("update:install", &[]) })
+                .spawn(async move { backend.call("update:install", &[Value::String(lang)]) })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(val) => {
                     if let Some(msg) = val["message"].as_str() {
                         app.set_toast_tone(msg.to_owned(), ToastTone::Info, cx);
+                    }
+                    if val["quitRequired"].as_bool() == Some(true) {
+                        app.flush_profile_on_close();
+                        cx.quit();
+                        return;
                     }
                     if val["openedUrl"].as_str().is_some() {
                         app.store.updater.status = "available".to_owned();

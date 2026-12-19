@@ -305,8 +305,12 @@ fn spawn_service_boot(backend: Arc<Backend>, events_tx: EventSender<BackendEvent
                     "Quorum-Backend (dist-service/quorum-service.mjs) nicht gefunden.".to_owned(),
                 ),
                 Some((script, resource_dir)) => {
-                    let mut command = Command::new(resolve_node_binary());
-                    command.arg(&script).arg(&resource_dir);
+                    let mut command = Command::new(resolve_node_binary(&resource_dir));
+                    command
+                        .arg(&script)
+                        .arg(&resource_dir)
+                        .env("QUORUM_RESOURCES", &resource_dir)
+                        .env("QUORUM_APP_PID", std::process::id().to_string());
                     match Service::spawn(&mut command, move |mut frame| {
                         let Some(obj) = frame.as_object_mut() else {
                             return;
@@ -473,13 +477,25 @@ fn open_profile_resilient(data_dir: &Path) -> (Arc<Mutex<DesktopProfile>>, Optio
     (Arc::new(Mutex::new(db)), None)
 }
 
-fn resolve_node_binary() -> String {
+fn resolve_node_binary(resource_dir: &Path) -> PathBuf {
     if let Ok(explicit) = std::env::var("QUORUM_NODE")
         && !explicit.trim().is_empty()
     {
-        return explicit;
+        return PathBuf::from(explicit);
     }
-    "node".to_owned()
+    let bundled_name = if cfg!(windows) { "node.exe" } else { "node" };
+    let bundled = resource_dir.join("native").join("bin").join(bundled_name);
+    if bundled.is_file() {
+        return bundled;
+    }
+    #[cfg(target_os = "macos")]
+    for candidate in ["/opt/homebrew/bin/node", "/usr/local/bin/node"] {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return path;
+        }
+    }
+    PathBuf::from("node")
 }
 
 fn resolve_service_paths() -> Option<(PathBuf, PathBuf)> {
@@ -487,26 +503,29 @@ fn resolve_service_paths() -> Option<(PathBuf, PathBuf)> {
     if let Ok(explicit) = std::env::var("QUORUM_RESOURCES") {
         roots.push(PathBuf::from(explicit));
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.push(cwd.clone());
-        if let Some(p1) = cwd.parent() {
-            roots.push(p1.to_path_buf());
-            if let Some(p2) = p1.parent() {
-                roots.push(p2.to_path_buf());
-            }
-        }
-    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         roots.push(dir.to_path_buf());
         if let Some(p1) = dir.parent() {
+            roots.push(p1.join("Resources"));
+            roots.push(p1.join("lib").join("quorum"));
+            roots.push(p1.join("share").join("quorum"));
             roots.push(p1.to_path_buf());
             if let Some(p2) = p1.parent() {
                 roots.push(p2.to_path_buf());
                 if let Some(p3) = p2.parent() {
                     roots.push(p3.to_path_buf());
                 }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        if let Some(p1) = cwd.parent() {
+            roots.push(p1.to_path_buf());
+            if let Some(p2) = p1.parent() {
+                roots.push(p2.to_path_buf());
             }
         }
     }

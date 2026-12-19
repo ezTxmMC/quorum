@@ -1,13 +1,9 @@
 // Backend RPC service bridging Quorum GPUI with Node provider runners, terminal PTYs and Remote Host.
 import { createInterface } from 'node:readline';
-import { createWriteStream } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { ChatHostManager } from '../electron/chat-host/manager';
 import { dataDir, defaults, load, syncHardwareAcceleration } from '../electron/store';
 import { execCli, providerStatus, resolveAntigravityOptions, resolveBinary } from '../electron/providers/detect';
@@ -44,7 +40,7 @@ import {
   transcript,
   type ContextLang,
 } from '../shared/chat-context';
-import { isNewerVersion } from '../shared/updater-version';
+import { createDesktopUpdater } from './updater';
 import type { Attachment, ChatSession, Message, Persisted, ProviderId, RunRequest, UpdateChannel } from '../shared/types';
 import { createTerminal, killAllTerminals, killTerminal, listShells, resizeTerminal, writeTerminal } from '../electron/terminal';
 import { slashCommands } from '../core/ide/composer-files';
@@ -166,136 +162,13 @@ const remoteHost = new RemoteHost({
     data = { ...data, settings: { ...data.settings, remote: { ...data.settings.remote, passwordHash } } };
   },
 });
-interface GithubReleaseAsset {
-  name: string;
-  browser_download_url: string;
-  size: number;
-}
-interface GithubRelease {
-  tag_name: string;
-  html_url: string;
-  body?: string;
-  draft?: boolean;
-  assets?: GithubReleaseAsset[];
-}
-
-const RELEASES_API = 'https://api.github.com/repos/ezTxmMC/quorum/releases?per_page=25';
 let currentUpdateChannel: UpdateChannel = 'release';
-let latestReleaseInfo: {
-  version: string;
-  notes: string;
-  htmlUrl: string;
-  asset?: GithubReleaseAsset;
-  downloadedPath?: string;
-} | null = null;
-
-async function readCurrentVersion(): Promise<string> {
-  try {
-    const pkg = JSON.parse(await readFile(join(assets, 'package.json'), 'utf8')) as { version?: string };
-    return pkg.version ?? '1.0.0';
-  } catch {
-    return '1.0.0';
-  }
-}
-
-function pickReleaseAsset(list: GithubReleaseAsset[] | undefined): GithubReleaseAsset | undefined {
-  if (!list?.length) return undefined;
-  const plat = process.platform;
-  if (plat === 'linux') {
-    return list.find((a) => !/^quorum-cli-/i.test(a.name) && /^quorum-.*linux.*\.tar\.gz$/i.test(a.name))
-      ?? list.find((a) => /\.AppImage$/i.test(a.name))
-      ?? list.find((a) => /\.deb$/i.test(a.name));
-  }
-  if (plat === 'win32') {
-    return list.find((a) => !/^quorum-cli-/i.test(a.name) && /^quorum-.*windows.*\.zip$/i.test(a.name))
-      ?? list.find((a) => /\.exe$/i.test(a.name));
-  }
-  if (plat === 'darwin') {
-    return list.find((a) => !/^quorum-cli-/i.test(a.name) && /^quorum-.*macos.*\.(dmg|tar\.gz|zip)$/i.test(a.name));
-  }
-  return undefined;
-}
-
-async function checkUpdates(): Promise<Record<string, unknown>> {
-  const current = await readCurrentVersion();
-  const channel = (data.settings.updateChannel ?? currentUpdateChannel) as UpdateChannel;
-  const res = await fetch(RELEASES_API, {
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Quorum-Desktop' },
-  });
-  if (!res.ok) {
-    throw new Error(`GitHub-API Fehler (${res.status})`);
-  }
-  const releases = (await res.json()) as GithubRelease[];
-  const candidate = releases.find((r) => !r.draft && isNewerVersion(r.tag_name, current, channel));
-  if (!candidate) {
-    latestReleaseInfo = null;
-    const payload = { status: 'up-to-date', latestVersion: current };
-    event('update:status', payload);
-    return payload;
-  }
-  const asset = pickReleaseAsset(candidate.assets);
-  const notes = (candidate.body ?? '').slice(0, 4000);
-  latestReleaseInfo = { version: candidate.tag_name, notes, htmlUrl: candidate.html_url, asset };
-  const payload = { status: 'available', latestVersion: candidate.tag_name, notes };
-  event('update:status', payload);
-  return payload;
-}
-
-async function downloadLatestUpdate(): Promise<Record<string, unknown>> {
-  if (!latestReleaseInfo) {
-    await checkUpdates();
-  }
-  if (!latestReleaseInfo) {
-    return { status: 'up-to-date' };
-  }
-  if (!latestReleaseInfo.asset) {
-    event('update:status', { status: 'ready', latestVersion: latestReleaseInfo.version, progress: { percent: 100 } });
-    return { status: 'ready', latestVersion: latestReleaseInfo.version };
-  }
-  const updatesDir = join(root, 'updates');
-  await mkdir(updatesDir, { recursive: true });
-  const dest = join(updatesDir, basename(latestReleaseInfo.asset.name));
-  const res = await fetch(latestReleaseInfo.asset.browser_download_url, {
-    headers: { 'User-Agent': 'Quorum-Desktop' },
-  });
-  if (!res.ok || !res.body) {
-    throw new Error(`Download fehlgeschlagen (${res.status})`);
-  }
-  const total = Number(res.headers.get('content-length')) || latestReleaseInfo.asset.size || 0;
-  let received = 0;
-  let lastPercent = -1;
-  const reader = res.body.getReader();
-  const out = createWriteStream(dest);
-  const stream = new Readable({
-    async read() {
-      const { done, value } = await reader.read();
-      if (done) {
-        this.push(null);
-        return;
-      }
-      received += value.byteLength;
-      if (total > 0) {
-        const pct = Math.min(100, Math.round((received / total) * 100));
-        if (pct !== lastPercent) {
-          lastPercent = pct;
-          event('updater:progress', { percent: pct });
-        }
-      }
-      this.push(Buffer.from(value));
-    },
-  });
-  await pipeline(stream, out);
-  latestReleaseInfo.downloadedPath = dest;
-  const payload = { status: 'ready', latestVersion: latestReleaseInfo.version, progress: { percent: 100 } };
-  event('update:status', payload);
-  return payload;
-}
-
-function openExternalTarget(target: string): void {
-  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-  const args = process.platform === 'win32' ? ['/C', 'start', '', target] : [target];
-  spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref();
-}
+const updater = createDesktopUpdater({
+  root,
+  assets,
+  getChannel: () => (data.settings.updateChannel ?? currentUpdateChannel) as UpdateChannel,
+  emit: event,
+});
 
 function compactSession(session: ChatSession, rawLang?: string): Record<string, unknown> {
   const lang: ContextLang = rawLang === 'en' ? 'en' : 'de';
@@ -438,21 +311,12 @@ const routes = {
   'update:setChannel': (channel: UpdateChannel) => {
     currentUpdateChannel = channel;
     data = { ...data, settings: { ...data.settings, updateChannel: channel } };
-    latestReleaseInfo = null;
+    updater.resetChannel();
     return { channel };
   },
-  'update:check': () => checkUpdates(),
-  'update:download': () => downloadLatestUpdate(),
-  'update:install': () => {
-    const target = latestReleaseInfo?.downloadedPath ?? latestReleaseInfo?.htmlUrl ?? 'https://github.com/ezTxmMC/quorum/releases';
-    openExternalTarget(target);
-    return {
-      openedUrl: target,
-      message: latestReleaseInfo?.downloadedPath
-        ? `Update-Paket geöffnet: ${basename(latestReleaseInfo.downloadedPath)}`
-        : 'GitHub-Release im Browser geöffnet.',
-    };
-  },
+  'update:check': () => updater.check(),
+  'update:download': () => updater.download(),
+  'update:install': (lang?: string) => updater.install(lang),
   'image:preview': async (path: string) => {
     const ext = basename(path).split('.').pop()?.toLowerCase();
     if (!ext || !['png', 'gif', 'jpeg', 'jpg', 'webp'].includes(ext)) throw new Error('Bildformat wird nicht unterstützt');

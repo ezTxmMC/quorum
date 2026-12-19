@@ -12,12 +12,8 @@ export async function pruneDevReleases(github, repo, keepTag) {
   const { data: keep } = await github.rest.repos.getReleaseByTag({ ...repo, tag: keepTag });
   const assets = await github.paginate(github.rest.repos.listReleaseAssets, { ...repo, release_id: keep.id, per_page: 100 });
   const uploaded = assets.filter((asset) => asset.state === 'uploaded');
-  const hasNativeLinuxBundle = uploaded.some((a) => /^Quorum-(?!CLI-).*linux-x64\.tar\.gz$/i.test(a.name))
-    && uploaded.some((a) => /^Quorum-CLI-.*linux-x64\.tar\.gz$/i.test(a.name));
-  const hasLegacyLinuxBundle = uploaded.some((a) => a.name.endsWith('.AppImage'))
-    && uploaded.some((a) => a.name.endsWith('.deb'));
-  const hasChecksums = uploaded.some((a) => a.name === 'SHA256SUMS.txt');
-  if (keep.draft || !keep.published_at || (!hasNativeLinuxBundle && !hasLegacyLinuxBundle) || !hasChecksums) {
+  if (keep.draft || !keep.published_at || !uploaded.some((a) => a.name.endsWith('.AppImage'))
+    || !uploaded.some((a) => a.name.endsWith('.deb')) || !uploaded.some((a) => a.name === 'SHA256SUMS.txt')) {
     throw new Error('Replacement release is not published with all required assets; retaining previous dev releases.');
   }
 
