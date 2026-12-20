@@ -170,7 +170,22 @@ export class ChatHostManager {
   }
 
   attach(owner: number, cursors: Record<string, number>, emit: Watcher['emit']): void {
-    this.watchers.set(owner, { cursors: { ...cursors }, offsets: new Map(), emit });
+    const existing = this.watchers.get(owner);
+    const merged: Record<string, number> = {};
+    const offsets = existing ? new Map(existing.offsets) : new Map();
+    if (existing) {
+      for (const [runId, seq] of Object.entries(existing.cursors)) {
+        const job = this.jobs.get(runId);
+        if (job && !job.forgotten && !terminal(job.state)) {
+          merged[runId] = seq;
+        }
+      }
+    }
+    for (const [runId, seq] of Object.entries(cursors)) {
+      merged[runId] = seq;
+      offsets.delete(runId);
+    }
+    this.watchers.set(owner, { cursors: merged, offsets, emit });
     this.arm();
   }
 

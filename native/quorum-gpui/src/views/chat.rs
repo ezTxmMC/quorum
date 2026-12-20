@@ -11,7 +11,9 @@ use crate::state::usage::{current_meters, fmt_compact_tokens, format_time_hm};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
 use crate::ui::icons::icon;
-use crate::ui::markdown::{render_block, render_compaction, render_usage_footer};
+use crate::ui::markdown::{
+    cached_image_exists, render_block, render_compaction, render_usage_footer,
+};
 use crate::ui::motion::{
     SPRING_SNAPPY, backdrop_in, chevron_indicator, msg_send_in, panel_slide_in, pop_in,
     pulsing_dot, pulsing_text, run_beam, spinning_icon, spring_phase,
@@ -37,8 +39,11 @@ thread_local! {
         RefCell::new(HashMap::with_capacity(32));
 }
 
-fn cached_session_tokens(session: &crate::state::models::ChatSession) -> u64 {
-    let key_meta = (session.updated_at, session.messages.len());
+fn cached_session_tokens(
+    session: &crate::state::models::ChatSession,
+    usage_tokens_rev: u64,
+) -> u64 {
+    let key_meta = (usage_tokens_rev, session.messages.len());
     if let Some(hit) = CHAT_TOKEN_CACHE.with(|cell| {
         cell.borrow()
             .get(&session.id)
@@ -194,7 +199,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     let text_only = matches!(provider.as_str(), "ollama" | "local" | "api");
     let can_send = app.composer_has_text || !app.attachments.is_empty();
 
-    let chat_tokens = cached_session_tokens(session);
+    let chat_tokens = cached_session_tokens(session, app.store.usage_tokens_rev);
 
     let composer_meta = ComposerMeta {
         session_id: session_id.clone(),
@@ -363,7 +368,9 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
 
     let max_y: f32 = app.chat_scroll.max_offset().y.into();
     let cur_y: f32 = app.chat_scroll.offset().y.into();
-    let show_jump_bottom = max_y > 80.0 && (max_y + cur_y) > 96.0;
+    let show_jump_bottom = !(app.chat_follow_bottom && app.pending_chat_scroll_bottom > 0)
+        && max_y > 80.0
+        && (max_y + cur_y) > 96.0;
 
     div()
         .relative()
@@ -399,6 +406,9 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             } else {
                                 max_off <= 4.0 || (max_off + cur_off - dy) <= 64.0
                             };
+                            if !next_follow {
+                                this.pending_chat_scroll_bottom = 0;
+                            }
                             let next_scrolled_up = !next_follow && max_off > 80.0;
                             if this.chat_follow_bottom != next_follow
                                 || this.chat_scrolled_up != next_scrolled_up
@@ -499,9 +509,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                     .text_size(em(11.5))
                                     .text_color(theme.text)
                                     .on_click(cx.listener(|this, _ev, _win, cx| {
-                                        this.chat_follow_bottom = true;
-                                        this.chat_scrolled_up = false;
-                                        this.chat_scroll.scroll_to_bottom();
+                                        this.schedule_chat_scroll_bottom();
                                         cx.notify();
                                     }))
                                     .child(icon("arrow-down", 12.5, theme.accent))
@@ -2098,12 +2106,30 @@ fn render_message(
                     .when(!user_images.is_empty(), |col| {
                         col.child(div().flex().flex_wrap().gap(em(6.0)).children(
                             user_images.into_iter().map(|path| {
-                                gpui::img(std::path::PathBuf::from(path))
-                                    .max_w(em(220.0))
-                                    .max_h(em(160.0))
+                                if cached_image_exists(&path) {
+                                    return gpui::img(std::path::PathBuf::from(path))
+                                        .max_w(em(220.0))
+                                        .max_h(em(160.0))
+                                        .rounded(theme.radius_sm)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .into_any_element();
+                                }
+                                div()
+                                    .px(em(8.0))
+                                    .py(em(4.0))
                                     .rounded(theme.radius_sm)
+                                    .bg(theme.overlay)
                                     .border_1()
                                     .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(5.0))
+                                    .text_size(em(11.0))
+                                    .text_color(theme.subtle)
+                                    .child(icon("image", 12.0, theme.subtle))
+                                    .child(SharedString::from(short_path(&path)))
+                                    .into_any_element()
                             }),
                         ))
                     })
@@ -2282,20 +2308,42 @@ fn render_message(
                     .child(tr(lang, "Denkt nach …")),
             ))
         })
-        .children(msg.blocks.iter().enumerate().map(|(bi, block)| {
-            let key = format!("{}-{bi}", msg.id);
-            let expanded = app.store.expanded_thinking.contains(&key);
-            let toggle_key = key.clone();
-            let entity = cx.entity().downgrade();
-            render_block(theme, lang, block, key, expanded, live, move |_win, cx| {
-                let _ = entity.update(cx, |this, cx| {
-                    if !this.store.expanded_thinking.remove(&toggle_key) {
-                        this.store.expanded_thinking.insert(toggle_key.clone());
-                    }
-                    cx.notify();
-                });
+        .children({
+            let last_text_idx = if live {
+                msg.blocks
+                    .iter()
+                    .rposition(|b| matches!(b, crate::state::models::Block::Text { .. }))
+            } else {
+                None
+            };
+            let entity_base = cx.entity().downgrade();
+            msg.blocks.iter().enumerate().map(move |(bi, block)| {
+                let key = format!("{}-{bi}", msg.id);
+                let expanded = app.store.expanded_thinking.contains(&key);
+                let toggle_key = key.clone();
+                let entity = entity_base.clone();
+                let block_live = match block {
+                    crate::state::models::Block::Text { .. } => live && Some(bi) == last_text_idx,
+                    _ => live,
+                };
+                render_block(
+                    theme,
+                    lang,
+                    block,
+                    key,
+                    expanded,
+                    block_live,
+                    move |_win, cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            if !this.store.expanded_thinking.remove(&toggle_key) {
+                                this.store.expanded_thinking.insert(toggle_key.clone());
+                            }
+                            cx.notify();
+                        });
+                    },
+                )
             })
-        }))
+        })
         .when_some(msg.error.clone(), |d, err| {
             let sid_retry = session_id.to_owned();
             let mid_retry = msg.id.clone();

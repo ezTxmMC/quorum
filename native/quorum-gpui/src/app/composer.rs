@@ -152,13 +152,10 @@ impl QuorumApp {
         let backend = Arc::clone(&self.backend);
         let expected_query = query.clone();
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    backend.call("fs:files", &[Value::String(cwd), Value::String(query)])
-                })
-                .await;
-            let Ok(val) = res else {
+            let Ok(val) = backend
+                .call_async("fs:files", &[Value::String(cwd), Value::String(query)])
+                .await
+            else {
                 return;
             };
             let files: Vec<String> = val
@@ -634,6 +631,7 @@ impl QuorumApp {
     }
 
     pub fn copy_message_text(&mut self, session_id: &str, msg_id: &str, cx: &mut Context<Self>) {
+        self.ensure_session_hydrated_sync(session_id);
         let Some(session) = self.store.data.sessions.iter().find(|s| s.id == session_id) else {
             return;
         };
@@ -653,6 +651,7 @@ impl QuorumApp {
             self.set_toast_tone("Aktiver Lauf läuft noch.", ToastTone::Warn, cx);
             return;
         }
+        self.ensure_session_hydrated_sync(session_id);
         let prompt = {
             let Some(session) = self
                 .store
@@ -681,7 +680,7 @@ impl QuorumApp {
             session.provider_sessions.clear();
             prompt_text
         };
-        self.store.mark_sessions_dirty();
+        self.store.mark_session_dirty(session_id);
         self.send_to_session(session_id, prompt, Vec::new(), cx);
     }
 
@@ -692,6 +691,7 @@ impl QuorumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_session_hydrated_sync(session_id);
         let prompt = {
             let Some(session) = self.store.data.sessions.iter().find(|s| s.id == session_id) else {
                 return;
@@ -712,12 +712,16 @@ impl QuorumApp {
     }
 
     pub fn delete_chat_message(&mut self, session_id: &str, msg_id: &str, cx: &mut Context<Self>) {
+        self.ensure_session_hydrated_sync(session_id);
         if self.store.delete_message(session_id, msg_id) {
             self.set_toast_tone("Nachricht entfernt.", ToastTone::Info, cx);
         }
     }
 
     pub fn export_active_chat_markdown(&mut self, cx: &mut Context<Self>) {
+        if let Some(active_id) = self.store.active_session_id.clone() {
+            self.ensure_session_hydrated_sync(&active_id);
+        }
         let Some(session) = self.store.active_session() else {
             return;
         };

@@ -24,7 +24,7 @@ use std::time::Instant;
 
 #[derive(Clone, PartialEq, Eq)]
 struct SidebarCacheKey {
-    sessions_rev: u64,
+    sidebar_rev: u64,
     sessions_len: usize,
     runs_len: usize,
     query: String,
@@ -50,7 +50,7 @@ fn cached_sidebar_projection(app: &QuorumApp, query: &str) -> Arc<SidebarProject
     let sort_by = cl.sort_by.as_deref().unwrap_or("updated");
     let sort_order = cl.sort_order.as_deref().unwrap_or("desc");
     let key = SidebarCacheKey {
-        sessions_rev: app.store.sessions_rev,
+        sidebar_rev: app.store.sidebar_rev,
         sessions_len: app.store.data.sessions.len(),
         runs_len: app.store.runs.len(),
         query: query.to_owned(),
@@ -1107,7 +1107,7 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                                     move |this, _ev, _win, cx| {
                                         this.store.data.settings.chat_list.group_by =
                                             Some(id.to_owned());
-                                        this.store.mark_sessions_dirty();
+                                        this.store.mark_settings_dirty();
                                         cx.notify();
                                     },
                                 ))
@@ -1127,7 +1127,7 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                                     move |this, _ev, _win, cx| {
                                         this.store.data.settings.chat_list.sort_by =
                                             Some(id.to_owned());
-                                        this.store.mark_sessions_dirty();
+                                        this.store.mark_settings_dirty();
                                         cx.notify();
                                     },
                                 ))
@@ -1165,7 +1165,7 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                                         };
                                         this.store.data.settings.chat_list.sort_order =
                                             Some(next.to_owned());
-                                        this.store.mark_sessions_dirty();
+                                        this.store.mark_settings_dirty();
                                         cx.notify();
                                     },
                                 )),

@@ -176,6 +176,9 @@ pub struct AppStore {
     pub dirty_session_ids: HashSet<String>,
     pub dirty_all_sessions: bool,
     pub sessions_rev: u64,
+    pub sidebar_rev: u64,
+    pub agents_rev: u64,
+    pub usage_tokens_rev: u64,
     pub settings_rev: u64,
     pub remote_rev: u64,
     pub pending_ack_runs: Vec<(String, String, String)>,
@@ -237,6 +240,9 @@ impl AppStore {
             dirty_session_ids: HashSet::new(),
             dirty_all_sessions: false,
             sessions_rev: 1,
+            sidebar_rev: 1,
+            agents_rev: 1,
+            usage_tokens_rev: 1,
             settings_rev: 1,
             remote_rev: 1,
             pending_ack_runs: Vec::new(),
@@ -261,12 +267,31 @@ impl AppStore {
             self.dirty_session_ids.insert(active);
         }
         self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.agents_rev = self.agents_rev.wrapping_add(1);
+        self.usage_tokens_rev = self.usage_tokens_rev.wrapping_add(1);
         self.mark_dirty();
     }
 
     pub fn mark_session_dirty(&mut self, session_id: &str) {
         self.dirty_session_ids.insert(session_id.to_owned());
         self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.agents_rev = self.agents_rev.wrapping_add(1);
+        self.usage_tokens_rev = self.usage_tokens_rev.wrapping_add(1);
+        self.mark_dirty();
+    }
+
+    /// Lightweight dirty mark for streaming deltas: avoids busting sidebar/token caches 60x/sec.
+    fn mark_stream_dirty(&mut self, session_id: &str, touch_agents: bool, touch_usage: bool) {
+        self.dirty_session_ids.insert(session_id.to_owned());
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        if touch_agents {
+            self.agents_rev = self.agents_rev.wrapping_add(1);
+        }
+        if touch_usage {
+            self.usage_tokens_rev = self.usage_tokens_rev.wrapping_add(1);
+        }
         self.mark_dirty();
     }
 
@@ -292,6 +317,7 @@ impl AppStore {
     }
 
     pub fn apply_hydrated_session(&mut self, loaded: ChatSession) -> bool {
+        let is_running = self.is_session_running(&loaded.id);
         let Some(existing) = self.data.sessions.iter_mut().find(|s| s.id == loaded.id) else {
             return false;
         };
@@ -299,13 +325,37 @@ impl AppStore {
             return false;
         }
         // Preserve header metadata if it was edited before messages finished loading.
-        existing.messages = loaded.messages;
+        let mut messages = loaded.messages;
+        if !is_running {
+            clear_stale_running_tools(&mut messages);
+        }
+        existing.messages = messages;
         existing.messages_deferred = false;
         existing.deferred_message_count = existing.messages.len();
         for (k, v) in loaded.extra {
             existing.extra.entry(k).or_insert(v);
         }
         self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.agents_rev = self.agents_rev.wrapping_add(1);
+        self.usage_tokens_rev = self.usage_tokens_rev.wrapping_add(1);
+        self.remote_rev = self.remote_rev.wrapping_add(1);
+        true
+    }
+
+    /// Clears `messages_deferred` when a session has no stored row or failed to load so the UI
+    /// never remains stuck on an infinite loading spinner.
+    pub fn clear_deferred_flag(&mut self, session_id: &str) -> bool {
+        let Some(existing) = self.data.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return false;
+        };
+        if !existing.messages_deferred {
+            return false;
+        }
+        existing.messages_deferred = false;
+        existing.deferred_message_count = existing.messages.len();
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
         self.remote_rev = self.remote_rev.wrapping_add(1);
         true
     }
@@ -555,10 +605,168 @@ impl AppStore {
                     *running = Some(false);
                 }
             }
+            msg.extra.insert("workerDone".to_owned(), Value::Bool(true));
             session.updated_at = now_ms();
         }
         self.mark_session_dirty(&route.session_id);
         Some(route.session_id)
+    }
+
+    pub fn fail_active_run(&mut self, run_id: &str, error: String) -> Option<String> {
+        let route = self.runs.remove(run_id)?;
+        if let Some(session) = self
+            .data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == route.session_id)
+            && let Some(msg) = session
+                .messages
+                .iter_mut()
+                .find(|m| m.id == route.message_id)
+        {
+            for block in &mut msg.blocks {
+                if let Block::Tool { running, .. } = block {
+                    *running = Some(false);
+                }
+            }
+            msg.error = Some(error);
+            msg.extra.insert("workerDone".to_owned(), Value::Bool(true));
+            session.updated_at = now_ms();
+        }
+        self.mark_session_dirty(&route.session_id);
+        Some(route.session_id)
+    }
+
+    /// Re-attaches active or unacknowledged durable chat jobs discovered on backend startup.
+    pub fn recover_background_jobs(&mut self, jobs: &[Value]) -> HashMap<String, u64> {
+        let mut cursors = HashMap::new();
+        let mut changed = false;
+
+        for job in jobs {
+            if job["forgotten"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let Some(run_id) = job["runId"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let acknowledged = job["acknowledged"].as_bool().unwrap_or(false);
+            if acknowledged && !self.runs.contains_key(run_id) {
+                continue;
+            }
+            let Some(chat_id) = job["chatId"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(message_id) = job["messageId"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+
+            let status = job["state"]["status"].as_str().unwrap_or_default();
+            let state_seq = job["state"]["sequence"].as_u64().unwrap_or(0);
+            let is_terminal = matches!(status, "completed" | "failed" | "cancelled");
+
+            let Some(sess_idx) = self.data.sessions.iter().position(|s| s.id == chat_id) else {
+                if let Some(snap_val) = job.get("snapshot").filter(|v| v.is_object())
+                    && let Ok(mut restored) =
+                        serde_json::from_value::<ChatSession>(snap_val.clone())
+                {
+                    restored.messages_deferred = false;
+                    restored.deferred_message_count = restored.messages.len();
+                    self.data.sessions.insert(0, SharedSession::new(restored));
+                    self.runs.insert(
+                        run_id.to_owned(),
+                        ActiveRun {
+                            run_id: run_id.to_owned(),
+                            session_id: chat_id.to_owned(),
+                            message_id: message_id.to_owned(),
+                        },
+                    );
+                    cursors.insert(run_id.to_owned(), 0);
+                    changed = true;
+                }
+                continue;
+            };
+
+            // Skip deferred sessions until hydrated; if already hydrated, merge any unsaved tail
+            // messages from the job snapshot and resume from the last persisted sequence.
+            let session = &mut self.data.sessions[sess_idx];
+            if session.messages_deferred {
+                if !is_terminal {
+                    self.runs.insert(
+                        run_id.to_owned(),
+                        ActiveRun {
+                            run_id: run_id.to_owned(),
+                            session_id: chat_id.to_owned(),
+                            message_id: message_id.to_owned(),
+                        },
+                    );
+                    cursors.insert(run_id.to_owned(), 0);
+                    changed = true;
+                }
+                continue;
+            }
+
+            if !session.messages.iter().any(|m| m.id == message_id)
+                && let Some(snap_msgs) = job["snapshot"]["messages"].as_array()
+            {
+                let known: HashSet<String> =
+                    session.messages.iter().map(|m| m.id.clone()).collect();
+                for raw_msg in snap_msgs {
+                    if let Ok(msg) = serde_json::from_value::<Message>(raw_msg.clone())
+                        && !known.contains(&msg.id)
+                    {
+                        session.messages.push(msg);
+                        changed = true;
+                    }
+                }
+            }
+
+            let Some(message) = session.messages.iter().find(|m| m.id == message_id) else {
+                continue;
+            };
+            let same_run = message
+                .extra
+                .get("workerRunId")
+                .and_then(Value::as_str)
+                .is_some_and(|r| r == run_id);
+            let cursor = if same_run {
+                message
+                    .extra
+                    .get("workerSequence")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            let already_done = same_run
+                && message
+                    .extra
+                    .get("workerDone")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            if is_terminal && (already_done || (cursor >= state_seq && cursor > 0)) {
+                self.runs.remove(run_id);
+                continue;
+            }
+
+            self.runs.insert(
+                run_id.to_owned(),
+                ActiveRun {
+                    run_id: run_id.to_owned(),
+                    session_id: chat_id.to_owned(),
+                    message_id: message_id.to_owned(),
+                },
+            );
+            cursors.insert(run_id.to_owned(), cursor);
+            changed = true;
+        }
+
+        if changed {
+            self.sessions_rev = self.sessions_rev.wrapping_add(1);
+            self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+            self.agents_rev = self.agents_rev.wrapping_add(1);
+            self.remote_rev = self.remote_rev.wrapping_add(1);
+        }
+        cursors
     }
 
     #[cfg(test)]
@@ -567,7 +775,7 @@ impl AppStore {
         session_id: &str,
         text: String,
         attachments: &[String],
-    ) -> Option<(ActiveRun, Value, SharedSession, String)> {
+    ) -> Option<(ActiveRun, Value, Value, String)> {
         self.prepare_send_with_display(session_id, text.clone(), text, attachments)
     }
 
@@ -577,7 +785,7 @@ impl AppStore {
         visible_text: String,
         prompt_text: String,
         attachments: &[String],
-    ) -> Option<(ActiveRun, Value, SharedSession, String)> {
+    ) -> Option<(ActiveRun, Value, Value, String)> {
         let now = now_ms();
         let user_msg_id = Uuid::new_v4().to_string();
         let asst_msg_id = Uuid::new_v4().to_string();
@@ -659,7 +867,7 @@ impl AppStore {
                     if body.trim().is_empty() {
                         return None;
                     }
-                    Some(json!({ "role": m.role, "text": body }))
+                    Some(json!({ "role": m.role, "content": body }))
                 })
                 .collect()
         } else {
@@ -670,7 +878,7 @@ impl AppStore {
         if !structured_attachments.is_empty() {
             user_extra.insert(
                 "attachments".to_owned(),
-                Value::Array(structured_attachments.clone()),
+                Value::Array(structured_attachments),
             );
         }
         session.messages.push(Message {
@@ -680,7 +888,7 @@ impl AppStore {
             model: None,
             blocks: user_blocks,
             created_at: now,
-            images: image_paths,
+            images: image_paths.clone(),
             extra: user_extra,
             ..Default::default()
         });
@@ -688,7 +896,24 @@ impl AppStore {
         let cwd = session.cwd.clone();
         let resume_id = session.provider_sessions.get(&provider).cloned();
         let mut options = session.options.clone();
-        let image_gen = options.chat_mode.as_deref() == Some("image");
+        let image_gen_engine = if options.chat_mode.as_deref() == Some("image") {
+            options
+                .image_gen
+                .clone()
+                .filter(|engine| !engine.trim().is_empty())
+        } else {
+            None
+        };
+        let live_claude = provider == "claude"
+            && options
+                .extra
+                .get("liveInput")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+
+        let mut asst_extra = HashMap::new();
+        asst_extra.insert("workerRunId".to_owned(), Value::String(run_id.clone()));
+        asst_extra.insert("workerSequence".to_owned(), Value::from(0_u64));
         session.messages.push(Message {
             id: asst_msg_id.clone(),
             role: "assistant".to_owned(),
@@ -696,10 +921,11 @@ impl AppStore {
             model,
             blocks: Vec::new(),
             created_at: now,
+            extra: asst_extra,
             ..Default::default()
         });
         session.updated_at = now;
-        let session_handle = shared.clone();
+        let compact_snapshot = build_compact_chat_snapshot(session);
 
         options.system_prompt = quorum_core::profile::compose_system_prompt(
             self.data.settings.system_prompt.as_deref(),
@@ -735,10 +961,15 @@ impl AppStore {
             "options": options,
             "chatId": session_id,
             "messageId": asst_msg_id,
-            "imageGen": image_gen,
         });
-        if !structured_attachments.is_empty() {
-            req["attachments"] = Value::Array(structured_attachments);
+        if live_claude {
+            req["live"] = Value::Bool(true);
+        }
+        if let Some(engine) = image_gen_engine {
+            req["imageGen"] = Value::String(engine);
+        }
+        if !image_paths.is_empty() {
+            req["images"] = Value::Array(image_paths.into_iter().map(Value::String).collect());
         }
         if !history.is_empty() {
             req["history"] = Value::Array(history);
@@ -746,12 +977,23 @@ impl AppStore {
         if let Some(sid) = resume_id {
             req["resume"] = json!({ "sessionId": sid });
         }
-        Some((run, req, session_handle, user_msg_id))
+        Some((run, req, compact_snapshot, user_msg_id))
     }
 
     /// Applies one HubEvent from the chat worker to the corresponding session message.
     /// Returns Some(session_id) when a run has completed so queued prompts can drain.
+    #[cfg(test)]
     pub fn apply_run_event(&mut self, run_id: &str, event: &Value) -> Option<String> {
+        self.apply_run_event_with_seq(run_id, None, event)
+    }
+
+    /// Applies one HubEvent with optional durable journal sequence deduplication.
+    pub fn apply_run_event_with_seq(
+        &mut self,
+        run_id: &str,
+        sequence: Option<u64>,
+        event: &Value,
+    ) -> Option<String> {
         let route = self.runs.get(run_id).cloned()?;
         let event_type = event["type"].as_str().unwrap_or_default();
         let Some(session) = self
@@ -770,7 +1012,7 @@ impl AppStore {
             if let Some(sid) = event["sessionId"].as_str() {
                 let prov = session.provider.clone();
                 session.provider_sessions.insert(prov, sid.to_owned());
-                self.mark_session_dirty(&route.session_id);
+                self.mark_stream_dirty(&route.session_id, false, false);
             }
             return None;
         }
@@ -786,9 +1028,43 @@ impl AppStore {
             return None;
         };
 
+        if let Some(seq) = sequence {
+            let same_run = message
+                .extra
+                .get("workerRunId")
+                .and_then(Value::as_str)
+                .is_some_and(|r| r == run_id);
+            let last_seq = if same_run {
+                message
+                    .extra
+                    .get("workerSequence")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            if seq <= last_seq {
+                if event_type == "done" {
+                    self.runs.remove(run_id);
+                }
+                return None;
+            }
+            message
+                .extra
+                .insert("workerRunId".to_owned(), Value::String(run_id.to_owned()));
+            message
+                .extra
+                .insert("workerSequence".to_owned(), Value::from(seq));
+        }
+
+        let mut touch_agents = false;
+        let mut touch_usage = false;
         match event_type {
             "text" => {
                 if let Some(delta) = event["delta"].as_str() {
+                    if delta.contains('@') || delta.contains("swarm") {
+                        touch_agents = true;
+                    }
                     if let Some(Block::Text { text }) = message.blocks.last_mut() {
                         text.push_str(delta);
                     } else {
@@ -810,22 +1086,50 @@ impl AppStore {
                 }
             }
             "tool_start" => {
+                touch_agents = true;
                 let id = event["id"].as_str().unwrap_or_default().to_owned();
                 let name = event["name"].as_str().unwrap_or("tool").to_owned();
                 let parent_id = event["parentId"].as_str().map(ToOwned::to_owned);
-                message.blocks.push(Block::Tool {
-                    id,
-                    name,
-                    input: event["input"].clone(),
-                    output: None,
-                    running: Some(true),
-                    is_error: Some(false),
-                    parent_id,
-                    extra: HashMap::new(),
-                });
+                let input = event["input"].clone();
+                if !id.is_empty()
+                    && let Some(Block::Tool {
+                        name: existing_name,
+                        input: existing_input,
+                        parent_id: existing_parent,
+                        ..
+                    }) = message
+                        .blocks
+                        .iter_mut()
+                        .rev()
+                        .find(|b| matches!(b, Block::Tool { id: tid, .. } if tid == &id))
+                {
+                    if !name.is_empty() {
+                        *existing_name = name;
+                    }
+                    if !input.is_null() {
+                        *existing_input = input;
+                    }
+                    if parent_id.is_some() {
+                        *existing_parent = parent_id;
+                    }
+                } else {
+                    message.blocks.push(Block::Tool {
+                        id,
+                        name,
+                        input,
+                        output: None,
+                        running: Some(true),
+                        is_error: Some(false),
+                        parent_id,
+                        extra: HashMap::new(),
+                    });
+                }
             }
             "tool_end" => {
+                touch_agents = true;
                 let id = event["id"].as_str().unwrap_or_default();
+                let out_str = event["output"].as_str().map(ToOwned::to_owned);
+                let err_flag = event["isError"].as_bool().unwrap_or(false);
                 for block in &mut message.blocks {
                     if let Block::Tool {
                         id: tid,
@@ -837,14 +1141,16 @@ impl AppStore {
                         && tid == id
                     {
                         *running = Some(false);
-                        *output = event["output"].as_str().map(ToOwned::to_owned);
-                        *is_error = Some(event["isError"].as_bool().unwrap_or(false));
-                        break;
+                        *output = out_str.clone();
+                        *is_error = Some(err_flag);
                     }
                 }
             }
             "text_full" => {
                 if let Some(full) = event["text"].as_str() {
+                    if full.contains('@') || full.contains("swarm") {
+                        touch_agents = true;
+                    }
                     if let Some(Block::Text { text }) = message.blocks.last_mut() {
                         *text = full.to_owned();
                     } else {
@@ -855,6 +1161,7 @@ impl AppStore {
                 }
             }
             "injected" => {
+                touch_agents = true;
                 if let Some(text) = event["text"].as_str() {
                     message.blocks.push(Block::Inject {
                         text: text.to_owned(),
@@ -877,23 +1184,24 @@ impl AppStore {
                 }
             }
             "usage" => {
+                touch_usage = true;
                 let current = message.usage.get_or_insert_with(MessageUsage::default);
-                if let Some(v) = event["inputTokens"].as_u64() {
+                if let Some(v) = json_u64(&event["inputTokens"]) {
                     current.input_tokens = Some(v);
                 }
-                if let Some(v) = event["outputTokens"].as_u64() {
+                if let Some(v) = json_u64(&event["outputTokens"]) {
                     current.output_tokens = Some(v);
                 }
-                if let Some(v) = event["cachedTokens"].as_u64() {
+                if let Some(v) = json_u64(&event["cachedTokens"]) {
                     current.cached_tokens = Some(v);
                 }
                 if let Some(v) = event["costUsd"].as_f64() {
                     current.cost_usd = Some(v);
                 }
-                if let Some(v) = event["durationMs"].as_u64() {
+                if let Some(v) = json_u64(&event["durationMs"]) {
                     current.duration_ms = Some(v);
                 }
-                if let Some(v) = event["turns"].as_u64() {
+                if let Some(v) = json_u64(&event["turns"]) {
                     current.turns = Some(v);
                 }
             }
@@ -916,6 +1224,9 @@ impl AppStore {
                         *running = Some(false);
                     }
                 }
+                message
+                    .extra
+                    .insert("workerDone".to_owned(), Value::Bool(true));
                 session.updated_at = now_ms();
                 self.pending_ack_runs.push((
                     route.session_id.clone(),
@@ -928,8 +1239,7 @@ impl AppStore {
             }
             _ => {}
         }
-        session.updated_at = now_ms();
-        self.mark_session_dirty(&route.session_id);
+        self.mark_stream_dirty(&route.session_id, touch_agents, touch_usage);
         None
     }
 
@@ -987,7 +1297,7 @@ impl AppStore {
         let Some(session) = self.active_session() else {
             return Arc::new(quorum_core::agents::AgentsSummary::default());
         };
-        let rev = self.sessions_rev;
+        let rev = self.agents_rev;
         let runs_len = self.runs.len();
         if let Ok(guard) = self.agents_cache.try_borrow()
             && let Some((ref sid, cached_rev, cached_runs, ref summary)) = *guard
@@ -1429,7 +1739,7 @@ impl RemoteSnapshotInputs {
                 "queuedCount": queued_list.len(),
                 "activity": activity,
             }));
-            if self.detail_ids.contains(&s.id) {
+            if self.detail_ids.contains(&s.id) && !s.messages_deferred {
                 let messages: Vec<Value> = s.messages.iter().map(project_remote_message).collect();
                 details.insert(
                     s.id.clone(),
@@ -1518,6 +1828,45 @@ pub fn short_path(path: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(path)
         .to_owned()
+}
+
+fn clear_stale_running_tools(messages: &mut [Message]) {
+    for msg in messages {
+        for block in &mut msg.blocks {
+            if let Block::Tool { running, .. } = block
+                && running.unwrap_or(false)
+            {
+                *running = Some(false);
+            }
+        }
+    }
+}
+
+fn json_u64(val: &Value) -> Option<u64> {
+    val.as_u64().or_else(|| {
+        val.as_f64()
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .map(|f| f.round() as u64)
+    })
+}
+
+/// Builds a lightweight recovery snapshot carrying only session metadata and the last 4 messages
+/// so launching a run in a long chat never sends megabytes of redundant history over stdio.
+fn build_compact_chat_snapshot(session: &ChatSession) -> Value {
+    let tail_start = session.messages.len().saturating_sub(4);
+    let tail_messages = &session.messages[tail_start..];
+    json!({
+        "id": session.id,
+        "title": session.title,
+        "cwd": session.cwd,
+        "provider": session.provider,
+        "options": session.options,
+        "pinned": session.pinned,
+        "providerSessions": session.provider_sessions,
+        "messages": tail_messages,
+        "createdAt": session.created_at,
+        "updatedAt": session.updated_at,
+    })
 }
 
 pub fn now_ms() -> u64 {
@@ -1743,6 +2092,105 @@ mod tests {
         assert_eq!(
             snap["hostSettings"]["providerSystemPrompts"]["kimi"],
             "Kimi prompt"
+        );
+    }
+
+    #[test]
+    fn upserts_streaming_tool_start_and_deduplicates_journal_sequences() {
+        let mut store = AppStore::new(PersistedData::default());
+        let sid = store.create_session(Some("/tmp/demo".to_owned()), Some("claude".to_owned()));
+        let (run, req, compact_snap, _mid) = store
+            .prepare_send(&sid, "Run tests".to_owned(), &["/tmp/shot.png".to_owned()])
+            .unwrap();
+
+        assert_eq!(req["live"], Value::Bool(true));
+        assert_eq!(req["images"], json!(["/tmp/shot.png"]));
+        assert!(req.get("attachments").is_none());
+        assert!(req.get("imageGen").is_none());
+        assert_eq!(compact_snap["messages"].as_array().unwrap().len(), 2);
+
+        // Claude emits tool_start on content_block_start, input_json_delta, and completed assistant.
+        store.apply_run_event_with_seq(
+            &run.run_id,
+            Some(1),
+            &json!({ "type": "tool_start", "id": "tool-1", "name": "Bash", "input": {} }),
+        );
+        store.apply_run_event_with_seq(
+            &run.run_id,
+            Some(2),
+            &json!({ "type": "tool_start", "id": "tool-1", "name": "Bash", "input": { "command": "cargo test" } }),
+        );
+        // Replayed sequence 2 must be ignored.
+        store.apply_run_event_with_seq(
+            &run.run_id,
+            Some(2),
+            &json!({ "type": "text", "delta": "duplicate" }),
+        );
+        store.apply_run_event_with_seq(
+            &run.run_id,
+            Some(3),
+            &json!({ "type": "tool_end", "id": "tool-1", "output": "ok", "isError": false }),
+        );
+
+        let asst = &store.active_session().unwrap().messages[1];
+        assert_eq!(asst.blocks.len(), 1);
+        assert!(matches!(
+            &asst.blocks[0],
+            Block::Tool {
+                id,
+                input,
+                output: Some(out),
+                running: Some(false),
+                ..
+            } if id == "tool-1" && input["command"] == "cargo test" && out == "ok"
+        ));
+    }
+
+    #[test]
+    fn stateless_history_uses_content_field_and_fail_active_run_clears_state() {
+        let mut store = AppStore::new(PersistedData::default());
+        let sid = store.create_session(Some("/tmp/demo".to_owned()), Some("ollama".to_owned()));
+        if let Some(sess) = store.active_session_mut() {
+            sess.messages.push(Message {
+                id: "u1".to_owned(),
+                role: "user".to_owned(),
+                blocks: vec![Block::Text {
+                    text: "First question".to_owned(),
+                }],
+                ..Default::default()
+            });
+            sess.messages.push(Message {
+                id: "a1".to_owned(),
+                role: "assistant".to_owned(),
+                blocks: vec![Block::Text {
+                    text: "First answer".to_owned(),
+                }],
+                ..Default::default()
+            });
+        }
+        let (run, req, _snap, _mid) = store
+            .prepare_send(&sid, "Follow up".to_owned(), &[])
+            .unwrap();
+        let history = req["history"].as_array().unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["content"], "First question");
+        assert_eq!(history[1]["content"], "First answer");
+        assert!(history[0].get("text").is_none());
+
+        assert!(store.is_session_running(&sid));
+        let failed_sid = store.fail_active_run(&run.run_id, "spawn failed".to_owned());
+        assert_eq!(failed_sid.as_deref(), Some(sid.as_str()));
+        assert!(!store.is_session_running(&sid));
+        assert_eq!(
+            store
+                .active_session()
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .error
+                .as_deref(),
+            Some("spawn failed")
         );
     }
 }

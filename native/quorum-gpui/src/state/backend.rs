@@ -1,17 +1,20 @@
-use crate::state::models::{ChatSession, PersistedData, SharedSession};
+use crate::state::models::{Block, ChatSession, Message, PersistedData, SharedSession};
 use crate::state::queue::{EventReceiver, EventSender, event_channel};
 use quorum_core::{
     archive::data_directory,
-    desktop_profile::{BootProfileSnapshot, DesktopProfile, SessionSaveItem},
+    desktop_profile::{BootProfileSnapshot, DesktopProfile, DesktopProfileReader, SessionSaveItem},
     service::Service,
     threed::{BbModelInput, CompiledMesh, compile_bbmodel},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     process::Command,
     sync::{Arc, Condvar, Mutex},
+    task::{Context, Poll, Waker},
     thread,
 };
 
@@ -36,8 +39,90 @@ pub struct IncrementalSaveSnapshot {
 
 pub type BootProfileSlot = Arc<Mutex<Option<Result<LoadedBootProfile, String>>>>;
 type ProfileHandle = Arc<Mutex<DesktopProfile>>;
+type ProfileReaderHandle = Arc<Mutex<DesktopProfileReader>>;
 type ProfileStateSlot = Arc<(Mutex<Option<ProfileHandle>>, Condvar)>;
 type ServiceStateSlot = Arc<(Mutex<ServiceSlot>, Condvar)>;
+
+struct OneshotState<T> {
+    value: Option<T>,
+    waker: Option<Waker>,
+}
+
+/// Cancellation-safe single-value future woken directly by worker threads.
+pub struct OneshotFuture<T> {
+    state: Arc<Mutex<OneshotState<T>>>,
+}
+
+impl<T> Future for OneshotFuture<T> {
+    type Output = T;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let Ok(mut guard) = self.state.lock() else {
+            return Poll::Pending;
+        };
+        if let Some(value) = guard.value.take() {
+            return Poll::Ready(value);
+        }
+        guard.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+fn oneshot_pair<T>() -> (Arc<Mutex<OneshotState<T>>>, OneshotFuture<T>) {
+    let state = Arc::new(Mutex::new(OneshotState {
+        value: None,
+        waker: None,
+    }));
+    (Arc::clone(&state), OneshotFuture { state })
+}
+
+fn complete_oneshot<T>(slot: &Arc<Mutex<OneshotState<T>>>, value: T) {
+    let waker = {
+        let Ok(mut guard) = slot.lock() else {
+            return;
+        };
+        guard.value = Some(value);
+        guard.waker.take()
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+type SessionLoadResult = Result<Option<ChatSession>, String>;
+type SessionLoadSlot = Arc<Mutex<OneshotState<SessionLoadResult>>>;
+
+struct SessionLoadJob {
+    session_id: String,
+    reply: SessionLoadSlot,
+}
+
+struct SessionLoadQueue {
+    jobs: VecDeque<SessionLoadJob>,
+    closed: bool,
+}
+
+struct ServiceReadyFuture {
+    state: ServiceStateSlot,
+}
+
+impl Future for ServiceReadyFuture {
+    type Output = Result<Arc<Service>, String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let Ok(mut guard) = self.state.0.lock() else {
+            return Poll::Ready(Err("Backend-Status gesperrt.".to_owned()));
+        };
+        match &mut *guard {
+            ServiceSlot::Starting(waiters) => {
+                waiters.push(cx.waker().clone());
+                Poll::Pending
+            }
+            ServiceSlot::Ready(service) => Poll::Ready(Ok(Arc::clone(service))),
+            ServiceSlot::Failed(err) => Poll::Ready(Err(err.clone())),
+        }
+    }
+}
 
 pub struct BackendBoot {
     pub backend: Arc<Backend>,
@@ -61,7 +146,7 @@ impl BackendBoot {
 }
 
 enum ServiceSlot {
-    Starting,
+    Starting(Vec<Waker>),
     Ready(Arc<Service>),
     Failed(String),
 }
@@ -69,7 +154,19 @@ enum ServiceSlot {
 pub struct Backend {
     service_state: ServiceStateSlot,
     profile_state: ProfileStateSlot,
+    profile_reader: Mutex<Option<ProfileReaderHandle>>,
     profile_warning: Mutex<Option<String>>,
+    session_loader: Arc<(Mutex<SessionLoadQueue>, Condvar)>,
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.session_loader;
+        if let Ok(mut queue) = lock.lock() {
+            queue.closed = true;
+            cvar.notify_all();
+        }
+    }
 }
 
 impl Backend {
@@ -82,9 +179,20 @@ impl Backend {
             Arc::new(Mutex::new(None));
 
         let backend = Arc::new(Self {
-            service_state: Arc::new((Mutex::new(ServiceSlot::Starting), Condvar::new())),
+            service_state: Arc::new((
+                Mutex::new(ServiceSlot::Starting(Vec::new())),
+                Condvar::new(),
+            )),
             profile_state: Arc::new((Mutex::new(None), Condvar::new())),
+            profile_reader: Mutex::new(None),
             profile_warning: Mutex::new(None),
+            session_loader: Arc::new((
+                Mutex::new(SessionLoadQueue {
+                    jobs: VecDeque::new(),
+                    closed: false,
+                }),
+                Condvar::new(),
+            )),
         });
 
         spawn_service_boot(Arc::clone(&backend), events_tx);
@@ -93,6 +201,7 @@ impl Backend {
             Arc::clone(&profile_slot),
             profile_ready_tx,
         );
+        spawn_session_loader(Arc::clone(&backend));
 
         BackendBoot {
             backend,
@@ -116,13 +225,21 @@ impl Backend {
         let mut guard = lock.lock().map_err(|e| e.to_string())?;
         loop {
             match &*guard {
-                ServiceSlot::Starting => {
+                ServiceSlot::Starting(_) => {
                     guard = cvar.wait(guard).map_err(|e| e.to_string())?;
                 }
                 ServiceSlot::Ready(service) => return Ok(Arc::clone(service)),
                 ServiceSlot::Failed(err) => return Err(err.clone()),
             }
         }
+    }
+
+    /// Non-blocking async wait for the Node service to become ready.
+    pub async fn wait_service_ready_async(&self) -> Result<Arc<Service>, String> {
+        ServiceReadyFuture {
+            state: Arc::clone(&self.service_state),
+        }
+        .await
     }
 
     fn wait_profile_db(&self) -> Result<ProfileHandle, String> {
@@ -140,6 +257,10 @@ impl Backend {
         self.profile_state.0.lock().ok().and_then(|g| g.clone())
     }
 
+    fn try_profile_reader(&self) -> Option<ProfileReaderHandle> {
+        self.profile_reader.lock().ok().and_then(|g| g.clone())
+    }
+
     fn load_boot_profile_blocking(&self) -> Result<LoadedBootProfile, String> {
         let db_arc = self.wait_profile_db()?;
         let warning = self.profile_warning.lock().ok().and_then(|g| g.clone());
@@ -153,19 +274,27 @@ impl Backend {
 
         // First launch on an empty database: try seeding legacy hub.json via Node service.
         if let Ok(seeded) = self.call("store:seed", &[])
-            && let Ok(data) = serde_json::from_value::<PersistedData>(seeded.clone())
+            && let Ok(serialized) = serde_json::to_string(&seeded)
         {
-            if let Ok(serialized) = serde_json::to_string(&seeded)
-                && let Ok(db) = db_arc.lock()
-            {
-                let _ = db.save_raw(&serialized);
+            let seeded_boot = {
+                let db = db_arc.lock().map_err(|e| e.to_string())?;
+                if db.save_raw(&serialized).is_ok() {
+                    db.load_boot_snapshot().ok().flatten()
+                } else {
+                    None
+                }
+            };
+            if let Some(boot) = seeded_boot {
+                return parse_boot_snapshot(boot, warning);
             }
-            let active_session_id = data.sessions.first().map(|s| s.id.clone());
-            return Ok(LoadedBootProfile {
-                data,
-                active_session_id,
-                warning,
-            });
+            if let Ok(data) = serde_json::from_value::<PersistedData>(seeded) {
+                let active_session_id = data.sessions.first().map(|s| s.id.clone());
+                return Ok(LoadedBootProfile {
+                    data,
+                    active_session_id,
+                    warning,
+                });
+            }
         }
 
         Ok(LoadedBootProfile {
@@ -176,37 +305,89 @@ impl Backend {
     }
 
     /// Loads one deferred session's full payload from SQLite by primary key (~0.2–2 ms).
+    /// Prefers the dedicated read-only WAL connection so UI hydration never waits on background writes.
     pub fn load_session(&self, session_id: &str) -> Result<Option<ChatSession>, String> {
-        let db_arc = self.wait_profile_db()?;
-        let raw_opt = {
+        let pair_opt = if let Some(reader_arc) = self.try_profile_reader() {
+            let reader = reader_arc.lock().map_err(|e| e.to_string())?;
+            reader
+                .load_session_with_header(session_id)
+                .map_err(|e| e.to_string())?
+        } else {
+            let db_arc = self.wait_profile_db()?;
             let db = db_arc.lock().map_err(|e| e.to_string())?;
-            db.load_session_raw(session_id).map_err(|e| e.to_string())?
+            db.load_session_with_header(session_id)
+                .map_err(|e| e.to_string())?
         };
-        let Some(raw) = raw_opt else {
+        let Some((header_json, full_json)) = pair_opt else {
             return Ok(None);
         };
-        let mut session: ChatSession = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        session.messages_deferred = false;
-        session.deferred_message_count = session.messages.len();
+        let session = deserialize_session_resilient(Some(&header_json), &full_json)?;
         Ok(Some(session))
+    }
+
+    /// Schedules a high-priority LIFO SQLite session load on the dedicated loader OS thread,
+    /// completely isolated from GPUI's background executor pool and background writers.
+    pub fn load_session_async(
+        &self,
+        session_id: String,
+    ) -> OneshotFuture<Result<Option<ChatSession>, String>> {
+        let (reply, future) = oneshot_pair();
+        let (lock, cvar) = &*self.session_loader;
+        if let Ok(mut queue) = lock.lock() {
+            if queue.closed {
+                drop(queue);
+                complete_oneshot(&reply, Err("Sitzungslader beendet.".to_owned()));
+                return future;
+            }
+            // Push to the front so the user's most recent chat click is always loaded first.
+            queue.jobs.push_front(SessionLoadJob { session_id, reply });
+            cvar.notify_one();
+        }
+        future
+    }
+
+    /// Loads all remaining sessions from SQLite on a dedicated OS thread with an independent
+    /// read-only connection so Usage aggregation never blocks interactive chat switching.
+    pub fn load_all_sessions_async(
+        self: &Arc<Self>,
+    ) -> OneshotFuture<Result<Vec<ChatSession>, String>> {
+        let (reply, future) = oneshot_pair();
+        let backend = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name("quorum-usage-sessions".to_owned())
+            .spawn(move || {
+                let res = backend.load_all_sessions();
+                complete_oneshot(&reply, res);
+            });
+        future
     }
 
     /// Loads all remaining sessions from SQLite in a single scan (used lazily by Usage tab).
     pub fn load_all_sessions(&self) -> Result<Vec<ChatSession>, String> {
-        let db_arc = self.wait_profile_db()?;
-        let rows = {
-            let db = db_arc.lock().map_err(|e| e.to_string())?;
-            db.load_all_sessions_raw().map_err(|e| e.to_string())?
-        };
+        let rows = self.load_all_sessions_rows_isolated()?;
         let mut out = Vec::with_capacity(rows.len());
-        for (_id, raw) in rows {
-            if let Ok(mut session) = serde_json::from_str::<ChatSession>(&raw) {
-                session.messages_deferred = false;
-                session.deferred_message_count = session.messages.len();
+        for (_id, header_json, full_json) in rows {
+            if let Ok(session) = deserialize_session_resilient(Some(&header_json), &full_json) {
                 out.push(session);
             }
         }
         Ok(out)
+    }
+
+    fn load_all_sessions_rows_isolated(&self) -> Result<Vec<(String, String, String)>, String> {
+        let db_arc = self.wait_profile_db()?;
+        let dedicated_reader = {
+            let db = db_arc.lock().map_err(|e| e.to_string())?;
+            db.open_reader().ok().flatten()
+        };
+        if let Some(reader) = dedicated_reader {
+            return reader
+                .load_all_sessions_with_headers()
+                .map_err(|e| e.to_string());
+        }
+        let db = db_arc.lock().map_err(|e| e.to_string())?;
+        db.load_all_sessions_with_headers()
+            .map_err(|e| e.to_string())
     }
 
     pub fn save_profile_incremental(
@@ -276,6 +457,12 @@ impl Backend {
         service.call(channel, args)
     }
 
+    /// Non-blocking async RPC call that never occupies a GPUI background executor worker thread.
+    pub async fn call_async(&self, channel: &str, args: &[Value]) -> Result<Value, String> {
+        let service = self.wait_service_ready_async().await?;
+        service.call_async(channel, args).await
+    }
+
     pub fn compile_3d_in_process(model_json: &Value) -> Result<CompiledMesh, String> {
         let parsed: BbModelInput =
             serde_json::from_value(model_json.clone()).map_err(|e| e.to_string())?;
@@ -294,6 +481,44 @@ impl Backend {
             .ok_or_else(|| "Pfad enthält ungültige Zeichen.".to_owned())?;
         spawn_os_opener(text)
     }
+}
+
+fn spawn_session_loader(backend: Arc<Backend>) {
+    let weak_backend = Arc::downgrade(&backend);
+    let loader_queue = Arc::clone(&backend.session_loader);
+    let _ = thread::Builder::new()
+        .name("quorum-chat-loader".to_owned())
+        .spawn(move || {
+            let (lock, cvar) = &*loader_queue;
+            loop {
+                let job = {
+                    let Ok(mut queue) = lock.lock() else {
+                        break;
+                    };
+                    loop {
+                        if let Some(job) = queue.jobs.pop_front() {
+                            break Some(job);
+                        }
+                        if queue.closed {
+                            break None;
+                        }
+                        let Ok(next_guard) = cvar.wait(queue) else {
+                            return;
+                        };
+                        queue = next_guard;
+                    }
+                };
+                let Some(job) = job else {
+                    break;
+                };
+                let Some(backend_strong) = weak_backend.upgrade() else {
+                    complete_oneshot(&job.reply, Err("Backend geschlossen.".to_owned()));
+                    break;
+                };
+                let result = backend_strong.load_session(&job.session_id);
+                complete_oneshot(&job.reply, result);
+            }
+        });
 }
 
 fn spawn_service_boot(backend: Arc<Backend>, events_tx: EventSender<BackendEvent>) {
@@ -321,17 +546,32 @@ fn spawn_service_boot(backend: Arc<Backend>, events_tx: EventSender<BackendEvent
                         let payload = obj.remove("payload").unwrap_or(Value::Null);
                         events_tx.send(BackendEvent { channel, payload });
                     }) {
-                        Ok(service) => ServiceSlot::Ready(Arc::new(service)),
+                        Ok(service) => {
+                            // Attach watcher 1 BEFORE publishing Ready so no `hub:run` can ever
+                            // race ahead of `chat:attach` and miss streaming events.
+                            let _ = service.call("chat:attach", &[json!({})]);
+                            ServiceSlot::Ready(Arc::new(service))
+                        }
                         Err(error) => {
                             ServiceSlot::Failed(format!("Backend-Start fehlgeschlagen: {error}"))
                         }
                     }
                 }
             };
-            let (lock, cvar) = &*backend.service_state;
-            if let Ok(mut guard) = lock.lock() {
-                *guard = next;
+            let waiters = {
+                let (lock, cvar) = &*backend.service_state;
+                let Ok(mut guard) = lock.lock() else {
+                    return;
+                };
+                let old = std::mem::replace(&mut *guard, next);
                 cvar.notify_all();
+                match old {
+                    ServiceSlot::Starting(w) => w,
+                    _ => Vec::new(),
+                }
+            };
+            for waker in waiters {
+                waker.wake();
             }
         });
 }
@@ -349,6 +589,12 @@ fn spawn_profile_boot(
             let (profile, warning) = open_profile_resilient(&data_dir);
             if let Ok(mut warn_guard) = backend.profile_warning.lock() {
                 *warn_guard = warning;
+            }
+            if let Ok(db) = profile.lock()
+                && let Ok(Some(reader)) = db.open_reader()
+                && let Ok(mut reader_guard) = backend.profile_reader.lock()
+            {
+                *reader_guard = Some(Arc::new(Mutex::new(reader)));
             }
             {
                 let (lock, cvar) = &*backend.profile_state;
@@ -386,14 +632,11 @@ fn parse_boot_snapshot(
         let is_active = snap.active_session_id.as_deref() == Some(row.id.as_str());
         let session = if is_active
             && let Some(ref full_json) = snap.active_session_json
-            && let Ok(mut full) = serde_json::from_str::<ChatSession>(full_json)
+            && let Ok(full) = deserialize_session_resilient(Some(&row.header_json), full_json)
         {
-            full.messages_deferred = false;
-            full.deferred_message_count = full.messages.len();
             full
         } else {
-            let mut header: ChatSession =
-                serde_json::from_str(&row.header_json).map_err(|e| e.to_string())?;
+            let mut header = deserialize_header_resilient(&row.header_json, &row.id)?;
             header.messages.clear();
             header.messages_deferred = true;
             header.deferred_message_count = row.message_count;
@@ -407,6 +650,151 @@ fn parse_boot_snapshot(
         active_session_id: snap.active_session_id,
         warning,
     })
+}
+
+fn deserialize_header_resilient(
+    header_json: &str,
+    fallback_id: &str,
+) -> Result<ChatSession, String> {
+    if let Ok(mut parsed) = serde_json::from_str::<ChatSession>(header_json) {
+        if parsed.id.is_empty() {
+            parsed.id = fallback_id.to_owned();
+        }
+        return Ok(parsed);
+    }
+    let val: Value = serde_json::from_str(header_json).map_err(|e| e.to_string())?;
+    Ok(salvage_session_header(&val, fallback_id))
+}
+
+/// Deserializes a session from SQLite, overlaying newer header fields when present and
+/// falling back to per-message recovery if any single legacy message is malformed.
+pub(crate) fn deserialize_session_resilient(
+    header_json: Option<&str>,
+    full_json: &str,
+) -> Result<ChatSession, String> {
+    let mut session = match serde_json::from_str::<ChatSession>(full_json) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            let val: Value = serde_json::from_str(full_json).map_err(|e| e.to_string())?;
+            let fallback_id = val["id"].as_str().unwrap_or_default();
+            let mut recovered = salvage_session_header(&val, fallback_id);
+            if let Some(arr) = val["messages"].as_array() {
+                recovered.messages = Vec::with_capacity(arr.len());
+                for item in arr {
+                    recovered.messages.push(salvage_message(item));
+                }
+            }
+            recovered
+        }
+    };
+
+    if let Some(hdr_raw) = header_json
+        && let Ok(hdr) = serde_json::from_str::<ChatSession>(hdr_raw)
+    {
+        if hdr.updated_at > session.updated_at {
+            session.title = hdr.title;
+            session.cwd = hdr.cwd;
+            session.provider = hdr.provider;
+            session.options = hdr.options;
+            session.pinned = hdr.pinned;
+            session.goal = hdr.goal;
+            session.provider_sessions = hdr.provider_sessions;
+            session.updated_at = hdr.updated_at;
+        } else if session.pinned != hdr.pinned {
+            session.pinned = hdr.pinned;
+        }
+    }
+
+    session.messages_deferred = false;
+    session.deferred_message_count = session.messages.len();
+    Ok(session)
+}
+
+fn salvage_session_header(val: &Value, fallback_id: &str) -> ChatSession {
+    let id = val["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_id)
+        .to_owned();
+    let title = val["title"].as_str().unwrap_or("Chat").to_owned();
+    let cwd = val["cwd"].as_str().unwrap_or_default().to_owned();
+    let provider = val["provider"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("claude")
+        .to_owned();
+    let options = serde_json::from_value(val["options"].clone()).unwrap_or_default();
+    let pinned = val["pinned"].as_bool();
+    let goal = serde_json::from_value(val["goal"].clone()).ok();
+    let provider_sessions = val["providerSessions"]
+        .as_object()
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let created_at = val["createdAt"]
+        .as_u64()
+        .or_else(|| val["createdAt"].as_f64().map(|f| f.max(0.0).round() as u64))
+        .unwrap_or(0);
+    let updated_at = val["updatedAt"]
+        .as_u64()
+        .or_else(|| val["updatedAt"].as_f64().map(|f| f.max(0.0).round() as u64))
+        .unwrap_or(0);
+    ChatSession {
+        id,
+        title,
+        cwd,
+        provider,
+        options,
+        pinned,
+        goal,
+        provider_sessions,
+        messages: Vec::new(),
+        created_at,
+        updated_at,
+        extra: std::collections::HashMap::new(),
+        messages_deferred: false,
+        deferred_message_count: 0,
+    }
+}
+
+fn salvage_message(val: &Value) -> Message {
+    if let Ok(msg) = serde_json::from_value::<Message>(val.clone()) {
+        return msg;
+    }
+    let id = val["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let role = val["role"].as_str().unwrap_or("assistant").to_owned();
+    let provider = val["provider"].as_str().map(ToOwned::to_owned);
+    let model = val["model"].as_str().map(ToOwned::to_owned);
+    let blocks = val["blocks"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|b| serde_json::from_value::<Block>(b.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let created_at = val["createdAt"]
+        .as_u64()
+        .or_else(|| val["createdAt"].as_f64().map(|f| f.max(0.0).round() as u64))
+        .unwrap_or(0);
+    let error = val["error"].as_str().map(ToOwned::to_owned);
+    Message {
+        id,
+        role,
+        provider,
+        model,
+        blocks,
+        created_at,
+        error,
+        ..Default::default()
+    }
 }
 
 fn save_incremental_with_db(
@@ -656,5 +1044,57 @@ mod tests {
         let active: ChatSession = serde_json::from_str(&active_raw).unwrap();
         assert_eq!(active.messages.len(), 2);
         assert_eq!(active.messages[1].id, "cur-2");
+    }
+
+    #[test]
+    fn resilient_deserialization_recovers_legacy_nulls_and_unknown_blocks() {
+        let messy = json!({
+            "id": "legacy-1",
+            "title": "Messy Legacy Chat",
+            "cwd": null,
+            "provider": null,
+            "providerSessions": { "claude": "abc", "codex": null },
+            "goal": { "broken": true },
+            "options": { "addDirs": null },
+            "messages": [
+                {
+                    "id": "m1",
+                    "role": "user",
+                    "images": null,
+                    "blocks": [
+                        { "kind": "text", "text": null },
+                        { "kind": "future_widget", "payload": 123 }
+                    ],
+                    "createdAt": null
+                },
+                {
+                    "id": "m2",
+                    "role": "assistant",
+                    "blocks": [
+                        { "kind": "tool", "id": "t1", "name": "shell", "input": {}, "output": { "lines": 2 }, "running": false }
+                    ],
+                    "usage": { "inputTokens": 100.0, "costUsd": "0.02" }
+                }
+            ]
+        })
+        .to_string();
+
+        let session = deserialize_session_resilient(None, &messy).unwrap();
+        assert_eq!(session.id, "legacy-1");
+        assert_eq!(session.provider, "claude");
+        assert_eq!(session.provider_sessions.len(), 1);
+        assert_eq!(
+            session.provider_sessions.get("claude").map(String::as_str),
+            Some("abc")
+        );
+        assert!(session.goal.is_none());
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[0].blocks.len(), 2);
+        assert!(matches!(session.messages[0].blocks[1], Block::Unknown(_)));
+        assert!(matches!(
+            &session.messages[1].blocks[0],
+            Block::Tool { output: Some(out), .. } if out.contains("lines")
+        ));
+        assert!(!session.messages_deferred);
     }
 }

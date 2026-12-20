@@ -25,15 +25,15 @@ impl QuorumApp {
             let backend = Arc::clone(&self.backend);
             let id = pid.to_owned();
             cx.spawn(async move |this, cx| {
-                let res = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let val = backend.call("provider:status", &[Value::String(id.clone())])?;
-                        let st = serde_json::from_value::<ProviderStatus>(val)
-                            .map_err(|e| e.to_string())?;
-                        Ok::<(String, ProviderStatus), String>((id, st))
-                    })
-                    .await;
+                let res = match backend
+                    .call_async("provider:status", &[Value::String(id.clone())])
+                    .await
+                {
+                    Ok(val) => serde_json::from_value::<ProviderStatus>(val)
+                        .map(|st| (id, st))
+                        .map_err(|e| e.to_string()),
+                    Err(err) => Err(err),
+                };
                 let _ = this.update(cx, |app, cx| {
                     app.providers_detecting = app.providers_detecting.saturating_sub(1);
                     if let Ok((id, st)) = res {
@@ -328,10 +328,7 @@ impl QuorumApp {
             .insert("codex".to_owned(), Instant::now());
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.call("usage:scan", &[]) })
-                .await;
+            let res = backend.call_async("usage:scan", &[]).await;
             let _ = this.update(cx, |app, cx| {
                 app.usage_loading = false;
                 match res {
@@ -469,9 +466,8 @@ impl QuorumApp {
         let ch = channel.to_owned();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.call("update:setChannel", &[Value::String(ch)]) })
+            let res = backend
+                .call_async("update:setChannel", &[Value::String(ch)])
                 .await;
             if let Err(err) = res {
                 let _ = this.update(cx, |app, cx| {
@@ -490,10 +486,7 @@ impl QuorumApp {
         self.store.updater.error = None;
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.call("update:check", &[]) })
-                .await;
+            let res = backend.call_async("update:check", &[]).await;
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(val) => {
@@ -528,10 +521,7 @@ impl QuorumApp {
         self.store.updater.progress = Some(0.0);
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.call("update:download", &[]) })
-                .await;
+            let res = backend.call_async("update:download", &[]).await;
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(val) => {
@@ -564,9 +554,8 @@ impl QuorumApp {
         let backend = Arc::clone(&self.backend);
         let lang = self.store.data.settings.language.clone();
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.call("update:install", &[Value::String(lang)]) })
+            let res = backend
+                .call_async("update:install", &[Value::String(lang)])
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(val) => {

@@ -31,6 +31,21 @@ try {
   manager.attach(2, { run: 1 }, (events) => second.push(...events));
   await waitFor(() => second.some((entry) => entry.event.type === 'done'));
   assert.equal(second.length, 1, 'durable cursor skips already applied output');
+  // Re-attaching an existing watcher with empty cursors must preserve active (non-terminal) runs.
+  const activeDir = join(root, 'chat-jobs', 'active-run');
+  await mkdir(activeDir, { recursive: true });
+  const activeState = { status: 'running', sequence: 1, heartbeat: Date.now(), pid: process.pid };
+  const activeJob = { runId: 'active-run', chatId: 'chat-active', messageId: 'm-active', provider: 'claude', title: 'Active', createdAt: Date.now(), state: activeState };
+  await writeFile(join(activeDir, 'meta.json'), JSON.stringify(activeJob));
+  await writeFile(join(activeDir, 'state.json'), JSON.stringify(activeState));
+  await manager.discover();
+  const preserved = [];
+  manager.attach(3, { 'active-run': 0 }, (events) => preserved.push(...events));
+  manager.attach(3, {}, (events) => preserved.push(...events));
+  await writeFile(join(activeDir, 'events.jsonl'), `${JSON.stringify({ sequence: 1, event: { type: 'text', delta: 'still-attached' } })}\n`);
+  await waitFor(() => preserved.some((entry) => entry.event.type === 'text' && entry.event.delta === 'still-attached'));
+  manager.detach(3);
+  await manager.forgetChat('chat-active');
   await manager.acknowledge({ sessions: [{ id: 'chat', messages: [{ id: 'message', workerRunId: 'run', workerSequence: 2, workerDone: true }] }] });
   assert.equal(JSON.parse(await readFile(join(directory, 'meta.json'), 'utf8')).acknowledged, true);
   await manager.forgetChat('chat');

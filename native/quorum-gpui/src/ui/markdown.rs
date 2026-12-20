@@ -1366,7 +1366,9 @@ pub fn render_block(
             is_error,
             ..
         } => {
-            let is_running = running.unwrap_or(false);
+            // Historical (non-live) messages can never be running; prevent stale flags from
+            // keeping a 30 FPS spinner running forever on idle chats.
+            let is_running = live && running.unwrap_or(false);
             let failed = is_error.unwrap_or(false);
             let agent_pill = format_inline_agent_pill(name, input);
             if !live && !is_running && agent_pill.is_none() {
@@ -1501,6 +1503,7 @@ pub fn render_block(
             theme.accent_soft,
         )
         .into_any_element(),
+        Block::Unknown(_) => div().into_any_element(),
     }
 }
 

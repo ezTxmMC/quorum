@@ -81,6 +81,76 @@ fn deserialize_opt_js_u64<'de, D: Deserializer<'de>>(
     deserializer.deserialize_option(OptJsU64Visitor)
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_string_map_skip_nulls<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<HashMap<String, Option<String>>>::deserialize(deserializer)?;
+    let Some(map) = raw else {
+        return Ok(HashMap::new());
+    };
+    Ok(map
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|val| (k, val)))
+        .collect())
+}
+
+fn deserialize_opt_goal_lenient<'de, D>(
+    deserializer: D,
+) -> Result<Option<quorum_core::goal::GoalState>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value::<quorum_core::goal::GoalState>(val).ok())
+}
+
+fn deserialize_opt_f64_lenient<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    match val {
+        Value::Number(num) => Ok(num.as_f64().filter(|v| v.is_finite())),
+        Value::String(text) => Ok(text.trim().parse::<f64>().ok().filter(|v| v.is_finite())),
+        _ => Ok(None),
+    }
+}
+
+fn deserialize_opt_string_lenient<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    match val {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text)),
+        other => Ok(Some(other.to_string())),
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedData {
@@ -88,19 +158,19 @@ pub struct PersistedData {
     pub version: u32,
     #[serde(default)]
     pub settings: Settings,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub recent_projects: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub projects: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub hidden: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub dismissed: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub sessions: Vec<SharedSession>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub multi_runs: Vec<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub presets: Vec<Value>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
@@ -161,15 +231,15 @@ pub struct Settings {
     pub last_active_chat_id: Option<String>,
     #[serde(default)]
     pub terminal_height: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub provider_order: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub disabled_providers: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub hidden_models: HashMap<String, Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub custom_models: HashMap<String, Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_map_skip_nulls")]
     pub binaries: HashMap<String, String>,
     #[serde(default)]
     pub ollama: OllamaSettings,
@@ -355,9 +425,9 @@ pub struct ProviderOptions {
     pub image_gen: Option<String>,
     #[serde(default)]
     pub system_prompt: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub extra_args: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub add_dirs: Vec<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
@@ -366,22 +436,26 @@ pub struct ProviderOptions {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSession {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cwd: String,
-    #[serde(default = "default_provider")]
+    #[serde(
+        default = "default_provider",
+        deserialize_with = "deserialize_provider_or_default"
+    )]
     pub provider: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub options: ProviderOptions,
     #[serde(default)]
     pub pinned: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_goal_lenient")]
     pub goal: Option<quorum_core::goal::GoalState>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_map_skip_nulls")]
     pub provider_sessions: HashMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub messages: Vec<Message>,
     #[serde(default, deserialize_with = "deserialize_js_u64")]
     pub created_at: u64,
@@ -394,6 +468,15 @@ pub struct ChatSession {
     pub messages_deferred: bool,
     #[serde(skip)]
     pub deferred_message_count: usize,
+}
+
+fn deserialize_provider_or_default<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    let cleaned = raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    Ok(cleaned.unwrap_or_else(default_provider))
 }
 
 impl ChatSession {
@@ -492,23 +575,25 @@ impl<'de> Deserialize<'de> for SharedSession {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub role: String,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub blocks: Vec<Block>,
     #[serde(default, deserialize_with = "deserialize_js_u64")]
     pub created_at: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub error: Option<String>,
     #[serde(default)]
     pub usage: Option<MessageUsage>,
     #[serde(default)]
     pub compaction: Option<CompactionInfo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub images: Vec<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
@@ -523,7 +608,7 @@ pub struct MessageUsage {
     pub output_tokens: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
     pub cached_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_f64_lenient")]
     pub cost_usd: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
     pub duration_ms: Option<u64>,
@@ -544,49 +629,168 @@ pub struct CompactionInfo {
     pub auto: Option<bool>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub enum Block {
     Text {
-        #[serde(default)]
         text: String,
     },
     Thinking {
-        #[serde(default)]
         text: String,
     },
     Inject {
-        #[serde(default)]
         text: String,
     },
     Tool {
-        #[serde(default)]
         id: String,
-        #[serde(default)]
         name: String,
-        #[serde(default)]
         input: Value,
-        #[serde(default)]
         output: Option<String>,
-        #[serde(default)]
         running: Option<bool>,
-        #[serde(default, rename = "isError")]
         is_error: Option<bool>,
-        #[serde(default, rename = "parentId")]
         parent_id: Option<String>,
-        #[serde(flatten)]
         extra: HashMap<String, Value>,
     },
     Image {
-        #[serde(default)]
         path: String,
-        #[serde(default)]
         engine: Option<String>,
     },
     Model {
-        #[serde(default, rename = "projectId")]
         project_id: String,
     },
+    /// Preserves unknown or future block kinds without breaking session hydration.
+    Unknown(Value),
+}
+
+impl Serialize for Block {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Text { text } => {
+                serde_json::json!({ "kind": "text", "text": text }).serialize(serializer)
+            }
+            Self::Thinking { text } => {
+                serde_json::json!({ "kind": "thinking", "text": text }).serialize(serializer)
+            }
+            Self::Inject { text } => {
+                serde_json::json!({ "kind": "inject", "text": text }).serialize(serializer)
+            }
+            Self::Tool {
+                id,
+                name,
+                input,
+                output,
+                running,
+                is_error,
+                parent_id,
+                extra,
+            } => {
+                let mut map = serde_json::Map::with_capacity(extra.len() + 8);
+                for (k, v) in extra {
+                    map.insert(k.clone(), v.clone());
+                }
+                map.insert("kind".to_owned(), Value::String("tool".to_owned()));
+                map.insert("id".to_owned(), Value::String(id.clone()));
+                map.insert("name".to_owned(), Value::String(name.clone()));
+                map.insert("input".to_owned(), input.clone());
+                if let Some(out) = output {
+                    map.insert("output".to_owned(), Value::String(out.clone()));
+                }
+                if let Some(r) = running {
+                    map.insert("running".to_owned(), Value::Bool(*r));
+                }
+                if let Some(err) = is_error {
+                    map.insert("isError".to_owned(), Value::Bool(*err));
+                }
+                if let Some(pid) = parent_id {
+                    map.insert("parentId".to_owned(), Value::String(pid.clone()));
+                }
+                Value::Object(map).serialize(serializer)
+            }
+            Self::Image { path, engine } => {
+                let mut map = serde_json::Map::with_capacity(3);
+                map.insert("kind".to_owned(), Value::String("image".to_owned()));
+                map.insert("path".to_owned(), Value::String(path.clone()));
+                if let Some(eng) = engine {
+                    map.insert("engine".to_owned(), Value::String(eng.clone()));
+                }
+                Value::Object(map).serialize(serializer)
+            }
+            Self::Model { project_id } => {
+                serde_json::json!({ "kind": "model", "projectId": project_id })
+                    .serialize(serializer)
+            }
+            Self::Unknown(raw) => raw.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Block {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut value = Value::deserialize(deserializer)?;
+        let Some(obj) = value.as_object_mut() else {
+            return Ok(Self::Unknown(value));
+        };
+        let kind = obj
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        match kind.as_str() {
+            "text" => Ok(Self::Text {
+                text: value_to_string(obj.remove("text")),
+            }),
+            "thinking" => Ok(Self::Thinking {
+                text: value_to_string(obj.remove("text")),
+            }),
+            "inject" => Ok(Self::Inject {
+                text: value_to_string(obj.remove("text")),
+            }),
+            "tool" => {
+                obj.remove("kind");
+                let id = value_to_string(obj.remove("id"));
+                let name = value_to_string(obj.remove("name"));
+                let input = obj.remove("input").unwrap_or(Value::Null);
+                let output = value_to_opt_string(obj.remove("output"));
+                let running = obj.remove("running").and_then(|v| v.as_bool());
+                let is_error = obj.remove("isError").and_then(|v| v.as_bool());
+                let parent_id = value_to_opt_string(obj.remove("parentId"));
+                let extra: HashMap<String, Value> = std::mem::take(obj).into_iter().collect();
+                Ok(Self::Tool {
+                    id,
+                    name,
+                    input,
+                    output,
+                    running,
+                    is_error,
+                    parent_id,
+                    extra,
+                })
+            }
+            "image" => Ok(Self::Image {
+                path: value_to_string(obj.remove("path")),
+                engine: value_to_opt_string(obj.remove("engine")),
+            }),
+            "model" => Ok(Self::Model {
+                project_id: value_to_string(obj.remove("projectId")),
+            }),
+            _ => Ok(Self::Unknown(value)),
+        }
+    }
+}
+
+fn value_to_string(val: Option<Value>) -> String {
+    match val {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s,
+        Some(other) => other.to_string(),
+    }
+}
+
+fn value_to_opt_string(val: Option<Value>) -> Option<String> {
+    match val {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s),
+        Some(other) => Some(other.to_string()),
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

@@ -78,6 +78,7 @@ pub struct QuorumApp {
     pub chat_scroll: ScrollHandle,
     pub chat_follow_bottom: bool,
     pub chat_scrolled_up: bool,
+    pub pending_chat_scroll_bottom: u8,
     pub chat_visible_limit: HashMap<String, usize>,
     pub last_sent_msg_id: Option<String>,
     pub route_transition_seq: u64,
@@ -111,6 +112,7 @@ pub struct QuorumApp {
     pub composer_at_query: String,
     pub composer_at_files: Vec<String>,
     pub workspace_slash_cmds: Vec<String>,
+    pub workspace_slash_cwd: Option<String>,
 
     pub model_picker_open: bool,
     pub picker_provider: String,
@@ -210,6 +212,7 @@ pub struct QuorumApp {
     pub profile_loading: bool,
     pub hydrating_sessions: HashSet<String>,
     pub usage_hydrating_sessions: bool,
+    pub jobs_recovered: bool,
     startup_staged: bool,
     started_at: Instant,
 
@@ -765,6 +768,7 @@ impl QuorumApp {
             chat_scroll: ScrollHandle::new(),
             chat_follow_bottom: true,
             chat_scrolled_up: false,
+            pending_chat_scroll_bottom: 0,
             chat_visible_limit: HashMap::new(),
             last_sent_msg_id: None,
             route_transition_seq: 0,
@@ -796,6 +800,7 @@ impl QuorumApp {
             composer_at_query: String::new(),
             composer_at_files: Vec::new(),
             workspace_slash_cmds: Vec::new(),
+            workspace_slash_cwd: None,
             model_picker_open: false,
             picker_provider: initial_provider,
             picker_search,
@@ -886,6 +891,7 @@ impl QuorumApp {
             profile_loading,
             hydrating_sessions: HashSet::new(),
             usage_hydrating_sessions: false,
+            jobs_recovered: false,
             startup_staged: false,
             started_at: Instant::now(),
             save_in_flight: Arc::new(AtomicBool::new(false)),
@@ -903,7 +909,12 @@ impl QuorumApp {
 
         if !app.profile_loading {
             app.sync_option_inputs_from_active(cx);
-            app.chat_scroll.scroll_to_bottom();
+            app.schedule_chat_scroll_bottom();
+            if let Some(active_id) = app.store.active_session_id.clone()
+                && app.store.is_session_deferred(&active_id)
+            {
+                app.hydrate_session_async(active_id, cx);
+            }
         }
         if let Some(warn) = initial_warning {
             app.set_toast_tone(warn, ToastTone::Warn, cx);
@@ -917,6 +928,13 @@ impl QuorumApp {
         app.start_housekeeping_loop(cx);
         app.schedule_progressive_startup(cx);
         app
+    }
+
+    pub fn schedule_chat_scroll_bottom(&mut self) {
+        self.chat_follow_bottom = true;
+        self.chat_scrolled_up = false;
+        self.pending_chat_scroll_bottom = 2;
+        self.chat_scroll.scroll_to_bottom();
     }
 
     fn await_boot_profile(
@@ -1014,8 +1032,26 @@ impl QuorumApp {
             persisted.sessions.first().map(|s| s.id.clone())
         };
 
+        // Preserve any chat created locally while the profile was still loading on startup.
+        let pre_boot_sessions: Vec<SharedSession> = self
+            .store
+            .data
+            .sessions
+            .iter()
+            .filter(|local| !persisted.sessions.iter().any(|p| p.id == local.id))
+            .cloned()
+            .collect();
+        if !pre_boot_sessions.is_empty() {
+            let mut merged = pre_boot_sessions;
+            merged.extend(persisted.sessions);
+            persisted.sessions = merged;
+        }
+
         self.store.data = persisted;
         self.store.sessions_rev = self.store.sessions_rev.wrapping_add(1);
+        self.store.sidebar_rev = self.store.sidebar_rev.wrapping_add(1);
+        self.store.agents_rev = self.store.agents_rev.wrapping_add(1);
+        self.store.usage_tokens_rev = self.store.usage_tokens_rev.wrapping_add(1);
         self.last_saved_settings_rev = self.store.settings_rev;
         self.store
             .open_tabs
@@ -1048,7 +1084,14 @@ impl QuorumApp {
         self.sync_expanded_provider_inputs(cx);
         self.sync_option_inputs_from_active(cx);
         self.propagate_theme_to_inputs(cx);
-        self.chat_scroll.scroll_to_bottom();
+        self.schedule_chat_scroll_bottom();
+
+        if let Some(active_id) = self.store.active_session_id.clone()
+            && self.store.is_session_deferred(&active_id)
+        {
+            self.hydrate_session_async(active_id, cx);
+        }
+        self.recover_background_chat_jobs(cx);
 
         if self.store.data.settings.remote.enabled == Some(true) {
             self.refresh_remote_host(cx);
@@ -1057,6 +1100,49 @@ impl QuorumApp {
             self.apply_initial_view(&view, cx);
         }
         cx.notify();
+    }
+
+    pub fn recover_background_chat_jobs(&mut self, cx: &mut Context<Self>) {
+        if self.jobs_recovered || self.profile_loading {
+            return;
+        }
+        self.jobs_recovered = true;
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let Ok(val) = backend.call_async("chat:jobs", &[]).await else {
+                return;
+            };
+            let Some(jobs) = val.as_array() else {
+                return;
+            };
+            if jobs.is_empty() {
+                return;
+            }
+            let jobs_owned = jobs.clone();
+            let cursors = this
+                .update(cx, |app, cx| {
+                    let cursors = app.store.recover_background_jobs(&jobs_owned);
+                    let deferred_running: Vec<String> = app
+                        .store
+                        .runs
+                        .values()
+                        .map(|r| r.session_id.clone())
+                        .filter(|sid| app.store.is_session_deferred(sid))
+                        .collect();
+                    for sid in deferred_running {
+                        app.hydrate_session_async(sid, cx);
+                    }
+                    if !cursors.is_empty() {
+                        cx.notify();
+                    }
+                    cursors
+                })
+                .unwrap_or_default();
+            if !cursors.is_empty() {
+                let _ = backend.call_async("chat:attach", &[json!(cursors)]).await;
+            }
+        })
+        .detach();
     }
 
     fn apply_cli_overrides(&mut self, cx: &mut Context<Self>) {
@@ -1394,26 +1480,22 @@ impl QuorumApp {
         }
         self.startup_staged = true;
 
-        // Stage 0 (immediate, background): attach active chat jobs once Node service is ready.
+        // Stage 0 (immediate, non-blocking): await service readiness (which already attached
+        // watcher 1 before signaling Ready) and recover any detached background chat jobs.
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let service_err = cx
-                .background_executor()
-                .spawn(async move {
-                    prime_local_utc_offset();
-                    match backend.wait_service_ready() {
-                        Ok(_) => {
-                            let _ = backend.call("chat:attach", &[json!({})]);
-                            None
-                        }
-                        Err(err) => Some(err),
-                    }
-                })
-                .await;
-            if let Some(err) = service_err {
-                let _ = this.update(cx, |app, cx| {
-                    app.set_toast_tone(err, ToastTone::Bad, cx);
-                });
+            prime_local_utc_offset();
+            match backend.wait_service_ready_async().await {
+                Ok(_) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.recover_background_chat_jobs(cx);
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.set_toast_tone(err, ToastTone::Bad, cx);
+                    });
+                }
             }
         })
         .detach();
@@ -1490,8 +1572,10 @@ impl QuorumApp {
                                     touched_active = true;
                                 }
                             }
+                            let seq = item["sequence"].as_u64();
                             if let Some(done_sid) =
-                                self.store.apply_run_event(run_id, &item["event"])
+                                self.store
+                                    .apply_run_event_with_seq(run_id, seq, &item["event"])
                             {
                                 self.on_chat_run_finished(&done_sid, cx);
                             }
@@ -1515,13 +1599,17 @@ impl QuorumApp {
                                     touched_active = true;
                                 }
                             }
-                            if let Some(done_sid) = self.store.apply_run_event(run_id, inner) {
+                            let seq = item["sequence"].as_u64();
+                            if let Some(done_sid) =
+                                self.store.apply_run_event_with_seq(run_id, seq, inner)
+                            {
                                 self.on_chat_run_finished(&done_sid, cx);
                             }
                         }
                     }
                 }
                 if touched_active && self.chat_follow_bottom {
+                    self.pending_chat_scroll_bottom = self.pending_chat_scroll_bottom.max(1);
                     self.chat_scroll.scroll_to_bottom();
                 }
                 true
@@ -1535,10 +1623,15 @@ impl QuorumApp {
                     self.ensure_session_hydrated_sync(&run_sid);
                     is_active = self.store.active_session_id.as_deref() == Some(run_sid.as_str());
                 }
-                if let Some(done_sid) = self.store.apply_run_event(run_id, &ev.payload["event"]) {
+                let seq = ev.payload["sequence"].as_u64();
+                if let Some(done_sid) =
+                    self.store
+                        .apply_run_event_with_seq(run_id, seq, &ev.payload["event"])
+                {
                     self.on_chat_run_finished(&done_sid, cx);
                 }
                 if is_active && self.chat_follow_bottom {
+                    self.pending_chat_scroll_bottom = self.pending_chat_scroll_bottom.max(1);
                     self.chat_scroll.scroll_to_bottom();
                 }
                 true
@@ -2154,6 +2247,36 @@ impl Render for QuorumApp {
             self.pending_composer_focus = false;
             let focus = self.composer.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
+        }
+        if self.pending_chat_scroll_bottom > 0
+            && self.chat_follow_bottom
+            && self.store.route == Route::Chat
+            && self
+                .store
+                .active_session()
+                .is_some_and(|s| !s.messages_deferred && !s.messages.is_empty())
+        {
+            self.pending_chat_scroll_bottom -= 1;
+            let remaining = self.pending_chat_scroll_bottom;
+            let weak_scroll = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                let still_following = weak_scroll
+                    .update(cx, |app, cx| {
+                        if !app.chat_follow_bottom {
+                            app.pending_chat_scroll_bottom = 0;
+                            return false;
+                        }
+                        app.chat_scroll.scroll_to_bottom();
+                        if app.pending_chat_scroll_bottom > 0 {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if still_following && remaining == 0 {
+                    window.refresh();
+                }
+            });
         }
 
         let theme = self.theme;

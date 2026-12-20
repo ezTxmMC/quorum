@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -57,8 +57,40 @@ pub struct SessionSaveItem<'a> {
 
 pub struct DesktopProfile {
     connection: Connection,
+    db_path: Option<PathBuf>,
     _owner: Option<File>,
     wrote_since_open: AtomicBool,
+}
+
+/// Read-only WAL connection so UI chat hydration never waits on background writes or checkpoints.
+pub struct DesktopProfileReader {
+    connection: Connection,
+}
+
+impl DesktopProfileReader {
+    pub fn open(sqlite_path: &Path) -> io::Result<Self> {
+        let connection = Connection::open_with_flags(sqlite_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(io::Error::other)?;
+        connection
+            .busy_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?;
+        let _ = connection.execute_batch(
+            "PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-8000;",
+        );
+        Ok(Self { connection })
+    }
+
+    pub fn load_session_with_header(
+        &self,
+        session_id: &str,
+    ) -> io::Result<Option<(String, String)>> {
+        load_session_with_header_from_conn(&self.connection, session_id)
+    }
+
+    pub fn load_all_sessions_with_headers(&self) -> io::Result<Vec<(String, String, String)>> {
+        load_all_sessions_with_headers_from_conn(&self.connection)
+    }
 }
 
 impl DesktopProfile {
@@ -71,7 +103,8 @@ impl DesktopProfile {
             .write(true)
             .open(root.join("native-profile.lock"))?;
         owner.try_lock().map_err(io::Error::other)?;
-        let connection = Connection::open(root.join("quorum.sqlite")).map_err(io::Error::other)?;
+        let sqlite_path = root.join("quorum.sqlite");
+        let connection = Connection::open(&sqlite_path).map_err(io::Error::other)?;
         connection
             .busy_timeout(Duration::from_secs(5))
             .map_err(io::Error::other)?;
@@ -90,6 +123,7 @@ impl DesktopProfile {
             .map_err(io::Error::other)?;
         Ok(Self {
             connection,
+            db_path: Some(sqlite_path),
             _owner: Some(owner),
             wrote_since_open: AtomicBool::new(false),
         })
@@ -103,9 +137,17 @@ impl DesktopProfile {
             .map_err(io::Error::other)?;
         Ok(Self {
             connection,
+            db_path: None,
             _owner: None,
             wrote_since_open: AtomicBool::new(false),
         })
+    }
+
+    pub fn open_reader(&self) -> io::Result<Option<DesktopProfileReader>> {
+        let Some(path) = &self.db_path else {
+            return Ok(None);
+        };
+        DesktopProfileReader::open(path).map(Some)
     }
 
     /// Fast startup loader: reads settings + session headers + only the active session's messages.
@@ -116,6 +158,8 @@ impl DesktopProfile {
                 return Ok(None);
             };
             self.split_legacy_document(&legacy_raw)?;
+        } else {
+            self.reclaim_obsolete_legacy_blob()?;
         }
 
         let meta_opt: Option<String> = self
@@ -177,6 +221,14 @@ impl DesktopProfile {
             .map_err(io::Error::other)
     }
 
+    /// Loads both the latest header JSON and full session JSON in one primary-key lookup.
+    pub fn load_session_with_header(
+        &self,
+        session_id: &str,
+    ) -> io::Result<Option<(String, String)>> {
+        load_session_with_header_from_conn(&self.connection, session_id)
+    }
+
     /// Loads all full session JSON payloads in order (used lazily when aggregating history).
     pub fn load_all_sessions_raw(&self) -> io::Result<Vec<(String, String)>> {
         let mut stmt = self
@@ -193,6 +245,10 @@ impl DesktopProfile {
         Ok(out)
     }
 
+    pub fn load_all_sessions_with_headers(&self) -> io::Result<Vec<(String, String, String)>> {
+        load_all_sessions_with_headers_from_conn(&self.connection)
+    }
+
     /// Persists profile metadata and only the modified/reordered sessions in a single transaction.
     pub fn save_incremental(
         &self,
@@ -204,7 +260,14 @@ impl DesktopProfile {
             return Err(io::Error::other("Ungültige Quorum-Profilmetadaten"));
         }
 
-        let legacy_octets = legacy_document_octets(&self.connection)?;
+        // If a monolithic legacy blob has not been split yet, materialize every session row first
+        // so untouched sessions are never dropped by an incremental delta save.
+        if !self.is_split_current()?
+            && let Some(legacy_raw) = load_legacy_document(&self.connection)?
+        {
+            self.split_legacy_document(&legacy_raw)?;
+        }
+
         let tx = self
             .connection
             .unchecked_transaction()
@@ -212,14 +275,16 @@ impl DesktopProfile {
 
         tx.execute(
             "INSERT INTO profile_meta(id, meta_json, authoritative, source_octets)
-             VALUES (1, ?1, 1, ?2)
+             VALUES (1, ?1, 1, 0)
              ON CONFLICT(id) DO UPDATE SET
                  meta_json = excluded.meta_json,
                  authoritative = 1,
-                 source_octets = excluded.source_octets",
-            params![trimmed_meta, legacy_octets],
+                 source_octets = 0",
+            params![trimmed_meta],
         )
         .map_err(io::Error::other)?;
+        tx.execute("DELETE FROM desktop_profile WHERE id = 1", [])
+            .map_err(io::Error::other)?;
 
         let keep_ids: HashSet<&str> = sessions.iter().map(|s| s.id).collect();
         let existing_ids: Vec<String> = {
@@ -259,6 +324,9 @@ impl DesktopProfile {
                          full_json = excluded.full_json",
                 )
                 .map_err(io::Error::other)?;
+            let mut existing_full_stmt = tx
+                .prepare("SELECT full_json FROM profile_sessions WHERE id = ?1")
+                .map_err(io::Error::other)?;
             let mut header_stmt = tx
                 .prepare(
                     "UPDATE profile_sessions
@@ -280,9 +348,21 @@ impl DesktopProfile {
                             .map_err(io::Error::other)?;
                     }
                     (Some(hdr), None) => {
-                        header_stmt
-                            .execute(params![item.id, pos, count, hdr])
+                        let existing_full: Option<String> = existing_full_stmt
+                            .query_row([item.id], |row| row.get(0))
+                            .optional()
                             .map_err(io::Error::other)?;
+                        if let Some(full_raw) = existing_full
+                            && let Ok(merged_full) = merge_header_into_full_json(hdr, &full_raw)
+                        {
+                            upsert_stmt
+                                .execute(params![item.id, pos, count, hdr, merged_full])
+                                .map_err(io::Error::other)?;
+                        } else {
+                            header_stmt
+                                .execute(params![item.id, pos, count, hdr])
+                                .map_err(io::Error::other)?;
+                        }
                     }
                     (None, _) => {
                         pos_stmt
@@ -368,6 +448,26 @@ impl DesktopProfile {
         is_split_current_on_conn(&self.connection)
     }
 
+    fn reclaim_obsolete_legacy_blob(&self) -> io::Result<()> {
+        if !has_legacy_document_row(&self.connection)? {
+            return Ok(());
+        }
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        tx.execute("DELETE FROM desktop_profile WHERE id = 1", [])
+            .map_err(io::Error::other)?;
+        tx.execute(
+            "UPDATE profile_meta SET authoritative = 1, source_octets = 0 WHERE id = 1",
+            [],
+        )
+        .map_err(io::Error::other)?;
+        tx.commit().map_err(io::Error::other)?;
+        self.wrote_since_open.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     fn split_legacy_document(&self, raw: &str) -> io::Result<()> {
         let mut root: serde_json::Map<String, Value> =
             serde_json::from_str(raw).map_err(io::Error::other)?;
@@ -377,7 +477,6 @@ impl DesktopProfile {
         };
         root.insert("sessions".to_owned(), Value::Array(Vec::new()));
         let meta_json = serde_json::to_string(&Value::Object(root)).map_err(io::Error::other)?;
-        let source_octets = raw.len() as i64;
 
         let tx = self
             .connection
@@ -387,12 +486,12 @@ impl DesktopProfile {
             .map_err(io::Error::other)?;
         tx.execute(
             "INSERT INTO profile_meta(id, meta_json, authoritative, source_octets)
-             VALUES (1, ?1, 0, ?2)
+             VALUES (1, ?1, 1, 0)
              ON CONFLICT(id) DO UPDATE SET
                  meta_json = excluded.meta_json,
-                 authoritative = 0,
-                 source_octets = excluded.source_octets",
-            params![meta_json, source_octets],
+                 authoritative = 1,
+                 source_octets = 0",
+            params![meta_json],
         )
         .map_err(io::Error::other)?;
 
@@ -435,6 +534,10 @@ impl DesktopProfile {
             }
         }
 
+        // Remove the duplicated monolithic blob once split rows are durably written in this tx.
+        tx.execute("DELETE FROM desktop_profile WHERE id = 1", [])
+            .map_err(io::Error::other)?;
+
         tx.commit().map_err(io::Error::other)?;
         self.wrote_since_open.store(true, Ordering::Relaxed);
         if self._owner.is_some() {
@@ -472,6 +575,19 @@ fn has_table(conn: &Connection, name: &str) -> io::Result<bool> {
     Ok(exists.is_some())
 }
 
+fn has_legacy_document_row(conn: &Connection) -> io::Result<bool> {
+    if !has_table(conn, "desktop_profile")? {
+        return Ok(false);
+    }
+    let exists: Option<i64> = conn
+        .query_row("SELECT 1 FROM desktop_profile WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(io::Error::other)?;
+    Ok(exists.is_some())
+}
+
 fn legacy_document_octets(conn: &Connection) -> io::Result<i64> {
     if !has_table(conn, "desktop_profile")? {
         return Ok(0);
@@ -500,6 +616,52 @@ fn load_legacy_document(conn: &Connection) -> io::Result<Option<String>> {
     .map_err(io::Error::other)
 }
 
+fn load_session_with_header_from_conn(
+    conn: &Connection,
+    session_id: &str,
+) -> io::Result<Option<(String, String)>> {
+    if !has_table(conn, "profile_sessions")? {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT header_json, full_json FROM profile_sessions WHERE id = ?1",
+        [session_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(io::Error::other)
+}
+
+fn load_all_sessions_with_headers_from_conn(
+    conn: &Connection,
+) -> io::Result<Vec<(String, String, String)>> {
+    if !has_table(conn, "profile_sessions")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare("SELECT id, header_json, full_json FROM profile_sessions ORDER BY pos ASC")
+        .map_err(io::Error::other)?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(io::Error::other)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(io::Error::other)?);
+    }
+    Ok(out)
+}
+
+fn merge_header_into_full_json(header_json: &str, existing_full_json: &str) -> io::Result<String> {
+    let mut header: serde_json::Map<String, Value> =
+        serde_json::from_str(header_json).map_err(io::Error::other)?;
+    let mut existing: serde_json::Map<String, Value> =
+        serde_json::from_str(existing_full_json).map_err(io::Error::other)?;
+    if let Some(messages) = existing.remove("messages") {
+        header.insert("messages".to_owned(), messages);
+    }
+    serde_json::to_string(&Value::Object(header)).map_err(io::Error::other)
+}
+
 fn is_split_current_on_conn(conn: &Connection) -> io::Result<bool> {
     if !has_table(conn, "profile_meta")? || !has_table(conn, "profile_sessions")? {
         return Ok(false);
@@ -512,9 +674,20 @@ fn is_split_current_on_conn(conn: &Connection) -> io::Result<bool> {
         )
         .optional()
         .map_err(io::Error::other)?;
-    let Some((_authoritative, source_octets)) = row else {
+    let Some((authoritative, source_octets)) = row else {
         return Ok(false);
     };
+    if authoritative == 1 {
+        if source_octets == 0 {
+            return Ok(!has_legacy_document_row(conn)?);
+        }
+        // Upgraded from earlier beta builds that left the obsolete legacy blob behind:
+        // every monolithic writer deletes `profile_meta`, so an authoritative split row is current.
+        return Ok(true);
+    }
+    if source_octets == 0 {
+        return Ok(!has_legacy_document_row(conn)?);
+    }
     let legacy_octets = legacy_document_octets(conn)?;
     Ok(legacy_octets == source_octets)
 }
@@ -741,6 +914,65 @@ mod tests {
         let ro_parsed: Value = serde_json::from_str(&ro_raw).unwrap();
         assert_eq!(ro_parsed, parsed);
 
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incremental_save_splits_unsplit_legacy_blob_and_syncs_deferred_header_updates() {
+        let root = std::env::temp_dir().join(format!("quorum-db-sync-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let db = DesktopProfile::open(&root).unwrap();
+        let initial = json!({
+            "version": 1,
+            "settings": {"theme": "dark"},
+            "sessions": [
+                {"id": "s1", "title": "Old Title", "pinned": false, "messages": [{"id": "m1", "role": "user", "blocks": [{"kind": "text", "text": "keep me"}]}]},
+                {"id": "s2", "title": "Untouched", "messages": [{"id": "m2", "role": "user", "blocks": []}]}
+            ]
+        });
+        db.save(&initial).unwrap();
+
+        // Save incrementally WITHOUT calling load_boot_snapshot first (e.g. right after store:seed).
+        let meta = json!({"version": 1, "settings": {"theme": "light"}}).to_string();
+        let s1_hdr =
+            json!({"id": "s1", "title": "Renamed Deferred", "pinned": true, "messages": []})
+                .to_string();
+        db.save_incremental(
+            &meta,
+            &[
+                SessionSaveItem {
+                    id: "s1",
+                    pos: 0,
+                    message_count: 1,
+                    header_json: Some(&s1_hdr),
+                    full_json: None,
+                },
+                SessionSaveItem {
+                    id: "s2",
+                    pos: 1,
+                    message_count: 1,
+                    header_json: None,
+                    full_json: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        // Obsolete legacy blob should be reclaimed and dedicated read-only reader sees fresh title + intact messages.
+        assert!(!has_legacy_document_row(&db.connection).unwrap());
+        let reader = db.open_reader().unwrap().unwrap();
+        let (_hdr, s1_full_raw) = reader.load_session_with_header("s1").unwrap().unwrap();
+        let s1_full: Value = serde_json::from_str(&s1_full_raw).unwrap();
+        assert_eq!(s1_full["title"], "Renamed Deferred");
+        assert_eq!(s1_full["pinned"], true);
+        assert_eq!(s1_full["messages"][0]["id"], "m1");
+
+        let (_hdr2, s2_full_raw) = reader.load_session_with_header("s2").unwrap().unwrap();
+        let s2_full: Value = serde_json::from_str(&s2_full_raw).unwrap();
+        assert_eq!(s2_full["messages"][0]["id"], "m2");
+
+        drop(reader);
         drop(db);
         fs::remove_dir_all(root).unwrap();
     }

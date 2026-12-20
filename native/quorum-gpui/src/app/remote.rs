@@ -435,10 +435,7 @@ impl QuorumApp {
     pub fn refresh_remote_host(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.call("remote:status", &[]) })
-                .await;
+            let res = backend.call_async("remote:status", &[]).await;
             if let Ok(val) = res
                 && let Ok(st) = serde_json::from_value::<RemoteHostStatus>(val)
             {
@@ -454,10 +451,7 @@ impl QuorumApp {
     pub fn regenerate_remote_code(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let _ = cx
-                .background_executor()
-                .spawn(async move { backend.call("remote:regenerate-code", &[]) })
-                .await;
+            let _ = backend.call_async("remote:regenerate-code", &[]).await;
             let _ = this.update(cx, |app, cx| app.refresh_remote_host(cx));
         })
         .detach();
@@ -472,10 +466,7 @@ impl QuorumApp {
         };
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.call(channel, &[Value::String(rid)]) })
-                .await;
+            let res = backend.call_async(channel, &[Value::String(rid)]).await;
             let _ = this.update(cx, |app, cx| {
                 app.refresh_remote_host(cx);
                 match res {
@@ -681,10 +672,13 @@ impl QuorumApp {
         let settings = self.store.data.settings.clone();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.adopt_settings_only(&settings) })
-                .await;
+            let res = match serde_json::to_value(&settings).map_err(|e| e.to_string()) {
+                Ok(val) => backend
+                    .call_async("store:adopt", &[json!({ "settings": val })])
+                    .await
+                    .map(|_| ()),
+                Err(err) => Err(err),
+            };
             let _ = this.update(cx, |app, cx| {
                 app.refresh_remote_host(cx);
                 if let Err(err) = res {
@@ -738,10 +732,7 @@ impl QuorumApp {
         let arg = pw.map(Value::String).unwrap_or(Value::Null);
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.call("remote:set-password", &[arg]) })
-                .await;
+            let res = backend.call_async("remote:set-password", &[arg]).await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
                     app.refresh_remote_host(cx);
@@ -766,9 +757,8 @@ impl QuorumApp {
         self.store.mark_settings_dirty();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.call("remote:revoke", &[Value::String(id_owned)]) })
+            let res = backend
+                .call_async("remote:revoke", &[Value::String(id_owned)])
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.refresh_remote_host(cx);
