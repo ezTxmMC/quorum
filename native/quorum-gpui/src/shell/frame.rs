@@ -9,10 +9,17 @@ pub const CLIENT_INSET: Pixels = px(12.0);
 #[cfg(not(target_os = "linux"))]
 pub const CLIENT_INSET: Pixels = px(0.0);
 
-#[cfg(target_os = "linux")]
-const WINDOW_RADIUS: Pixels = px(10.0);
-#[cfg(not(target_os = "linux"))]
-const WINDOW_RADIUS: Pixels = px(0.0);
+fn window_corner_radius(theme: &Theme) -> Pixels {
+    #[cfg(target_os = "linux")]
+    {
+        px(theme.corners.window_radius_px())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = theme;
+        px(0.0)
+    }
+}
 
 pub fn wrap_window_frame(theme: &Theme, window: &mut Window, content: AnyElement) -> AnyElement {
     let decorations = window.window_decorations();
@@ -34,7 +41,7 @@ pub fn wrap_window_frame(theme: &Theme, window: &mut Window, content: AnyElement
         || window.is_fullscreen()
         || (tiling.top && tiling.bottom && tiling.left && tiling.right);
     let visual_inset = if fully_tiled { px(0.0) } else { CLIENT_INSET };
-    let radii = frame_corner_radii(WINDOW_RADIUS, tiling, fully_tiled);
+    let radii = frame_corner_radii(window_corner_radius(theme), tiling, fully_tiled);
     window.set_client_corner_radii(radii);
 
     let show_shadow = !tiling.is_tiled() && !fully_tiled && visual_inset > px(0.0);

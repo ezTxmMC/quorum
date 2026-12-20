@@ -252,8 +252,9 @@ fn render_model_picker(
     let offset = selected.saturating_sub(vis.saturating_sub(2));
     let active_prov = app
         .active_session()
-        .map(|s| s.provider.as_str())
-        .unwrap_or(app.data.settings.default_provider.as_str());
+        .map_or(app.data.settings.default_provider.as_str(), |s| {
+            s.provider.as_str()
+        });
 
     let rows: Vec<Line<'static>> = match section {
         1 => modes_for(active_prov)

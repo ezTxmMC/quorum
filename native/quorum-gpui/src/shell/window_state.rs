@@ -234,9 +234,7 @@ fn with_cached_state<T>(f: impl FnOnce(&WindowStateFile) -> T) -> T {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let state = guard.get_or_insert_with(|| {
-        state_file_path()
-            .map(|path| load_window_state_from_path(&path))
-            .unwrap_or_default()
+        state_file_path().map_or_default(|path| load_window_state_from_path(&path))
     });
     f(state)
 }
@@ -422,8 +420,7 @@ mod tests {
     fn round_trips_window_state_file_atomically() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!(
             "quorum-window-state-test-{}-{stamp}",
             std::process::id()

@@ -75,6 +75,7 @@ pub enum DockPanel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
+    Appearance,
     Chat,
     Providers,
     Terminal,
@@ -625,12 +626,11 @@ impl AppStore {
         let incoming_ps: HashMap<String, String> = chat
             .get("providerSessions")
             .and_then(Value::as_object)
-            .map(|obj| {
+            .map_or_default(|obj| {
                 obj.iter()
                     .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
         if let Some(existing) = self.data.sessions.iter_mut().find(|s| s.id == chat_id) {
             let have: HashSet<String> = existing.messages.iter().map(|m| m.id.clone()).collect();
@@ -740,8 +740,8 @@ impl AppStore {
             let p = cand?;
             is_provider_enabled(p, &self.data.settings.disabled_providers).then(|| p.to_owned())
         };
+        let explicit_provider = provider.is_some();
         let chosen_provider = provider
-            .clone()
             .or_else(|| pick_enabled(last_choice.as_ref().map(|l| l.provider.as_str())))
             .or_else(|| pick_enabled(Some(self.data.settings.default_provider.as_str())))
             .or_else(|| enabled.first().map(|p| (*p).to_owned()))
@@ -754,7 +754,7 @@ impl AppStore {
 
         let mut options = if let Some(opts) = explicit_options {
             opts
-        } else if provider.is_none()
+        } else if !explicit_provider
             && let Some(ref last) = last_choice
             && last.provider == chosen_provider
         {
@@ -769,9 +769,7 @@ impl AppStore {
                 .get(&chosen_provider)
                 .cloned()
                 .unwrap_or_else(|| default_options_for_provider(&chosen_provider));
-            if provider.is_none()
-                && let Some(ref last) = last_choice
-            {
+            if !explicit_provider && let Some(ref last) = last_choice {
                 let last_mode = effective_chat_mode(&last.options);
                 base.chat_mode = Some(if last_mode == "image" {
                     "text".to_owned()
@@ -1179,7 +1177,7 @@ impl AppStore {
         let mut images = Vec::new();
         let mut files = Vec::new();
         for path in attachments {
-            if is_image_path(path) {
+            if crate::ui::file_links::is_image_path(std::path::Path::new(path)) {
                 images.push(path.clone());
             } else {
                 let name = std::path::Path::new(path)
@@ -2165,20 +2163,6 @@ fn project_remote_agents_summary(session: &ChatSession, running: bool) -> Option
     }))
 }
 
-#[cfg(test)]
-fn is_image_path(path: &str) -> bool {
-    let Some(ext) = std::path::Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-    else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
-    )
-}
-
 fn project_remote_block(block: &Block) -> Value {
     match block {
         Block::Tool {
@@ -2283,23 +2267,21 @@ impl RemoteSnapshotInputs {
         for s in &self.sessions {
             let running = self.running_ids.contains(&s.id);
             let queued_list = self.queued.get(&s.id).cloned().unwrap_or_default();
-            let model_label = s
-                .options
-                .model
-                .as_deref()
-                .map(|mid| {
+            let model_label = s.options.model.as_deref().map_or_else(
+                || {
+                    crate::state::catalog::provider_meta(&s.provider)
+                        .name
+                        .to_owned()
+                },
+                |mid| {
                     let canon = crate::state::catalog::canonical_model(&s.provider, mid);
                     self.model_labels
                         .get(&(s.provider.clone(), canon.clone()))
                         .or_else(|| self.model_labels.get(&(s.provider.clone(), mid.to_owned())))
                         .cloned()
                         .unwrap_or(canon)
-                })
-                .unwrap_or_else(|| {
-                    crate::state::catalog::provider_meta(&s.provider)
-                        .name
-                        .to_owned()
-                });
+                },
+            );
             let goal_json = s.goal.as_ref().map(|g| {
                 json!({
                     "objective": g.objective,
@@ -2399,7 +2381,7 @@ fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
     let mut cb = b.chars().flat_map(char::to_lowercase);
     loop {
         match (ca.next(), cb.next()) {
-            (Some(x), Some(y)) if x == y => continue,
+            (Some(x), Some(y)) if x == y => {}
             (Some(x), Some(y)) => return x.cmp(&y),
             (None, None) => return std::cmp::Ordering::Equal,
             (None, Some(_)) => return std::cmp::Ordering::Less,
@@ -2512,8 +2494,7 @@ fn encode_file_as_inline_attachment(path: &str) -> Option<InlineAttachment> {
     let ext = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| "png".to_owned());
+        .map_or_else(|| "png".to_owned(), str::to_ascii_lowercase);
     let mime = match ext.as_str() {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
@@ -2687,12 +2668,10 @@ pub fn search_snippet(session: &ChatSession, query: &str) -> Option<String> {
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -2700,11 +2679,11 @@ mod tests {
     fn creates_sends_streams_and_finishes_chat_run() {
         let mut store = AppStore::new(PersistedData::default());
         let sid = store.create_session(Some("/tmp/demo".to_owned()), Some("kimi".to_owned()));
-        let (run, req, _session_handle, _user_msg_id) =
-            match store.prepare_send(&sid, "Hallo Quorum".to_owned(), &[]) {
-                Some(tuple) => tuple,
-                None => panic!("expected prepared run"),
-            };
+        let Some((run, req, _session_handle, _user_msg_id)) =
+            store.prepare_send(&sid, "Hallo Quorum".to_owned(), &[])
+        else {
+            panic!("expected prepared run");
+        };
         assert_eq!(req["provider"], "kimi");
         assert!(store.is_session_running(&sid));
 
@@ -2718,9 +2697,8 @@ mod tests {
         assert_eq!(done.as_deref(), Some(sid.as_str()));
         assert!(!store.is_session_running(&sid));
 
-        let session = match store.active_session() {
-            Some(s) => s,
-            None => panic!("expected active session"),
+        let Some(session) = store.active_session() else {
+            panic!("expected active session");
         };
         assert_eq!(session.messages.len(), 2);
         assert_eq!(session.messages[1].blocks.len(), 2);
@@ -2828,7 +2806,7 @@ mod tests {
         if let Some(sess) = store.data.sessions.iter_mut().find(|s| s.id == sid) {
             sess.options.system_prompt = Some("Chat prompt".to_owned());
             sess.goal = Some(quorum_core::goal::GoalState::new(
-                "Alle Checks grün".to_owned(),
+                "Alle Checks grün",
                 Some("cargo test".to_owned()),
                 10,
             ));

@@ -266,10 +266,10 @@ impl QuorumTuiApp {
                 selected,
                 section,
             } => {
-                let active_prov = self
-                    .active_session()
-                    .map(|s| s.provider.clone())
-                    .unwrap_or_else(|| self.data.settings.default_provider.clone());
+                let active_prov = self.active_session().map_or_else(
+                    || self.data.settings.default_provider.clone(),
+                    |s| s.provider.clone(),
+                );
                 match key.code {
                     KeyCode::Tab => {
                         *section = (*section + 1) % 3;

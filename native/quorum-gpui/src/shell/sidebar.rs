@@ -1053,7 +1053,7 @@ fn render_chat_row(
         .items_center()
         .gap(em(6.0))
         .px(em(8.0))
-        .py(em(6.0))
+        .py(em(theme.density.sidebar_row_py()))
         .rounded(theme.radius_sm)
         .bg(if active {
             theme.active
@@ -1514,7 +1514,7 @@ fn menu_option_row(
         .id(SharedString::from(id))
         .w_full()
         .px(em(8.0))
-        .py(em(6.0))
+        .py(em(theme.density.sidebar_row_py()))
         .rounded(theme.radius_sm)
         .flex()
         .items_center()

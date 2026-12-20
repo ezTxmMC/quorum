@@ -398,8 +398,8 @@ pub fn compile_bbmodel(model: &BbModelInput) -> CompiledMesh {
         &mut cube_transforms,
     );
 
-    let res_w = model.resolution.as_ref().map(|r| r.width).unwrap_or(16.0);
-    let res_h = model.resolution.as_ref().map(|r| r.height).unwrap_or(16.0);
+    let res_w = model.resolution.as_ref().map_or(16.0, |r| r.width);
+    let res_h = model.resolution.as_ref().map_or(16.0, |r| r.height);
 
     let valid_textures: Vec<bool> = model
         .textures
@@ -407,8 +407,7 @@ pub fn compile_bbmodel(model: &BbModelInput) -> CompiledMesh {
         .map(|t| {
             t.source
                 .as_deref()
-                .map(|s| s.starts_with("data:image/"))
-                .unwrap_or(false)
+                .is_some_and(|s| s.starts_with("data:image/"))
         })
         .collect();
 
@@ -520,8 +519,7 @@ pub fn compile_bbmodel(model: &BbModelInput) -> CompiledMesh {
                     .face_paint
                     .get(face_name)
                     .or(cube.paint.as_ref())
-                    .map(String::as_str)
-                    .unwrap_or("#b4b4b4");
+                    .map_or("#b4b4b4", String::as_str);
                 parse_hex_color(hex)
             };
 

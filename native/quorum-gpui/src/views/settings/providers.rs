@@ -128,14 +128,16 @@ fn render_provider_card(
     let version_text = status
         .and_then(|s| s.version.as_deref())
         .filter(|v| !v.is_empty())
-        .map(|v| {
-            if v.starts_with(|c: char| c.is_ascii_digit()) {
-                format!("v{v}")
-            } else {
-                v.to_owned()
-            }
-        })
-        .unwrap_or_else(|| "–".to_owned());
+        .map_or_else(
+            || "–".to_owned(),
+            |v| {
+                if v.starts_with(|c: char| c.is_ascii_digit()) {
+                    format!("v{v}")
+                } else {
+                    v.to_owned()
+                }
+            },
+        );
 
     let expanded = app.expanded_settings_provider.as_deref() == Some(pid);
     let customized = is_provider_customized(app, pid);
@@ -162,8 +164,7 @@ fn render_provider_card(
             )
             .into_iter()
             .find(|info| info.id == m || canonical_model(pid, &info.id) == canon)
-            .map(|info| model_display_label(&info))
-            .unwrap_or_else(|| m.to_owned())
+            .map_or_else(|| m.to_owned(), |info| model_display_label(&info))
         });
 
     let subtitle = match configured_model {
@@ -411,9 +412,7 @@ fn render_provider_config_body(
         .or_else(|| models.first());
 
     let efforts = model_efforts(pid, active_model_info);
-    let speed_tiers = active_model_info
-        .map(|m| m.speed_tiers.clone())
-        .unwrap_or_default();
+    let speed_tiers = active_model_info.map_or_default(|m| m.speed_tiers.clone());
     let modes = modes_for_provider(pid);
     let active_mode = current_mode_id(pid, &opts);
     let text_only = matches!(pid, "ollama" | "local" | "api");

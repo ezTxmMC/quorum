@@ -77,7 +77,7 @@ fn default_max_iterations() -> u32 {
 }
 
 impl GoalState {
-    pub fn new(objective: String, verify_cmd: Option<String>, max_iterations: u32) -> Self {
+    pub fn new(objective: &str, verify_cmd: Option<String>, max_iterations: u32) -> Self {
         let now = now_ms();
         let cleaned_verify = verify_cmd
             .map(|s| s.trim().to_owned())
@@ -445,8 +445,7 @@ Setze die Arbeit am exakten Ziel direkt fort, verifiziere das Ergebnis und gib `
     let verify_hint = state
         .verify_cmd
         .as_deref()
-        .map(|cmd| format!(" Stelle sicher, dass `{cmd}` erfolgreich durchläuft."))
-        .unwrap_or_default();
+        .map_or_default(|cmd| format!(" Stelle sicher, dass `{cmd}` erfolgreich durchläuft."));
 
     format!(
         "[QUORUM ZIELMODUS · {progress} · Fortsetzung]\n\
@@ -708,8 +707,7 @@ fn truncate_tail(text: &str, max_chars: usize) -> String {
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[cfg(test)]
@@ -762,11 +760,7 @@ mod tests {
 
     #[test]
     fn verify_gate_keeps_loop_running_until_command_succeeds() {
-        let mut goal = GoalState::new(
-            "Tests reparieren".to_owned(),
-            Some("cargo test".to_owned()),
-            5,
-        );
+        let mut goal = GoalState::new("Tests reparieren", Some("cargo test".to_owned()), 5);
 
         // Round 1: AI does work without claiming completion yet -> continues to round 2.
         let step1 = evaluate_goal_turn(&mut goal, "Habe Modul A angepasst.", true, None, None);
@@ -827,7 +821,7 @@ mod tests {
 
     #[test]
     fn stops_after_consecutive_errors_or_max_iterations() {
-        let mut goal = GoalState::new("Aufgabe".to_owned(), None, 10);
+        let mut goal = GoalState::new("Aufgabe", None, 10);
         for _ in 0..2 {
             let step = evaluate_goal_turn(&mut goal, "", false, Some("network error"), None);
             assert!(matches!(step, GoalStepDecision::Continue { .. }));
@@ -841,7 +835,7 @@ mod tests {
             }
         ));
 
-        let mut capped = GoalState::new("Kurz".to_owned(), None, 2);
+        let mut capped = GoalState::new("Kurz", None, 2);
         assert!(matches!(
             evaluate_goal_turn(&mut capped, "noch dabei", true, None, None),
             GoalStepDecision::Continue { .. }

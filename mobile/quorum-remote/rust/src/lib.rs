@@ -7,13 +7,13 @@ pub mod updater;
 
 use bridge::start_bridge;
 use client::RemoteEngine;
-use std::{path::PathBuf, sync::OnceLock, time::Duration};
+use std::{path::Path, sync::OnceLock, time::Duration};
 
 static BRIDGE_URL: OnceLock<String> = OnceLock::new();
 
 /// Startet die Rust-Runtime und die lokale Brücke einmalig und gibt die WebView-URL zurück.
 pub fn start_embedded(
-    data_dir: PathBuf,
+    data_dir: &Path,
     app_version: String,
     version_code: i32,
 ) -> Result<String, String> {
@@ -24,7 +24,7 @@ pub fn start_embedded(
         .enable_all()
         .build()
         .map_err(|error| format!("Runtime-Fehler: {error}"))?;
-    let engine = RemoteEngine::new_with_version(&data_dir, app_version, version_code);
+    let engine = RemoteEngine::new_with_version(data_dir, app_version, version_code);
     let url = runtime.block_on(async {
         let handle = start_bridge(engine.clone())
             .await
@@ -79,7 +79,7 @@ mod android_jni {
             .get_string(&app_version)
             .map(|value| value.to_string_lossy().into_owned())
             .unwrap_or_else(|_| "1.0.0".to_owned());
-        let result = start_embedded(dir, version, version_code)
+        let result = start_embedded(&dir, version, version_code)
             .unwrap_or_else(|error| format!("error:{error}"));
         env.new_string(result)
             .map(|value| value.into_raw())

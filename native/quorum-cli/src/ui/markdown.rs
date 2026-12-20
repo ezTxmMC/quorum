@@ -428,7 +428,7 @@ fn render_table_row(
 ) -> Line<'static> {
     let mut spans = vec![Span::styled("│", Style::default().fg(theme.border))];
     for (idx, &w) in widths.iter().enumerate() {
-        let raw = cells.get(idx).map(String::as_str).unwrap_or("");
+        let raw = cells.get(idx).map_or("", String::as_str);
         let fitted = pad_display(raw, w);
         let style = if is_header {
             Style::default()
@@ -520,8 +520,7 @@ fn parse_inline(text: &str, base: Style, theme: &TuiTheme) -> Vec<Span<'static>>
 
         let next_special = rest[1..]
             .find(['`', '*', '~', '['])
-            .map(|p| p + 1)
-            .unwrap_or(rest.len());
+            .map_or(rest.len(), |p| p + 1);
         spans.push(Span::styled(rest[..next_special].to_owned(), base));
         rest = &rest[next_special..];
     }

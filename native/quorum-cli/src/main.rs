@@ -214,7 +214,7 @@ fn format_bytes_short(bytes: u64) -> String {
 }
 
 fn run_plan_cli(sub: &[String], cwd: &std::path::Path) -> i32 {
-    let cmd = sub.first().map(String::as_str).unwrap_or("--help");
+    let cmd = sub.first().map_or("--help", String::as_str);
     match cmd {
         "list" => {
             let filter = sub.get(1).map(String::as_str);
@@ -486,7 +486,7 @@ fn run_goal_cli(cfg: &CliConfig, goal_arg: &GoalCliArg) -> i32 {
     }
 
     let mut state = GoalState::new(
-        goal_arg.objective.clone(),
+        &goal_arg.objective,
         goal_arg.verify_cmd.clone(),
         goal_arg.max_iterations,
     );

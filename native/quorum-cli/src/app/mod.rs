@@ -364,7 +364,7 @@ impl QuorumTuiApp {
         {
             self.start_goal_in_session(
                 &sid,
-                goal.objective.clone(),
+                &goal.objective,
                 Some(goal.max_iterations),
                 goal.verify_cmd.clone(),
             );
@@ -825,7 +825,7 @@ impl QuorumTuiApp {
             ActiveView::Tools => self.handle_tools_key(key),
             ActiveView::Plans => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
-                    self.view_cursor = self.view_cursor.saturating_sub(1)
+                    self.view_cursor = self.view_cursor.saturating_sub(1);
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
                     if !self.plans.is_empty() {
@@ -878,7 +878,7 @@ impl QuorumTuiApp {
         match key.code {
             KeyCode::Char('/') => self.sidebar_searching = true,
             KeyCode::Up | KeyCode::Char('k') => {
-                self.sidebar_idx = self.sidebar_idx.saturating_sub(1)
+                self.sidebar_idx = self.sidebar_idx.saturating_sub(1);
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 if len > 0 {

@@ -204,7 +204,7 @@ impl Backend {
             Arc::clone(&profile_slot),
             profile_ready_tx,
         );
-        spawn_session_loader(Arc::clone(&backend));
+        spawn_session_loader(&backend);
 
         BackendBoot {
             backend,
@@ -521,8 +521,8 @@ impl Backend {
     }
 }
 
-fn spawn_session_loader(backend: Arc<Backend>) {
-    let weak_backend = Arc::downgrade(&backend);
+fn spawn_session_loader(backend: &Arc<Backend>) {
+    let weak_backend = Arc::downgrade(backend);
     let loader_queue = Arc::clone(&backend.session_loader);
     let _ = thread::Builder::new()
         .name("quorum-chat-loader".to_owned())
@@ -715,20 +715,19 @@ pub(crate) fn deserialize_session_resilient(
     header_json: Option<&str>,
     full_json: &str,
 ) -> Result<ChatSession, String> {
-    let mut session = match serde_json::from_str::<ChatSession>(full_json) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            let val: Value = serde_json::from_str(full_json).map_err(|e| e.to_string())?;
-            let fallback_id = val["id"].as_str().unwrap_or_default();
-            let mut recovered = salvage_session_header(&val, fallback_id);
-            if let Some(arr) = val["messages"].as_array() {
-                recovered.messages = Vec::with_capacity(arr.len());
-                for item in arr {
-                    recovered.messages.push(salvage_message(item));
-                }
+    let mut session = if let Ok(parsed) = serde_json::from_str::<ChatSession>(full_json) {
+        parsed
+    } else {
+        let val: Value = serde_json::from_str(full_json).map_err(|e| e.to_string())?;
+        let fallback_id = val["id"].as_str().unwrap_or_default();
+        let mut recovered = salvage_session_header(&val, fallback_id);
+        if let Some(arr) = val["messages"].as_array() {
+            recovered.messages = Vec::with_capacity(arr.len());
+            for item in arr {
+                recovered.messages.push(salvage_message(item));
             }
-            recovered
         }
+        recovered
     };
 
     if let Some(hdr_raw) = header_json
@@ -781,14 +780,11 @@ fn salvage_session_header(val: &Value, fallback_id: &str) -> ChatSession {
     let options = serde_json::from_value(val["options"].clone()).unwrap_or_default();
     let pinned = val["pinned"].as_bool();
     let goal = serde_json::from_value(val["goal"].clone()).ok();
-    let provider_sessions = val["providerSessions"]
-        .as_object()
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default();
+    let provider_sessions = val["providerSessions"].as_object().map_or_default(|obj| {
+        obj.iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+            .collect()
+    });
     let created_at = val["createdAt"]
         .as_u64()
         .or_else(|| val["createdAt"].as_f64().map(|f| f.max(0.0).round() as u64))
@@ -814,15 +810,12 @@ fn salvage_session_header(val: &Value, fallback_id: &str) -> ChatSession {
         "createdAt",
         "updatedAt",
     ];
-    let extra = val
-        .as_object()
-        .map(|obj| {
-            obj.iter()
-                .filter(|(k, _)| !known_keys.contains(&k.as_str()))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let extra = val.as_object().map_or_default(|obj| {
+        obj.iter()
+            .filter(|(k, _)| !known_keys.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    });
     ChatSession {
         id,
         title,
@@ -852,19 +845,15 @@ fn salvage_message(val: &Value) -> Message {
     let id = val["id"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), ToOwned::to_owned);
     let role = val["role"].as_str().unwrap_or("assistant").to_owned();
     let provider = val["provider"].as_str().map(ToOwned::to_owned);
     let model = val["model"].as_str().map(ToOwned::to_owned);
-    let blocks = val["blocks"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|b| serde_json::from_value::<Block>(b.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let blocks = val["blocks"].as_array().map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|b| serde_json::from_value::<Block>(b.clone()).ok())
+            .collect()
+    });
     let created_at = val["createdAt"]
         .as_u64()
         .or_else(|| val["createdAt"].as_f64().map(|f| f.max(0.0).round() as u64))
@@ -1053,7 +1042,6 @@ fn spawn_os_opener(target: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::state::models::{Block, Message};

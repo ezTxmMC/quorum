@@ -1,17 +1,17 @@
 use super::QuorumApp;
 use crate::state::{
     catalog::{
-        all_models_for_provider, canonical_model, image_engines, provider_meta,
-        select_model_options,
+        all_models_for_provider, canonical_model, default_visible_model, image_engines,
+        model_display_label, provider_meta, select_model_options,
     },
     context::{
         COMPACT_BUDGET, COMPACT_KEEP_CHARS, DEFAULT_AUTO_COMPACT_TOKENS, compaction_prompt,
         compaction_summary, effective_chat_mode, effective_fallbacks, estimate_tokens,
-        is_text_only_provider, limit_usage_percent, plan_compaction, switch_chat_mode,
+        is_text_only_provider, plan_compaction, switch_chat_mode,
     },
     models::{Block, ChatLimit, CompactionInfo, FallbackModel, Message, ProviderOptions},
     store::{ChatBanner, CompactUndoState, Route, SendRequestOptions, ToastTone, now_ms},
-    usage::{current_meters, fmt_compact_tokens},
+    usage::{SessionUsageQuery, fmt_compact_tokens, format_meter_label, resolve_session_usage},
 };
 use gpui::Context;
 use serde_json::{Value, json};
@@ -83,7 +83,7 @@ impl QuorumApp {
     pub fn compact_chat_with_focus(
         &mut self,
         sid: &str,
-        focus: Option<String>,
+        focus: Option<&str>,
         manual: bool,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -109,7 +109,7 @@ impl QuorumApp {
             return false;
         }
         let en = self.lang == crate::i18n::Lang::En;
-        let prompt = compaction_prompt(&plan.head, en, COMPACT_BUDGET, focus.as_deref());
+        let prompt = compaction_prompt(&plan.head, en, COMPACT_BUDGET, focus);
         let head_tokens = estimate_tokens(&plan.head);
         let run_id = format!("compact-{}", Uuid::new_v4());
         let tail_ids: Vec<String> = plan.tail.iter().map(|m| m.id.clone()).collect();
@@ -521,24 +521,70 @@ impl QuorumApp {
     }
 
     pub fn check_chat_limit(&mut self, sid: &str, cx: &mut Context<Self>) -> LimitCheckOutcome {
-        let Some((provider, limit)) = self
+        let Some((provider, options, limit)) = self
             .store
             .data
             .sessions
             .iter()
             .find(|s| s.id == sid)
-            .and_then(|s| s.limit.clone().map(|l| (s.provider.clone(), l)))
+            .and_then(|s| {
+                s.limit
+                    .clone()
+                    .map(|l| (s.provider.clone(), s.options.clone(), l))
+            })
         else {
             return LimitCheckOutcome::Ok;
         };
+        if !self.store.is_provider_enabled(&provider) {
+            return LimitCheckOutcome::Ok;
+        }
+        let custom = self
+            .store
+            .data
+            .settings
+            .custom_models
+            .get(&provider)
+            .map(Vec::as_slice);
+        let all_models = all_models_for_provider(&provider, &self.store.statuses, custom);
+        let resolved_model_id = options
+            .model
+            .as_deref()
+            .map(|id| canonical_model(&provider, id))
+            .or_else(|| {
+                default_visible_model(
+                    &provider,
+                    &self.store.statuses,
+                    custom,
+                    &self.store.data.settings.hidden_models,
+                    self.store.data.settings.show_older_models.unwrap_or(false),
+                )
+            });
+        let resolved_model_label = resolved_model_id.as_deref().map(|mid| {
+            all_models
+                .iter()
+                .find(|m| m.id == mid)
+                .map_or_else(|| mid.to_owned(), model_display_label)
+        });
+        let chat_mode = effective_chat_mode(&options);
         let cli = self.store.cli_usage.get(&provider);
         let codex = self
             .store
             .usage_report
             .as_ref()
             .and_then(|r| r.codex_limits.as_ref());
-        let meters = current_meters(&provider, cli, codex, now_ms());
-        let Some(used) = limit_usage_percent(&limit, &meters) else {
+        let selection = resolve_session_usage(&SessionUsageQuery {
+            provider: &provider,
+            model_id: resolved_model_id.as_deref(),
+            model_label: resolved_model_label.as_deref(),
+            effort: options.effort.as_deref(),
+            chat_mode,
+            image_engine: options.image_gen.as_deref(),
+            limit: Some(&limit),
+            cli,
+            codex,
+            now_millis: now_ms(),
+        });
+        let Some(used) = selection.active_used else {
             return LimitCheckOutcome::Ok;
         };
         if used < limit.percent {
@@ -547,10 +593,18 @@ impl QuorumApp {
 
         let used_pct = used.round() as u32;
         let lim_pct = limit.percent.round() as u32;
-        let reason = format!(
-            "Kontingent-Limit erreicht ({used_pct}% ≥ {lim_pct}% für {})",
-            provider_meta(&provider).name
+        let en = self.lang == crate::i18n::Lang::En;
+        let scope = selection.primary_label.as_deref().map_or_else(
+            || provider_meta(&provider).name.to_owned(),
+            |lbl| {
+                format!(
+                    "{} · {}",
+                    provider_meta(&provider).name,
+                    format_meter_label(&provider, lbl, en)
+                )
+            },
         );
+        let reason = format!("Kontingent-Limit erreicht ({used_pct}% ≥ {lim_pct}% · {scope})");
         if limit.action == "fallback" && self.switch_to_fallback(sid, &reason, false, cx) {
             return LimitCheckOutcome::SwitchedFallback;
         }

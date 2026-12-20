@@ -234,8 +234,7 @@ pub fn render_process_bar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         .sessions
                         .iter()
                         .find(|s| s.id == run.session_id)
-                        .map(|s| s.title.clone())
-                        .unwrap_or_else(|| "Chat".to_owned());
+                        .map_or_else(|| "Chat".to_owned(), |s| s.title.clone());
                     let sid = run.session_id.clone();
                     let stop_id = run.run_id.clone();
                     div()
@@ -293,10 +292,8 @@ pub fn render_process_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
             .sessions
             .iter()
             .find(|s| s.id == run.session_id);
-        let title = sess
-            .map(|s| s.title.clone())
-            .unwrap_or_else(|| "Chat".to_owned());
-        let cwd = sess.map(|s| s.cwd.clone()).unwrap_or_default();
+        let title = sess.map_or_else(|| "Chat".to_owned(), |s| s.title.clone());
+        let cwd = sess.map_or_default(|s| s.cwd.clone());
         let pid = app.process_status_list.iter().find_map(|p| {
             let match_id = p["runId"].as_str() == Some(run.run_id.as_str())
                 || p["chatId"].as_str() == Some(run.session_id.as_str());

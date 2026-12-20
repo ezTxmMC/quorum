@@ -151,11 +151,10 @@ impl QuorumApp {
         let Some(sid) = self.store.active_session_id.clone() else {
             return;
         };
-        let cwd = self
-            .store
-            .active_session()
-            .map(|s| s.cwd.clone())
-            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let cwd = self.store.active_session().map_or_else(
+            || self.store.data.settings.default_cwd.clone(),
+            |s| s.cwd.clone(),
+        );
         let shell = shell_override.or_else(|| self.store.data.settings.terminal.shell.clone());
         let scrollback = self
             .store
@@ -212,7 +211,7 @@ impl QuorumApp {
         shell: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let shell_val = shell.map(Value::String).unwrap_or(Value::Null);
+        let shell_val = shell.map_or(Value::Null, Value::String);
         let backend = Arc::clone(&self.backend);
         let id_for_mode = term_id.clone();
         cx.spawn(async move |this, cx| {
@@ -311,11 +310,10 @@ impl QuorumApp {
         let Some(sid) = self.store.active_session_id.clone() else {
             return;
         };
-        let cwd = self
-            .store
-            .active_session()
-            .map(|s| s.cwd.clone())
-            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let cwd = self.store.active_session().map_or_else(
+            || self.store.data.settings.default_cwd.clone(),
+            |s| s.cwd.clone(),
+        );
         let scrollback = self
             .store
             .data
@@ -593,11 +591,10 @@ impl QuorumApp {
     }
 
     pub fn open_terminal_popout_window(&mut self, cx: &mut Context<Self>) {
-        let cwd = self
-            .store
-            .active_session()
-            .map(|s| s.cwd.clone())
-            .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+        let cwd = self.store.active_session().map_or_else(
+            || self.store.data.settings.default_cwd.clone(),
+            |s| s.cwd.clone(),
+        );
         let theme = self.theme;
         let settings = self.store.data.settings.terminal.clone();
         let shells = self.store.terminal_shells.clone();

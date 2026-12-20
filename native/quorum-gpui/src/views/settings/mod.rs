@@ -1,3 +1,4 @@
+mod appearance;
 mod general;
 mod provider_api_acp;
 mod provider_local_ollama;
@@ -16,6 +17,7 @@ use crate::ui::motion::{
 };
 use crate::ui::primitives::{icon_btn, island_float, toggle_switch_animated};
 use crate::views::usage::render_usage_tab;
+use appearance::render_appearance_tab;
 use general::{render_chat_tab, render_general_tab};
 use gpui::{
     AnimationExt, AnyElement, Context, FontWeight, SharedString, div, prelude::*, relative,
@@ -33,8 +35,33 @@ struct SearchEntry {
 const SETTINGS_INDEX: &[SearchEntry] = &[
     SearchEntry {
         tab: SettingsTab::General,
-        title: "Darstellung",
-        keywords: "theme dark light dunkel hell sprache language accent akzentfarbe farbe design appearance",
+        title: "Sprache & Region",
+        keywords: "sprache language deutsch english region",
+    },
+    SearchEntry {
+        tab: SettingsTab::Appearance,
+        title: "Farbschema & Paletten",
+        keywords: "theme system dark light dunkel hell palette nord catppuccin midnight mitternacht rose salbei forest farbe design aussehen appearance",
+    },
+    SearchEntry {
+        tab: SettingsTab::Appearance,
+        title: "Akzentfarbe",
+        keywords: "accent akzentfarbe hex farbe color indigo emerald cyan rose violet",
+    },
+    SearchEntry {
+        tab: SettingsTab::Appearance,
+        title: "Typografie, Schriftarten & Zoom",
+        keywords: "font schrift schriftart code monospace zoom skalierung scale größe text",
+    },
+    SearchEntry {
+        tab: SettingsTab::Appearance,
+        title: "Ecken, Dichte & Chat-Layout",
+        keywords: "ecken radius kantig weich rounded dichte kompakt spacious breite width bubble zeitstempel timestamps",
+    },
+    SearchEntry {
+        tab: SettingsTab::Appearance,
+        title: "Bewegung & Smooth Scroll",
+        keywords: "animation bewegung reduce motion smooth scroll sanftes scrollen mausrad",
     },
     SearchEntry {
         tab: SettingsTab::General,
@@ -96,6 +123,7 @@ const SETTINGS_INDEX: &[SearchEntry] = &[
 fn settings_tab_label(tab: SettingsTab, lang: crate::i18n::Lang) -> &'static str {
     match tab {
         SettingsTab::General => tr(lang, "Allgemein"),
+        SettingsTab::Appearance => tr(lang, "Aussehen"),
         SettingsTab::Chat => "Chat",
         SettingsTab::Providers => tr(lang, "Anbieter"),
         SettingsTab::Terminal => tr(lang, "Terminal"),
@@ -119,6 +147,7 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
             "sliders-horizontal",
             tr(lang, "Allgemein"),
         ),
+        (SettingsTab::Appearance, "palette", tr(lang, "Aussehen")),
         (SettingsTab::Chat, "message-circle", "Chat"),
         (SettingsTab::Providers, "plug", tr(lang, "Anbieter")),
         (
@@ -416,6 +445,9 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                         ("settings-tab-body", active_tab_idx),
                                         div().w_full().child(match active_tab {
                                             SettingsTab::General => render_general_tab(app, cx),
+                                            SettingsTab::Appearance => {
+                                                render_appearance_tab(app, cx)
+                                            }
                                             SettingsTab::Chat => render_chat_tab(app, cx),
                                             SettingsTab::Providers => render_providers_tab(app, cx),
                                             SettingsTab::Terminal => render_terminal_tab(app, cx),

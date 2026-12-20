@@ -188,7 +188,7 @@ impl QuorumTuiApp {
                 let sid = cmd["sessionId"].as_str().unwrap_or_default().to_owned();
                 let text = cmd["text"].as_str().unwrap_or_default().to_owned();
                 if !sid.is_empty() && !text.trim().is_empty() {
-                    self.send_to_session(&sid, text);
+                    self.send_to_session(&sid, &text);
                     self.push_remote_snapshot();
                 }
             }
@@ -378,8 +378,7 @@ impl QuorumTuiApp {
         self.remote_state
             .as_ref()
             .and_then(|s| s["sessions"].as_array())
-            .map(Vec::len)
-            .unwrap_or(0)
+            .map_or(0, Vec::len)
     }
 
     fn select_remote_cursor_session(&mut self) {

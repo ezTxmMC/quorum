@@ -124,9 +124,7 @@ impl RemoteClientController {
                 || entry.mode == request.mode
         });
         let host = SavedRemoteHost {
-            id: existing
-                .map(|e| e.id.clone())
-                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            id: existing.map_or_else(|| Uuid::new_v4().to_string(), |e| e.id.clone()),
             label: existing
                 .and_then(|e| e.host_name.clone())
                 .unwrap_or_else(|| mode_label(&request.mode)),
@@ -180,10 +178,10 @@ impl RemoteClientController {
     }
 
     pub fn send_command(&self, command: Value) {
-        self.send_payload(json!({
-            "type": "command",
-            "command": command,
-        }));
+        let mut payload = serde_json::Map::with_capacity(2);
+        payload.insert("type".to_owned(), Value::String("command".to_owned()));
+        payload.insert("command".to_owned(), command);
+        self.send_payload(Value::Object(payload));
     }
 
     pub fn upsert_saved_host(&mut self, host: SavedRemoteHost) {
@@ -372,8 +370,7 @@ fn handle_host_msg(
             host.last_connected_at = Some(
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0),
+                    .map_or(0, |d| d.as_millis() as u64),
             );
             let _ = events_tx.send(RemoteClientEvent::ProfileUpdated(host.clone()));
             let _ = events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Connected {

@@ -164,8 +164,7 @@ fn render_statusbar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &T
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| app.cwd.display().to_string());
+        .map_or_else(|| app.cwd.display().to_string(), ToOwned::to_owned);
     let cwd_short = truncate_display(&cwd_name, 26);
     let spans = vec![
         Span::styled(format!(" {cwd_short}"), Style::default().fg(theme.muted)),

@@ -1019,8 +1019,7 @@ pub fn all_models_for_provider_with_images(
 ) -> Vec<ModelInfo> {
     let detected = statuses
         .get(provider)
-        .map(|st| st.models.as_slice())
-        .unwrap_or(&[]);
+        .map_or(&[][..], |st| st.models.as_slice());
 
     // Matches shared/catalog.ts `modelChoices`:
     // Claude merges known list + detected; Kimi uses known list only if CLI returned none.

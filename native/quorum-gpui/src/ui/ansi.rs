@@ -1119,11 +1119,7 @@ fn parse_extended_color(rest: &[usize]) -> Option<(AnsiColor, usize)> {
 }
 
 fn row_to_trimmed_string(row: &[Cell]) -> String {
-    let end = row
-        .iter()
-        .rposition(|c| c.ch != ' ')
-        .map(|i| i + 1)
-        .unwrap_or(0);
+    let end = row.iter().rposition(|c| c.ch != ' ').map_or(0, |i| i + 1);
     row[..end].iter().map(|c| c.ch).collect()
 }
 
@@ -1161,8 +1157,7 @@ fn build_spans(row: &[Cell]) -> Vec<StyledSpan> {
     let end = row
         .iter()
         .rposition(|c| c.ch != ' ' || c.style.bg != AnsiColor::Default || c.style.inverse)
-        .map(|i| i + 1)
-        .unwrap_or(0);
+        .map_or(0, |i| i + 1);
     build_spans_slice(&row[..end])
 }
 

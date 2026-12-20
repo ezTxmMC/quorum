@@ -291,15 +291,13 @@ fn render_hero_welcome(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme:
 
     let provider_name = app
         .active_session()
-        .map(|s| provider_meta(&s.provider).name)
-        .unwrap_or("Claude Code");
+        .map_or("Claude Code", |s| provider_meta(&s.provider).name);
     let cwd_name = app
         .cwd
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| app.cwd.display().to_string());
+        .map_or_else(|| app.cwd.display().to_string(), ToOwned::to_owned);
     let mode_status = if app.backend.has_service() {
         format!("{provider_name} · {cwd_name}")
     } else {
@@ -572,10 +570,7 @@ fn render_message_blocks(
 
     if let Some(usage) = &msg.usage {
         let total = usage.input_tokens + usage.output_tokens;
-        let cost = usage
-            .cost_usd
-            .map(|c| format!(" · ${c:.4}"))
-            .unwrap_or_default();
+        let cost = usage.cost_usd.map_or_default(|c| format!(" · ${c:.4}"));
         if total > 0 || !cost.is_empty() {
             out.push(Line::from(Span::styled(
                 format!(

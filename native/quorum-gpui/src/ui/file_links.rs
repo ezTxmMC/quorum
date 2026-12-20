@@ -369,8 +369,7 @@ pub fn basename_for_path(path: &str) -> String {
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| path.to_owned())
+        .map_or_else(|| path.to_owned(), ToOwned::to_owned)
 }
 
 pub fn display_label_for_file_link(

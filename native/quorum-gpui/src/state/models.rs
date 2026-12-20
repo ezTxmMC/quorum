@@ -348,6 +348,33 @@ where
         .collect())
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearanceSettings {
+    #[serde(default)]
+    pub palette: Option<String>,
+    #[serde(default)]
+    pub corner_radius: Option<String>,
+    #[serde(default)]
+    pub density: Option<String>,
+    #[serde(default)]
+    pub chat_width: Option<String>,
+    #[serde(default)]
+    pub font_family: Option<String>,
+    #[serde(default)]
+    pub code_font_family: Option<String>,
+    #[serde(default)]
+    pub chat_font_size: Option<f32>,
+    #[serde(default)]
+    pub accent_user_bubbles: Option<bool>,
+    #[serde(default)]
+    pub show_timestamps: Option<bool>,
+    #[serde(default)]
+    pub reduce_motion: Option<bool>,
+    #[serde(default)]
+    pub smooth_scroll: Option<bool>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -429,6 +456,8 @@ pub struct Settings {
     pub remote: RemoteSettings,
     #[serde(default)]
     pub terminal: TerminalSettings,
+    #[serde(default)]
+    pub appearance: AppearanceSettings,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
@@ -478,6 +507,7 @@ impl Default for Settings {
             chat_list: ChatListSettings::default(),
             remote: RemoteSettings::default(),
             terminal: TerminalSettings::default(),
+            appearance: AppearanceSettings::default(),
             extra: HashMap::new(),
         }
     }

@@ -81,8 +81,7 @@ impl ProfileHandle {
         if fs::create_dir_all(&dir).is_ok() {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
+                .map_or(0, |d| d.as_millis());
             let name = format!("{now_ms}-{}-{}.json", std::process::id(), session.id);
             let tmp = dir.join(format!(".{name}"));
             let target = dir.join(name);
@@ -141,7 +140,7 @@ pub fn list_directory_native(dir: &Path) -> Vec<FsEntry> {
         if name.starts_with('.') && name != ".env" && name != ".gitignore" {
             continue;
         }
-        let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let is_dir = item.file_type().is_ok_and(|t| t.is_dir());
         entries.push(FsEntry { name, is_dir });
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
@@ -205,30 +204,23 @@ pub fn list_plans_native(workspace_filter: Option<&str>) -> Vec<PlanItem> {
     list.into_iter()
         .filter(|summary| workspace_filter.is_none_or(|wf| summary.root == wf))
         .map(|summary| {
-            let (goal, steps) = store
-                .get(&summary.id)
-                .ok()
-                .map(|plan| {
-                    let goal = plan.definition["goal"]
-                        .as_str()
-                        .or_else(|| plan.definition["objective"].as_str())
-                        .unwrap_or_default()
-                        .to_owned();
-                    let steps = plan.definition["steps"]
-                        .as_array()
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|s| {
-                                    let id = s["id"].as_str().unwrap_or("-");
-                                    let title = s["title"].as_str()?;
-                                    Some(format!("[{id}] {title}"))
-                                })
-                                .collect()
+            let (goal, steps) = store.get(&summary.id).ok().map_or_default(|plan| {
+                let goal = plan.definition["goal"]
+                    .as_str()
+                    .or_else(|| plan.definition["objective"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let steps = plan.definition["steps"].as_array().map_or_default(|arr| {
+                    arr.iter()
+                        .filter_map(|s| {
+                            let id = s["id"].as_str().unwrap_or("-");
+                            let title = s["title"].as_str()?;
+                            Some(format!("[{id}] {title}"))
                         })
-                        .unwrap_or_default();
-                    (goal, steps)
-                })
-                .unwrap_or_default();
+                        .collect()
+                });
+                (goal, steps)
+            });
             PlanItem {
                 id: summary.id,
                 title: summary.title,

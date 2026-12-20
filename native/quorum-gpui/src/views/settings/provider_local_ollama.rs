@@ -193,7 +193,7 @@ pub(super) fn render_ollama_manage_section(
                         .unwrap_or("model")
                         .to_owned();
                     let loaded = m["loaded"].as_bool().unwrap_or(false);
-                    let size_mb = m["size"].as_u64().map(|b| b / (1024 * 1024)).unwrap_or(0);
+                    let size_mb = m["size"].as_u64().map_or(0, |b| b / (1024 * 1024));
                     let size_lbl = if size_mb >= 1024 {
                         format!("{:.1} GB", size_mb as f64 / 1024.0)
                     } else if size_mb > 0 {

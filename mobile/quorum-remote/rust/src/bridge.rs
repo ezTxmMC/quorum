@@ -31,8 +31,7 @@ impl BridgeHandle {
 fn generate_secret() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos());
     let pid = u128::from(std::process::id());
     format!("{:032x}", nanos ^ (pid << 64) ^ 0x9e37_79b9_7f4a_7c15)
 }
@@ -235,7 +234,7 @@ async fn handle_http(mut stream: TcpStream, engine: Arc<RemoteEngine>, secret: A
                         "400 Bad Request",
                         &json!({ "ok": false, "error": error }),
                     )
-                    .await
+                    .await;
                 }
             },
             Err(error) => {
@@ -244,7 +243,7 @@ async fn handle_http(mut stream: TcpStream, engine: Arc<RemoteEngine>, secret: A
                     "400 Bad Request",
                     &json!({ "ok": false, "error": error.to_string() }),
                 )
-                .await
+                .await;
             }
         },
         ("POST", "/api/disconnect") => {
@@ -288,7 +287,7 @@ async fn handle_http(mut stream: TcpStream, engine: Arc<RemoteEngine>, secret: A
                     "200 OK",
                     &json!({ "ok": true, "fileName": file_name }),
                 )
-                .await
+                .await;
             }
             Err(error) => {
                 write_json(
@@ -296,7 +295,7 @@ async fn handle_http(mut stream: TcpStream, engine: Arc<RemoteEngine>, secret: A
                     "400 Bad Request",
                     &json!({ "ok": false, "error": error }),
                 )
-                .await
+                .await;
             }
         },
         ("POST", "/api/select") => {
@@ -320,7 +319,7 @@ async fn handle_http(mut stream: TcpStream, engine: Arc<RemoteEngine>, secret: A
                         "400 Bad Request",
                         &json!({ "ok": false, "error": error }),
                     )
-                    .await
+                    .await;
                 }
             }
         }
@@ -333,7 +332,7 @@ async fn handle_http(mut stream: TcpStream, engine: Arc<RemoteEngine>, secret: A
                         "400 Bad Request",
                         &json!({ "ok": false, "error": error }),
                     )
-                    .await
+                    .await;
                 }
             },
             Err(error) => {
@@ -342,7 +341,7 @@ async fn handle_http(mut stream: TcpStream, engine: Arc<RemoteEngine>, secret: A
                     "400 Bad Request",
                     &json!({ "ok": false, "error": error.to_string() }),
                 )
-                .await
+                .await;
             }
         },
         _ => write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found").await,

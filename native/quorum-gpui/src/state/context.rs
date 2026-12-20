@@ -1,9 +1,7 @@
 use crate::state::catalog::is_provider_enabled;
 use crate::state::models::{
-    Block, ChatLimit, ChatSession, FallbackModel, HandoffInfo, Message, ModeSetting,
-    ProviderOptions, Settings,
+    Block, ChatSession, FallbackModel, HandoffInfo, Message, ModeSetting, ProviderOptions, Settings,
 };
-use crate::state::usage::ActiveMeter;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -113,10 +111,7 @@ pub fn switch_chat_mode(
         .map(|r| r.provider.clone())
         .unwrap_or(prev_provider);
     let mut options = mode_options(
-        remembered
-            .as_ref()
-            .map(|r| &r.options)
-            .unwrap_or(&prev_options),
+        remembered.as_ref().map_or(&prev_options, |r| &r.options),
         next_mode,
     );
 
@@ -150,29 +145,6 @@ pub fn effective_fallbacks(session: &ChatSession, settings: &Settings) -> Vec<Fa
         .filter(|entry| is_provider_enabled(&entry.provider, &settings.disabled_providers))
         .cloned()
         .collect()
-}
-
-pub fn limit_usage_percent(limit: &ChatLimit, meters: &[ActiveMeter]) -> Option<f64> {
-    let want_weekly = limit.window == "weekly";
-    let want_any = limit.window == "any";
-    meters
-        .iter()
-        .filter(|m| {
-            if m.expired || !m.used.is_finite() {
-                return false;
-            }
-            if want_any {
-                return true;
-            }
-            let lower = m.label.to_ascii_lowercase();
-            let is_weekly = lower.contains("week")
-                || lower.contains("woche")
-                || lower.contains("7d")
-                || lower.contains("7 d");
-            is_weekly == want_weekly
-        })
-        .map(|m| m.used)
-        .reduce(f64::max)
 }
 
 pub fn is_usage_limit_error(error: &str) -> bool {
@@ -882,8 +854,7 @@ pub fn current_live_activity(blocks: &[Block]) -> LiveActivity {
     let active_step_title = extract_latest_checklist(blocks)
         .into_iter()
         .find(|s| s.status == ChecklistStatus::InProgress)
-        .map(|s| s.title)
-        .unwrap_or_default();
+        .map_or_default(|s| s.title);
 
     match blocks.last() {
         Some(Block::Thinking { .. }) => LiveActivity {

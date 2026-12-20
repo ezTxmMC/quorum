@@ -198,19 +198,16 @@ impl QuorumApp {
             else {
                 return;
             };
-            let files: Vec<String> = val
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| {
-                            v.as_str()
-                                .or_else(|| v["path"].as_str())
-                                .map(ToOwned::to_owned)
-                        })
-                        .take(10)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let files: Vec<String> = val.as_array().map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|v| {
+                        v.as_str()
+                            .or_else(|| v["path"].as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                    .take(10)
+                    .collect()
+            });
             let _ = this.update(cx, |app, cx| {
                 if app.composer_at_open && app.composer_at_query == expected_query {
                     app.composer_at_files = files;
@@ -494,7 +491,7 @@ impl QuorumApp {
         });
     }
 
-    pub fn apply_at_suggestion(&mut self, file: String, cx: &mut Context<Self>) {
+    pub fn apply_at_suggestion(&mut self, file: &str, cx: &mut Context<Self>) {
         self.composer_at_open = false;
         self.composer_at_idx = 0;
         self.composer_at_query.clear();
@@ -519,7 +516,7 @@ impl QuorumApp {
     ) {
         let weak = cx.entity().downgrade();
         window.defer(cx, move |_win, cx| {
-            let _ = weak.update(cx, |app, cx| app.apply_at_suggestion(file, cx));
+            let _ = weak.update(cx, |app, cx| app.apply_at_suggestion(&file, cx));
         });
     }
 
@@ -595,7 +592,7 @@ impl QuorumApp {
                         let attached = std::mem::take(&mut self.attachments);
                         self.start_goal_in_session(
                             &sid,
-                            objective,
+                            &objective,
                             max_iterations,
                             verify_cmd,
                             attached,
@@ -613,15 +610,17 @@ impl QuorumApp {
                             .store
                             .active_session()
                             .and_then(|s| s.goal.as_ref())
-                            .map(|g| {
-                                format!(
-                                    "Ziel ({}, {}): {}",
-                                    g.status.label_de(),
-                                    g.format_progress(),
-                                    g.objective
-                                )
-                            })
-                            .unwrap_or_else(|| "Kein Ziel in diesem Chat aktiv.".to_owned());
+                            .map_or_else(
+                                || "Kein Ziel in diesem Chat aktiv.".to_owned(),
+                                |g| {
+                                    format!(
+                                        "Ziel ({}, {}): {}",
+                                        g.status.label_de(),
+                                        g.format_progress(),
+                                        g.objective
+                                    )
+                                },
+                            );
                         self.set_toast_tone(msg, ToastTone::Info, cx);
                     }
                     quorum_core::goal::GoalCommand::Usage => {
@@ -635,16 +634,12 @@ impl QuorumApp {
                 Some(true)
             }
             "/new" => {
-                let (cwd, prov) = self
-                    .store
-                    .active_session()
-                    .map(|s| {
-                        (
-                            (!s.cwd.is_empty()).then(|| s.cwd.clone()),
-                            Some(s.provider.clone()),
-                        )
-                    })
-                    .unwrap_or((None, None));
+                let (cwd, prov) = self.store.active_session().map_or((None, None), |s| {
+                    (
+                        (!s.cwd.is_empty()).then(|| s.cwd.clone()),
+                        Some(s.provider.clone()),
+                    )
+                });
                 self.new_chat(cwd, prov, cx);
                 Some(true)
             }
@@ -832,11 +827,10 @@ impl QuorumApp {
                     return Some(true);
                 }
                 let q = rest_raw.to_ascii_lowercase();
-                let active_prov = self
-                    .store
-                    .active_session()
-                    .map(|s| s.provider.clone())
-                    .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
+                let active_prov = self.store.active_session().map_or_else(
+                    || self.store.data.settings.default_provider.clone(),
+                    |s| s.provider.clone(),
+                );
                 let mut search_order = vec![active_prov.clone()];
                 for pid in enabled_providers(
                     &self.store.data.settings.provider_order,
@@ -886,6 +880,7 @@ impl QuorumApp {
             }
             "/settings" => {
                 let tab = match arg.to_ascii_lowercase().as_str() {
+                    "appearance" | "aussehen" | "theme" | "design" => SettingsTab::Appearance,
                     "chat" | "prompt" => SettingsTab::Chat,
                     "providers" | "anbieter" => SettingsTab::Providers,
                     "terminal" => SettingsTab::Terminal,
@@ -952,25 +947,21 @@ impl QuorumApp {
                     self.set_toast_tone("Effort auf Auto gesetzt.", ToastTone::Ok, cx);
                     return Some(true);
                 }
-                let allowed = self
-                    .store
-                    .active_session()
-                    .map(|s| {
-                        let custom = self
-                            .store
-                            .data
-                            .settings
-                            .custom_models
-                            .get(&s.provider)
-                            .map(Vec::as_slice);
-                        let info = s.options.model.as_deref().and_then(|mid| {
-                            all_models_for_provider(&s.provider, &self.store.statuses, custom)
-                                .into_iter()
-                                .find(|m| m.id == mid)
-                        });
-                        model_efforts(&s.provider, info.as_ref())
-                    })
-                    .unwrap_or_default();
+                let allowed = self.store.active_session().map_or_default(|s| {
+                    let custom = self
+                        .store
+                        .data
+                        .settings
+                        .custom_models
+                        .get(&s.provider)
+                        .map(Vec::as_slice);
+                    let info = s.options.model.as_deref().and_then(|mid| {
+                        all_models_for_provider(&s.provider, &self.store.statuses, custom)
+                            .into_iter()
+                            .find(|m| m.id == mid)
+                    });
+                    model_efforts(&s.provider, info.as_ref())
+                });
                 if !allowed.is_empty() && !allowed.iter().any(|e| e.eq_ignore_ascii_case(&val)) {
                     self.set_toast_tone(
                         format!(
@@ -994,7 +985,7 @@ impl QuorumApp {
             }
             "/compact" => {
                 if let Some(sid) = self.store.active_session_id.clone() {
-                    let focus = (!rest_raw.is_empty()).then(|| rest_raw.to_owned());
+                    let focus = (!rest_raw.is_empty()).then_some(rest_raw);
                     let _ = self.compact_chat_with_focus(&sid, focus, true, cx);
                 }
                 Some(true)

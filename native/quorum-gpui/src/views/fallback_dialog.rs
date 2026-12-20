@@ -559,8 +559,8 @@ pub fn render_fallback_dialog(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                                                         .gap(em(4.0))
                                                         .children([
                                                             ("any", "Beliebig", lim_win_any),
-                                                            ("short", "Kurzzeit", lim_win_short),
-                                                            ("weekly", "Wöchentlich", lim_win_weekly),
+                                                            ("short", "Kurzzeit (5h)", lim_win_short),
+                                                            ("weekly", "Woche / Monat", lim_win_weekly),
                                                         ]
                                                         .into_iter()
                                                         .map(|(wid, lbl, mut next)| {

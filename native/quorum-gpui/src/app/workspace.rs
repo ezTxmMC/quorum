@@ -531,11 +531,11 @@ impl QuorumApp {
             .map(|s| s.cwd.clone())
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
-        self.export_workspace_zip_for_cwd(cwd, cx);
+        self.export_workspace_zip_for_cwd(&cwd, cx);
     }
 
-    pub fn export_workspace_zip_for_cwd(&mut self, cwd: String, cx: &mut Context<Self>) {
-        let workspace = PathBuf::from(&cwd);
+    pub fn export_workspace_zip_for_cwd(&mut self, cwd: &str, cx: &mut Context<Self>) {
+        let workspace = PathBuf::from(cwd);
         if !workspace.is_dir() {
             self.set_toast_tone("Kein gültiger Projektordner aktiv.", ToastTone::Warn, cx);
             return;
@@ -1233,7 +1233,7 @@ impl QuorumApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => app.set_toast_tone("Workflow gelöscht.", ToastTone::Info, cx),
                 Err(err) => {
-                    app.set_toast_tone(format!("Workflow-Löschen: {err}"), ToastTone::Bad, cx)
+                    app.set_toast_tone(format!("Workflow-Löschen: {err}"), ToastTone::Bad, cx);
                 }
             });
         })
@@ -1397,7 +1397,7 @@ impl QuorumApp {
                         }
                     }
                     Err(err) => {
-                        app.set_toast_tone(format!("Setup-Fehler: {err}"), ToastTone::Bad, cx)
+                        app.set_toast_tone(format!("Setup-Fehler: {err}"), ToastTone::Bad, cx);
                     }
                 }
             });
@@ -1620,7 +1620,7 @@ impl QuorumApp {
         .detach();
     }
 
-    pub fn patch_local_model_config(&mut self, id: &str, patch: Value, cx: &mut Context<Self>) {
+    pub fn patch_local_model_config(&mut self, id: &str, patch: &Value, cx: &mut Context<Self>) {
         let mid = id.to_owned();
         let mut merged = self
             .local_models
@@ -1839,18 +1839,15 @@ fn build_threed_detail(id: &str, val: &Value, workfiles_val: &Value) -> ThreeDDe
         .and_then(|m| Backend::compile_3d_in_process(m).ok())
         .map(Arc::new);
 
-    let renders: Vec<String> = val["renders"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|r| {
-                    r.as_str()
-                        .or_else(|| r["path"].as_str())
-                        .map(ToOwned::to_owned)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let renders: Vec<String> = val["renders"].as_array().map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|r| {
+                r.as_str()
+                    .or_else(|| r["path"].as_str())
+                    .map(ToOwned::to_owned)
+            })
+            .collect()
+    });
 
     let render_path = renders
         .iter()
@@ -1858,23 +1855,20 @@ fn build_threed_detail(id: &str, val: &Value, workfiles_val: &Value) -> ThreeDDe
         .or_else(|| renders.first())
         .cloned();
 
-    let files: Vec<ThreeDWorkfile> = workfiles_val
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|w| {
-                    Some(ThreeDWorkfile {
-                        id: w["id"].as_str().unwrap_or_default().to_owned(),
-                        name: w["name"].as_str()?.to_owned(),
-                        path: w["path"].as_str()?.to_owned(),
-                        kind: w["type"].as_str().unwrap_or("file").to_owned(),
-                        format: w["format"].as_str().map(ToOwned::to_owned),
-                        size: w["size"].as_u64().unwrap_or(0),
-                    })
+    let files: Vec<ThreeDWorkfile> = workfiles_val.as_array().map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|w| {
+                Some(ThreeDWorkfile {
+                    id: w["id"].as_str().unwrap_or_default().to_owned(),
+                    name: w["name"].as_str()?.to_owned(),
+                    path: w["path"].as_str()?.to_owned(),
+                    kind: w["type"].as_str().unwrap_or("file").to_owned(),
+                    format: w["format"].as_str().map(ToOwned::to_owned),
+                    size: w["size"].as_u64().unwrap_or(0),
                 })
-                .collect()
-        })
-        .unwrap_or_default();
+            })
+            .collect()
+    });
 
     let dir = files
         .iter()
@@ -1897,52 +1891,45 @@ fn build_threed_detail(id: &str, val: &Value, workfiles_val: &Value) -> ThreeDDe
         .filter(|p| p.is_file())
         .and_then(|p| p.to_str().map(ToOwned::to_owned));
 
-    let textures: Vec<ThreeDTexture> = val["model"]["textures"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    let name = t["name"].as_str().unwrap_or("Textur").to_owned();
-                    let width = t["width"]
-                        .as_u64()
-                        .or_else(|| t["uv_width"].as_u64())
-                        .map(|v| v as u32);
-                    let height = t["height"]
-                        .as_u64()
-                        .or_else(|| t["uv_height"].as_u64())
-                        .map(|v| v as u32);
-                    let preview_path = t["source"]
-                        .as_str()
-                        .and_then(|src| materialize_data_url_png(id, i, src))
-                        .or_else(|| if i == 0 { palette_file.clone() } else { None });
-                    ThreeDTexture {
-                        name,
-                        width,
-                        height,
-                        preview_path,
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let textures: Vec<ThreeDTexture> = val["model"]["textures"].as_array().map_or_default(|arr| {
+        arr.iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let name = t["name"].as_str().unwrap_or("Textur").to_owned();
+                let width = t["width"]
+                    .as_u64()
+                    .or_else(|| t["uv_width"].as_u64())
+                    .map(|v| v as u32);
+                let height = t["height"]
+                    .as_u64()
+                    .or_else(|| t["uv_height"].as_u64())
+                    .map(|v| v as u32);
+                let preview_path = t["source"]
+                    .as_str()
+                    .and_then(|src| materialize_data_url_png(id, i, src))
+                    .or_else(|| if i == 0 { palette_file.clone() } else { None });
+                ThreeDTexture {
+                    name,
+                    width,
+                    height,
+                    preview_path,
+                }
+            })
+            .collect()
+    });
 
-    let animations: Vec<ThreeDAnimation> = val["animationPreviews"]
-        .as_array()
-        .map(|arr| {
+    let animations: Vec<ThreeDAnimation> =
+        val["animationPreviews"].as_array().map_or_default(|arr| {
             arr.iter()
                 .filter_map(|a| {
                     let name = a["name"].as_str()?.to_owned();
                     let length = a["length"].as_f64().unwrap_or(0.0);
                     let loop_mode = a["loop"].as_str().unwrap_or("loop").to_owned();
-                    let frames = a["frames"]
-                        .as_array()
-                        .map(|f| {
-                            f.iter()
-                                .filter_map(|x| x.as_str().map(ToOwned::to_owned))
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let frames = a["frames"].as_array().map_or_default(|f| {
+                        f.iter()
+                            .filter_map(|x| x.as_str().map(ToOwned::to_owned))
+                            .collect()
+                    });
                     Some(ThreeDAnimation {
                         name,
                         length,
@@ -1951,27 +1938,23 @@ fn build_threed_detail(id: &str, val: &Value, workfiles_val: &Value) -> ThreeDDe
                     })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
-    let history: Vec<ThreeDHistoryEntry> = val["history"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|h| {
-                    if let Some(s) = h.as_str() {
-                        return Some(ThreeDHistoryEntry {
-                            file: s.to_owned(),
-                            at: 0,
-                        });
-                    }
-                    let file = h["file"].as_str()?.to_owned();
-                    let at = h["at"].as_u64().unwrap_or(0);
-                    Some(ThreeDHistoryEntry { file, at })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let history: Vec<ThreeDHistoryEntry> = val["history"].as_array().map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|h| {
+                if let Some(s) = h.as_str() {
+                    return Some(ThreeDHistoryEntry {
+                        file: s.to_owned(),
+                        at: 0,
+                    });
+                }
+                let file = h["file"].as_str()?.to_owned();
+                let at = h["at"].as_u64().unwrap_or(0);
+                Some(ThreeDHistoryEntry { file, at })
+            })
+            .collect()
+    });
 
     ThreeDDetail {
         id: id.to_owned(),

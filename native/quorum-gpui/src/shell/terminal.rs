@@ -88,9 +88,10 @@ pub fn render_terminal_drawer(
     let active_exited = active_tab.is_some_and(|t| t.exited);
     let active_exit_code = active_tab.and_then(|t| t.exit_code);
     let focused = app.terminal_focus.is_focused(window);
-    let lines: Arc<Vec<StyledLine>> = active_tab
-        .map(|tab| tab.buffer.visible_lines_cached(max_visible))
-        .unwrap_or_else(|| Arc::new(Vec::new()));
+    let lines: Arc<Vec<StyledLine>> = active_tab.map_or_else(
+        || Arc::new(Vec::new()),
+        |tab| tab.buffer.visible_lines_cached(max_visible),
+    );
 
     let measurer = build_grid_measurer(
         font.clone(),
@@ -643,8 +644,7 @@ pub(super) fn build_grid_measurer(
             let cell_w = window
                 .text_system()
                 .advance(font_id, font_px, 'M')
-                .map(|sz| f32::from(sz.width))
-                .unwrap_or(font_size * scale * 0.6)
+                .map_or(font_size * scale * 0.6, |sz| f32::from(sz.width))
                 .max(4.0);
             let cell_h = (font_size * line_height * scale).max(8.0);
             let pad_x = 18.0 * scale;

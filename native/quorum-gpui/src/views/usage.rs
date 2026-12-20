@@ -92,7 +92,11 @@ fn memoized_usage_data(app: &QuorumApp, now: u64) -> Rc<UsageMemoValue> {
         .usage_month
         .as_deref()
         .filter(|m| months.iter().any(|item| item == m))
-        .unwrap_or_else(|| months.first().map(String::as_str).unwrap_or(&current_month))
+        .unwrap_or_else(|| {
+            months
+                .first()
+                .map_or(current_month.as_str(), String::as_str)
+        })
         .to_owned();
 
     let all_stats = aggregate_by_provider(&entries, None, None);
@@ -251,51 +255,6 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             "codex" => render_codex_limits_card(app, now),
             other => render_cli_limits_card(app, other, cx),
         }))
-        .when(app.store.is_provider_enabled("kimi"), |col| {
-            let kimi_14d: u64 = memo
-                .daily
-                .iter()
-                .map(|d| d.by_provider.get("kimi").copied().unwrap_or(0))
-                .sum();
-            let kimi_today = memo
-                .daily
-                .last()
-                .and_then(|d| d.by_provider.get("kimi").copied())
-                .unwrap_or(0);
-            col.child(
-                section_card(theme).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(em(8.0))
-                                .child(provider_dot("kimi", 8.0))
-                                .child(
-                                    div()
-                                        .text_size(em(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child("Kimi Code – Lokaler 14-Tage-Verbrauch"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .font_family("JetBrains Mono")
-                                .text_size(em(12.0))
-                                .text_color(theme.muted)
-                                .child(SharedString::from(format!(
-                                    "Heute: {} · 14 Tage: {} Token",
-                                    fmt_compact_tokens(kimi_today),
-                                    fmt_compact_tokens(kimi_14d)
-                                ))),
-                        ),
-                ),
-            )
-        })
         .child(render_daily_stacked_chart(
             theme,
             &memo.daily,
@@ -515,16 +474,9 @@ fn render_cli_limits_card(
     let busy = app.store.cli_usage_busy.contains(provider);
     let show_raw = app.usage_raw_open.contains(provider);
     let show_remaining = !matches!(provider, "claude" | "kimi");
-    let installed = app
-        .store
-        .statuses
-        .get(provider)
-        .map(|s| s.installed)
-        .unwrap_or(true);
+    let installed = app.store.statuses.get(provider).is_none_or(|s| s.installed);
 
-    let filtered_meters = res
-        .map(|r| quota_meters(provider, &r.meters))
-        .unwrap_or_default();
+    let filtered_meters = res.map_or_default(|r| quota_meters(provider, &r.meters));
 
     let mut group_order: Vec<String> = Vec::new();
     let mut grouped: HashMap<String, Vec<UsageMeter>> = HashMap::new();
@@ -695,8 +647,7 @@ fn render_cli_limits_card(
             let suffix = r
                 .partial_until
                 .as_deref()
-                .map(|u| format!(" (gedrosselt bis {u})"))
-                .unwrap_or_default();
+                .map_or_default(|u| format!(" (gedrosselt bis {u})"));
             card.child(
                 div()
                     .px(em(10.0))
@@ -992,6 +943,7 @@ fn render_provider_summary_grid(
         .into_any_element()
 }
 
+#[derive(Clone, Copy)]
 struct HubUsageTableProps<'a> {
     providers: &'a [&'static str],
     months: &'a [String],

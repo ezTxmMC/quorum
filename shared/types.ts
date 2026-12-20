@@ -341,6 +341,20 @@ export interface ChatListSettings {
   sortOrder?: ChatSortOrder;
 }
 
+export interface AppearanceSettings {
+  palette?: 'quorum' | 'midnight' | 'nord' | 'catppuccin' | 'rose' | 'forest';
+  cornerRadius?: 'sharp' | 'default' | 'rounded';
+  density?: 'compact' | 'default' | 'spacious';
+  chatWidth?: 'narrow' | 'default' | 'wide' | 'full';
+  fontFamily?: string;
+  codeFontFamily?: string;
+  chatFontSize?: number;
+  accentUserBubbles?: boolean;
+  showTimestamps?: boolean;
+  reduceMotion?: boolean;
+  smoothScroll?: boolean;
+}
+
 export interface Settings {
   /** Eigene ACP-Agenten (zusätzlich zu den Vorlagen in shared/acp.ts). */
   acpAgents?: import('./acp').AcpAgent[];
@@ -372,12 +386,13 @@ export interface Settings {
   /** Globaler Hotkey für das Schnell-Prompt-Fenster (Electron-Accelerator). */
   quickHotkey: string;
   dock: DockState;
-  theme: 'dark' | 'light';
+  theme: 'dark' | 'light' | 'system';
   language: 'de' | 'en';
   /** GPU-/Hardwarebeschleunigung für Oberfläche, 3D-Ansicht und Terminal (Standard: an, wirkt ab Neustart). */
   hardwareAcceleration?: boolean;
   autoImport: boolean;
   accent: string;
+  appearance?: AppearanceSettings;
   defaultProvider: ProviderId;
   defaultCwd: string;
   /** Globaler System-Prompt, der automatisch allen Chats und Anbietern vorangestellt wird. */

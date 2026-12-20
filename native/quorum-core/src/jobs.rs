@@ -136,8 +136,7 @@ impl Runtime {
     fn sessions(&self) -> &[Value] {
         self.profile.data["sessions"]
             .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn snapshot(&self) -> io::Result<Snapshot> {
@@ -294,8 +293,7 @@ impl Runtime {
             session["title"] = json!(if prompt.trim().is_empty() {
                 files
                     .first()
-                    .map(|file| file.name.clone())
-                    .unwrap_or_else(|| "Neuer Chat".into())
+                    .map_or_else(|| "Neuer Chat".into(), |file| file.name.clone())
             } else {
                 prompt.chars().take(60).collect::<String>()
             });

@@ -125,7 +125,7 @@ impl Rpc {
                     if !message["id"].is_null() {
                         let response = match method {
                             "workspace/configuration" => {
-                                json!({"result":message["params"]["items"].as_array().map(|items|vec![Value::Null;items.len().min(100)]).unwrap_or_default()})
+                                json!({"result":message["params"]["items"].as_array().map_or_default(|items|vec![Value::Null;items.len().min(100)])})
                             }
                             "workspace/workspaceFolders" => {
                                 json!({"result":[{"uri":root_uri,"name":"Quorum"}]})
@@ -196,10 +196,10 @@ impl Rpc {
             .try_send(value)
             .map_err(|_| io::Error::other("LSP ist nicht verfügbar oder beschäftigt"))
     }
-    pub fn notify(&self, method: &str, params: Value) -> io::Result<()> {
+    pub fn notify(&self, method: &str, params: &Value) -> io::Result<()> {
         self.enqueue(json!({"jsonrpc":"2.0","method":method,"params":params}))
     }
-    pub fn request(&mut self, method: &str, params: Value) -> io::Result<Value> {
+    pub fn request(&mut self, method: &str, params: &Value) -> io::Result<Value> {
         self.next += 1;
         let id = self.next;
         let (sender, receiver) = mpsc::channel();
@@ -218,7 +218,7 @@ impl Rpc {
             pending.remove(&id);
         }
         if result.is_err() {
-            let _ = self.notify("$/cancelRequest", json!({"id":id}));
+            let _ = self.notify("$/cancelRequest", &json!({"id":id}));
         }
         result
     }

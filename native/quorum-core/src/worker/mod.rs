@@ -149,8 +149,7 @@ pub fn run() -> io::Result<()> {
         }
         let errors = error_tail
             .lock()
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
+            .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
         let ok = status.success() && !cancelled && !failed;
         let error = if cancelled {
             "Abgebrochen".to_owned()

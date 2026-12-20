@@ -5,15 +5,17 @@ use crate::state::{
         PROVIDER_ORDER, canonical_model, default_options_for_provider, ordered_providers,
         provider_meta,
     },
-    models::{AcpAgent, ApiConnection, ProviderOptions, ProviderStatus, UsageReport},
+    models::{
+        AcpAgent, ApiConnection, AppearanceSettings, ProviderOptions, ProviderStatus, UsageReport,
+    },
     queue::event_channel,
     store::{SettingsTab, ToastTone, now_ms},
     usage::{merge_known_meters, run_cli_usage_probe_blocking},
 };
-use crate::theme::{Theme, ThemeMode};
+use crate::theme::{DEFAULT_ACCENT_HEX, Theme, normalize_hex_color, resolve_theme_mode};
 use crate::ui::ansi::AnsiTerminalBuffer;
 use crate::ui::text_input::TextInput;
-use gpui::{Context, Entity, PathPromptOptions};
+use gpui::{Context, Entity, PathPromptOptions, WindowAppearance};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -218,27 +220,109 @@ impl QuorumApp {
         cx.notify();
     }
 
-    pub fn set_theme_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
-        self.store.data.settings.theme = mode.to_owned();
-        self.store.mark_settings_dirty();
-        let tm = if mode == "light" {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
-        self.theme = Theme::build(tm, &self.store.data.settings.accent);
+    pub fn rebuild_theme(&mut self, cx: &mut Context<Self>) {
+        let theme_choice = self
+            .cli_theme_override
+            .as_deref()
+            .unwrap_or(&self.store.data.settings.theme);
+        let mode = resolve_theme_mode(theme_choice, self.system_appearance);
+        self.theme = Theme::from_appearance(
+            mode,
+            &self.store.data.settings.accent,
+            &self.store.data.settings.appearance,
+        );
+        crate::ui::motion::set_reduce_motion(
+            self.store
+                .data
+                .settings
+                .appearance
+                .reduce_motion
+                .unwrap_or(false),
+        );
+        crate::ui::motion::set_smooth_scroll_enabled(
+            self.store
+                .data
+                .settings
+                .appearance
+                .smooth_scroll
+                .unwrap_or(true),
+        );
         self.propagate_theme_to_inputs(cx);
         self.broadcast_popout_terminal_style();
         cx.notify();
     }
 
-    pub fn set_accent(&mut self, hex: &str, cx: &mut Context<Self>) {
-        self.store.data.settings.accent = hex.to_owned();
+    pub fn on_system_appearance_changed(
+        &mut self,
+        appearance: WindowAppearance,
+        cx: &mut Context<Self>,
+    ) {
+        if self.system_appearance == appearance {
+            return;
+        }
+        self.system_appearance = appearance;
+        let theme_choice = self
+            .cli_theme_override
+            .as_deref()
+            .unwrap_or(&self.store.data.settings.theme);
+        if theme_choice.eq_ignore_ascii_case("system") {
+            self.rebuild_theme(cx);
+        }
+    }
+
+    pub fn set_theme_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+            "light" => "light",
+            "system" => "system",
+            _ => "dark",
+        };
+        self.store.data.settings.theme = normalized.to_owned();
         self.store.mark_settings_dirty();
-        self.theme = Theme::build(self.theme.mode, hex);
-        self.propagate_theme_to_inputs(cx);
-        self.broadcast_popout_terminal_style();
+        self.rebuild_theme(cx);
+    }
+
+    pub fn set_accent(&mut self, hex: &str, cx: &mut Context<Self>) {
+        let normalized = normalize_hex_color(hex).unwrap_or_else(|| DEFAULT_ACCENT_HEX.to_owned());
+        self.store.data.settings.accent = normalized.clone();
+        self.appearance_accent_input
+            .update(cx, |input, cx| input.set_text(normalized, cx));
+        self.store.mark_settings_dirty();
+        self.rebuild_theme(cx);
+    }
+
+    pub fn set_ui_zoom(&mut self, zoom: f32, show_toast: bool, cx: &mut Context<Self>) {
+        let clamped = ((zoom * 100.0).round() / 100.0).clamp(0.75, 1.8);
+        self.ui_zoom = clamped;
+        self.store.data.settings.ui_zoom = Some(clamped);
+        self.store.mark_settings_dirty();
+        if show_toast {
+            self.set_toast(format!("Zoom: {}%", (clamped * 100.0).round() as u32), cx);
+            return;
+        }
         cx.notify();
+    }
+
+    pub fn update_appearance(
+        &mut self,
+        patch: impl FnOnce(&mut AppearanceSettings),
+        cx: &mut Context<Self>,
+    ) {
+        patch(&mut self.store.data.settings.appearance);
+        self.store.mark_settings_dirty();
+        self.rebuild_theme(cx);
+    }
+
+    pub fn reset_appearance_defaults(&mut self, cx: &mut Context<Self>) {
+        self.store.data.settings.theme = "dark".to_owned();
+        self.store.data.settings.accent = DEFAULT_ACCENT_HEX.to_owned();
+        self.store.data.settings.ui_zoom = Some(1.0);
+        self.ui_zoom = 1.0;
+        self.store.data.settings.appearance = AppearanceSettings::default();
+        self.appearance_accent_input
+            .update(cx, |input, cx| input.set_text(DEFAULT_ACCENT_HEX, cx));
+        self.store.mark_settings_dirty();
+        self.rebuild_theme(cx);
+        self.set_toast(crate::i18n::tr(self.lang, "Aussehen zurückgesetzt."), cx);
     }
 
     pub fn set_language(&mut self, lang: Lang, cx: &mut Context<Self>) {
@@ -507,7 +591,7 @@ impl QuorumApp {
         self.update_provider_default(pid, |o| o.extra_args = next, cx);
     }
 
-    pub fn set_provider_binary_path(&mut self, pid: &str, path: String, cx: &mut Context<Self>) {
+    pub fn set_provider_binary_path(&mut self, pid: &str, path: &str, cx: &mut Context<Self>) {
         let trimmed = path.trim();
         let next = (!trimmed.is_empty()).then(|| trimmed.to_owned());
         match pid {
@@ -531,8 +615,7 @@ impl QuorumApp {
                     .settings
                     .binaries
                     .get(pid)
-                    .map(String::as_str)
-                    .unwrap_or("");
+                    .map_or("", String::as_str);
                 if current == trimmed {
                     return;
                 }
@@ -567,7 +650,7 @@ impl QuorumApp {
                 return;
             };
             let _ = this.update(cx, |app, cx| {
-                app.set_provider_binary_path(&pid_owned, file, cx);
+                app.set_provider_binary_path(&pid_owned, &file, cx);
                 app.sync_expanded_provider_inputs(cx);
                 app.detect_single_provider(&pid_owned, true, cx);
             });
@@ -768,7 +851,7 @@ impl QuorumApp {
 
     pub fn save_api_key(&mut self, conn_id: &str, key: Option<String>, cx: &mut Context<Self>) {
         let id = conn_id.to_owned();
-        let val = key.map(Value::String).unwrap_or(Value::Null);
+        let val = key.map_or(Value::Null, Value::String);
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = backend
@@ -856,18 +939,15 @@ impl QuorumApp {
             let res = backend.call_async("api:inspect", &[payload]).await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(val) if val["ok"].as_bool().unwrap_or(false) => {
-                    let models: Vec<String> = val["models"]
-                        .as_array()
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|m| {
-                                    m.as_str()
-                                        .or_else(|| m["id"].as_str())
-                                        .map(ToOwned::to_owned)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let models: Vec<String> = val["models"].as_array().map_or_default(|arr| {
+                        arr.iter()
+                            .filter_map(|m| {
+                                m.as_str()
+                                    .or_else(|| m["id"].as_str())
+                                    .map(ToOwned::to_owned)
+                            })
+                            .collect()
+                    });
                     let count = models.len();
                     if let Some(c) = app
                         .store
@@ -1051,7 +1131,7 @@ impl QuorumApp {
                         app.detect_single_provider("ollama", true, cx);
                     }
                     Err(err) => {
-                        app.set_toast_tone(format!("Pull-Fehler: {err}"), ToastTone::Bad, cx)
+                        app.set_toast_tone(format!("Pull-Fehler: {err}"), ToastTone::Bad, cx);
                     }
                 }
                 cx.notify();
@@ -1176,7 +1256,7 @@ impl QuorumApp {
                         app.set_toast_tone(err.to_owned(), ToastTone::Bad, cx);
                     }
                     Err(err) => {
-                        app.set_toast_tone(format!("Installation: {err}"), ToastTone::Bad, cx)
+                        app.set_toast_tone(format!("Installation: {err}"), ToastTone::Bad, cx);
                     }
                 }
                 cx.notify();
@@ -1310,6 +1390,13 @@ impl QuorumApp {
                             app.store.usage_report = Some(report);
                             app.store.usage_report_rev = app.store.usage_report_rev.wrapping_add(1);
                             app.usage_error = None;
+                            if app
+                                .store
+                                .active_session()
+                                .is_some_and(|s| s.provider == "codex" && s.limit.is_some())
+                            {
+                                app.check_active_chat_limit(cx);
+                            }
                         }
                         Err(err) => {
                             app.usage_error = Some(err.to_string());
@@ -1354,17 +1441,39 @@ impl QuorumApp {
         }
 
         let cwd = self.store.data.settings.default_cwd.clone();
+        let cli_bin = self
+            .store
+            .data
+            .settings
+            .binaries
+            .get(provider)
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .or_else(|| {
+                self.store
+                    .statuses
+                    .get(provider)
+                    .and_then(|s| s.path.clone())
+                    .filter(|s| !s.trim().is_empty())
+            });
         let prov = provider.to_owned();
         let backend = Arc::clone(&self.backend);
         let probes_ref = Arc::clone(&self.usage_probes);
         let probe_id_cleanup = probe_id.clone();
 
-        // Run blocking PTY probe on a dedicated OS thread instead of pinning a GPUI executor worker.
+        // Run blocking CLI/PTY probe on a dedicated OS thread instead of pinning a GPUI executor worker.
         let (done_tx, done_rx) = event_channel();
         let _ = std::thread::Builder::new()
             .name(format!("quorum-probe-{prov}"))
             .spawn(move || {
-                let res = run_cli_usage_probe_blocking(backend, probe_id, prov, cwd, buf);
+                let res = run_cli_usage_probe_blocking(
+                    &backend,
+                    probe_id,
+                    prov,
+                    cwd,
+                    cli_bin.as_deref(),
+                    &buf,
+                );
                 done_tx.send(res);
             });
 
@@ -1386,8 +1495,17 @@ impl QuorumApp {
                 let merged = merge_known_meters(result, app.store.cli_usage.get(&prov_key));
                 let had_ok = app.store.cli_usage.get(&prov_key).is_some_and(|c| c.ok);
                 if merged.ok || !had_ok {
-                    app.store.cli_usage.insert(prov_key, merged);
+                    let updated_ok = merged.ok;
+                    app.store.cli_usage.insert(prov_key.clone(), merged);
                     app.store.remote_rev = app.store.remote_rev.wrapping_add(1);
+                    if updated_ok
+                        && app
+                            .store
+                            .active_session()
+                            .is_some_and(|s| s.provider == prov_key && s.limit.is_some())
+                    {
+                        app.check_active_chat_limit(cx);
+                    }
                 }
                 cx.notify();
             });

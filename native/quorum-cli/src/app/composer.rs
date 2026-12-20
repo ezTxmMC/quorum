@@ -151,18 +151,14 @@ impl ComposerState {
     }
 
     pub fn move_home(&mut self) {
-        let line_start = self.text[..self.cursor]
-            .rfind('\n')
-            .map(|p| p + 1)
-            .unwrap_or(0);
+        let line_start = self.text[..self.cursor].rfind('\n').map_or(0, |p| p + 1);
         self.cursor = line_start;
     }
 
     pub fn move_end(&mut self) {
         let line_end = self.text[self.cursor..]
             .find('\n')
-            .map(|off| self.cursor + off)
-            .unwrap_or(self.text.len());
+            .map_or(self.text.len(), |off| self.cursor + off);
         self.cursor = line_end;
     }
 
@@ -210,8 +206,7 @@ impl ComposerState {
         let col = before
             .rsplit('\n')
             .next()
-            .map(unicode_width::UnicodeWidthStr::width)
-            .unwrap_or(0);
+            .map_or(0, unicode_width::UnicodeWidthStr::width);
         (line, col)
     }
 

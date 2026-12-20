@@ -98,8 +98,7 @@ impl SandboxStage {
         fs::create_dir_all(&base)?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos());
         let dir = base.join(format!("zip-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&dir)?;
         restrict_dir_permissions(&dir);
@@ -169,54 +168,36 @@ pub fn create_sandbox_zip(
     let output_path = resolve_output_path(&root, &stage.dir, options)?;
 
     let extra_excludes = load_excludes(&root, &options.excludes);
-    let mut files = Vec::new();
-    let mut stats = CollectStats::default();
-    let mut visited_dirs = HashSet::new();
+    let mut collector = ZipCollector {
+        root: &root,
+        output_path: &output_path,
+        options,
+        excludes: &extra_excludes,
+        visited_dirs: HashSet::new(),
+        files: Vec::new(),
+        stats: CollectStats::default(),
+    };
 
     if options.subpaths.is_empty() {
-        collect_directory(
-            &root,
-            &root,
-            &output_path,
-            options,
-            &extra_excludes,
-            &mut visited_dirs,
-            &mut files,
-            &mut stats,
-        )?;
+        collector.collect_directory(&root)?;
     } else {
         for sub in &options.subpaths {
             let target = resolve_contained_subpath(&root, sub)?;
             let meta = fs::symlink_metadata(&target)?;
             if meta.file_type().is_symlink() {
-                stats.skipped_symlinks += 1;
+                collector.stats.skipped_symlinks += 1;
                 continue;
             }
             if meta.is_dir() {
-                collect_directory(
-                    &root,
-                    &target,
-                    &output_path,
-                    options,
-                    &extra_excludes,
-                    &mut visited_dirs,
-                    &mut files,
-                    &mut stats,
-                )?;
+                collector.collect_directory(&target)?;
             } else if meta.is_file() {
-                collect_single_file(
-                    &root,
-                    &target,
-                    &meta,
-                    &output_path,
-                    options,
-                    &extra_excludes,
-                    &mut files,
-                    &mut stats,
-                )?;
+                collector.collect_single_file(&target, &meta)?;
             }
         }
     }
+
+    let mut files = collector.files;
+    let stats = collector.stats;
 
     files.sort_by(|a, b| a.archive_path.cmp(&b.archive_path));
 
@@ -273,8 +254,7 @@ pub fn list_sandbox_exports(workspace_root: &Path) -> io::Result<Vec<SandboxExpo
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
         entries.push(SandboxExportEntry {
             name,
             path: path.to_string_lossy().into_owned(),
@@ -365,10 +345,10 @@ fn ensure_zip_extension(path: PathBuf) -> PathBuf {
     if has_zip {
         return path;
     }
-    let mut name = path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_else(|| std::ffi::OsString::from("workspace"));
+    let mut name = path.file_name().map_or_else(
+        || std::ffi::OsString::from("workspace"),
+        |n| n.to_os_string(),
+    );
     name.push(".zip");
     path.with_file_name(name)
 }
@@ -382,8 +362,7 @@ fn default_archive_stem(root: &Path) -> String {
         .unwrap_or_else(|| "workspace".to_owned());
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     format!("{folder}-{secs}")
 }
 
@@ -472,164 +451,137 @@ fn is_sensitive_file(name: &str) -> bool {
         || lower.ends_with(".key")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_directory(
-    root: &Path,
-    dir: &Path,
-    output_path: &Path,
-    options: &SandboxZipOptions,
-    excludes: &[String],
-    visited_dirs: &mut HashSet<PathBuf>,
-    files: &mut Vec<CollectedFile>,
-    stats: &mut CollectStats,
-) -> io::Result<()> {
-    let canonical_dir = dir.canonicalize()?;
-    if !canonical_dir.starts_with(root) {
-        stats.skipped_symlinks += 1;
-        return Ok(());
-    }
-    if !visited_dirs.insert(canonical_dir.clone()) {
-        return Ok(());
+struct ZipCollector<'a> {
+    root: &'a Path,
+    output_path: &'a Path,
+    options: &'a SandboxZipOptions,
+    excludes: &'a [String],
+    visited_dirs: HashSet<PathBuf>,
+    files: Vec<CollectedFile>,
+    stats: CollectStats,
+}
+
+impl ZipCollector<'_> {
+    fn collect_directory(&mut self, dir: &Path) -> io::Result<()> {
+        let canonical_dir = dir.canonicalize()?;
+        if !canonical_dir.starts_with(self.root) {
+            self.stats.skipped_symlinks += 1;
+            return Ok(());
+        }
+        if !self.visited_dirs.insert(canonical_dir.clone()) {
+            return Ok(());
+        }
+
+        let mut entries: Vec<fs::DirEntry> = fs::read_dir(&canonical_dir)?.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+
+        for entry in entries {
+            let path = entry.path();
+            if path == self.output_path {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                self.stats.skipped_symlinks += 1;
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = path
+                .strip_prefix(self.root)
+                .map_err(io::Error::other)?
+                .to_string_lossy()
+                .replace('\\', "/");
+
+            if matches_custom_exclude(&rel, &name, self.excludes) {
+                self.stats.skipped_ignored += 1;
+                continue;
+            }
+            if self.options.exclude_hidden && name.starts_with('.') {
+                self.stats.skipped_ignored += 1;
+                continue;
+            }
+
+            if file_type.is_dir() {
+                let always_skip_sandbox = name == SANDBOX_ROOT_DIR;
+                let default_ignored =
+                    !self.options.include_ignored && DEFAULT_IGNORED_DIRS.contains(&name.as_str());
+                if always_skip_sandbox || default_ignored {
+                    self.stats.skipped_ignored += 1;
+                    continue;
+                }
+                self.collect_directory(&path)?;
+                continue;
+            }
+
+            if file_type.is_file() {
+                self.collect_single_file(&path, &meta)?;
+            }
+        }
+        Ok(())
     }
 
-    let mut entries: Vec<fs::DirEntry> = fs::read_dir(&canonical_dir)?.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
-        let path = entry.path();
-        if path == output_path {
-            continue;
+    fn collect_single_file(&mut self, path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+        if path == self.output_path {
+            return Ok(());
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        let file_type = meta.file_type();
-        if file_type.is_symlink() {
-            stats.skipped_symlinks += 1;
-            continue;
+        let canonical = path.canonicalize()?;
+        if !canonical.starts_with(self.root) {
+            self.stats.skipped_symlinks += 1;
+            return Ok(());
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let rel = path
-            .strip_prefix(root)
+        let name = path
+            .file_name()
+            .map_or_default(|n| n.to_string_lossy().into_owned());
+        let rel = canonical
+            .strip_prefix(self.root)
             .map_err(io::Error::other)?
             .to_string_lossy()
             .replace('\\', "/");
-
-        if matches_custom_exclude(&rel, &name, excludes) {
-            stats.skipped_ignored += 1;
-            continue;
+        if rel.starts_with(".quorum/") {
+            self.stats.skipped_ignored += 1;
+            return Ok(());
         }
-        if options.exclude_hidden && name.starts_with('.') {
-            stats.skipped_ignored += 1;
-            continue;
+        if matches_custom_exclude(&rel, &name, self.excludes) {
+            self.stats.skipped_ignored += 1;
+            return Ok(());
         }
-
-        if file_type.is_dir() {
-            let always_skip_sandbox = name == SANDBOX_ROOT_DIR;
-            let default_ignored =
-                !options.include_ignored && DEFAULT_IGNORED_DIRS.contains(&name.as_str());
-            if always_skip_sandbox || default_ignored {
-                stats.skipped_ignored += 1;
-                continue;
-            }
-            collect_directory(
-                root,
-                &path,
-                output_path,
-                options,
-                excludes,
-                visited_dirs,
-                files,
-                stats,
-            )?;
-            continue;
+        if !self.options.include_secrets && is_sensitive_file(&name) {
+            self.stats.skipped_sensitive += 1;
+            return Ok(());
         }
 
-        if file_type.is_file() {
-            collect_single_file(
-                root,
-                &path,
-                &meta,
-                output_path,
-                options,
-                excludes,
-                files,
-                stats,
-            )?;
+        let size = meta.len();
+        if size > MAX_ZIP_SINGLE_FILE_BYTES {
+            return Err(io::Error::other(format!(
+                "Datei „{rel}“ überschreitet das 128-MiB-Sandbox-Limit"
+            )));
         }
-    }
-    Ok(())
-}
+        if self.files.len() >= MAX_ZIP_FILES {
+            return Err(io::Error::other(format!(
+                "Workspace überschreitet das Sandbox-Limit von {MAX_ZIP_FILES} Dateien"
+            )));
+        }
+        self.stats.total_raw_bytes = self.stats.total_raw_bytes.saturating_add(size);
+        if self.stats.total_raw_bytes > MAX_ZIP_TOTAL_BYTES {
+            return Err(io::Error::other(
+                "Workspace überschreitet das Sandbox-Limit von 512 MiB Gesamtgröße",
+            ));
+        }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_single_file(
-    root: &Path,
-    path: &Path,
-    meta: &fs::Metadata,
-    output_path: &Path,
-    options: &SandboxZipOptions,
-    excludes: &[String],
-    files: &mut Vec<CollectedFile>,
-    stats: &mut CollectStats,
-) -> io::Result<()> {
-    if path == output_path {
-        return Ok(());
+        let (dos_time, dos_date) = metadata_dos_datetime(meta);
+        self.files.push(CollectedFile {
+            canonical,
+            archive_path: rel,
+            size,
+            executable: is_executable(meta),
+            dos_time,
+            dos_date,
+        });
+        Ok(())
     }
-    let canonical = path.canonicalize()?;
-    if !canonical.starts_with(root) {
-        stats.skipped_symlinks += 1;
-        return Ok(());
-    }
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let rel = canonical
-        .strip_prefix(root)
-        .map_err(io::Error::other)?
-        .to_string_lossy()
-        .replace('\\', "/");
-    if rel.starts_with(".quorum/") {
-        stats.skipped_ignored += 1;
-        return Ok(());
-    }
-    if matches_custom_exclude(&rel, &name, excludes) {
-        stats.skipped_ignored += 1;
-        return Ok(());
-    }
-    if !options.include_secrets && is_sensitive_file(&name) {
-        stats.skipped_sensitive += 1;
-        return Ok(());
-    }
-
-    let size = meta.len();
-    if size > MAX_ZIP_SINGLE_FILE_BYTES {
-        return Err(io::Error::other(format!(
-            "Datei „{rel}“ überschreitet das 128-MiB-Sandbox-Limit"
-        )));
-    }
-    if files.len() >= MAX_ZIP_FILES {
-        return Err(io::Error::other(format!(
-            "Workspace überschreitet das Sandbox-Limit von {MAX_ZIP_FILES} Dateien"
-        )));
-    }
-    stats.total_raw_bytes = stats.total_raw_bytes.saturating_add(size);
-    if stats.total_raw_bytes > MAX_ZIP_TOTAL_BYTES {
-        return Err(io::Error::other(
-            "Workspace überschreitet das Sandbox-Limit von 512 MiB Gesamtgröße",
-        ));
-    }
-
-    let (dos_time, dos_date) = metadata_dos_datetime(meta);
-    files.push(CollectedFile {
-        canonical,
-        archive_path: rel,
-        size,
-        executable: is_executable(meta),
-        dos_time,
-        dos_date,
-    });
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -648,8 +600,7 @@ fn metadata_dos_datetime(meta: &fs::Metadata) -> (u16, u16) {
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(315_532_800);
+        .map_or(315_532_800, |d| d.as_secs());
     unix_secs_to_dos(secs)
 }
 
@@ -915,8 +866,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ));
         let ws = base.join("project");
         let outside = base.join("secret-outside.txt");

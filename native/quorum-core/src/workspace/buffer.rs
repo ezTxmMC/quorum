@@ -68,8 +68,7 @@ impl TextBuffer {
         let mut end = self
             .starts
             .get(line + 1)
-            .map(|offset| offset - 1)
-            .unwrap_or(self.text.len());
+            .map_or(self.text.len(), |offset| offset - 1);
         if end > start && self.text.as_bytes()[end - 1] == b'\r' {
             end -= 1;
         }
@@ -94,15 +93,13 @@ impl TextBuffer {
         self.text[..self.cursor]
             .grapheme_indices(true)
             .next_back()
-            .map(|(offset, _)| offset)
-            .unwrap_or(0)
+            .map_or(0, |(offset, _)| offset)
     }
     pub fn next_boundary(&self) -> usize {
         self.text[self.cursor..]
             .graphemes(true)
             .next()
-            .map(|grapheme| self.cursor + grapheme.len())
-            .unwrap_or(self.cursor)
+            .map_or(self.cursor, |grapheme| self.cursor + grapheme.len())
     }
     pub fn byte_to_utf16(&self, offset: usize) -> usize {
         self.text[..offset].encode_utf16().count()

@@ -567,9 +567,7 @@ fn map_state_for_liveness(raw: AgentStatus, live: bool) -> AgentStatus {
 }
 
 fn manage_subagents_action(input: &Value) -> &str {
-    field_str(input, &["Action", "action"])
-        .map(|s| s.trim_matches('"').trim())
-        .unwrap_or("")
+    field_str(input, &["Action", "action"]).map_or("", |s| s.trim_matches('"').trim())
 }
 
 fn is_valid_subagents_list_output(output: &str) -> bool {
@@ -976,13 +974,12 @@ fn spawn_swarm_workers_from_add(
         .input
         .get("tasks")
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(non_empty_str)
                 .map(ToOwned::to_owned)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     let count = tool
         .input
@@ -1125,7 +1122,7 @@ pub fn detect_agents(
                         swarm_title = Some(clip_text(t, TITLE_CAP));
                     }
                 }
-                Some("add") | Some("spawn") => {
+                Some("add" | "spawn") => {
                     let spawned = spawn_swarm_workers_from_add(tb, msg_id, live);
                     for worker in spawned {
                         if let Some(existing) = swarm_workers.iter_mut().find(|w| {
@@ -1545,7 +1542,6 @@ pub fn detect_agents(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use serde_json::json;

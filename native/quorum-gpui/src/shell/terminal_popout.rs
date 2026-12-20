@@ -219,7 +219,7 @@ impl PopoutTerminalWindow {
         let cwd = self.cwd.clone();
         let cols = self.cols;
         let rows = self.rows;
-        let shell_val = shell.map(Value::String).unwrap_or(Value::Null);
+        let shell_val = shell.map_or(Value::Null, Value::String);
         let backend = Arc::clone(&self.backend);
         let id_for_mode = id.clone();
         cx.spawn(async move |this, cx| {
@@ -348,7 +348,7 @@ impl PopoutTerminalWindow {
         let cwd = self.cwd.clone();
         let cols = self.cols;
         let rows = self.rows;
-        let shell_val = old.1.map(Value::String).unwrap_or(Value::Null);
+        let shell_val = old.1.map_or(Value::Null, Value::String);
         let backend = Arc::clone(&self.backend);
         let id_for_mode = new_id.clone();
         cx.spawn(async move |this, cx| {
@@ -570,9 +570,10 @@ impl Render for PopoutTerminalWindow {
         let active_tab = self.state.active_tab();
         let active_id = active_tab.map(|t| t.id.clone());
         let active_exited = active_tab.is_some_and(|t| t.exited);
-        let lines = active_tab
-            .map(|t| t.buffer.visible_lines_cached(max_visible))
-            .unwrap_or_else(|| Arc::new(Vec::new()));
+        let lines = active_tab.map_or_else(
+            || Arc::new(Vec::new()),
+            |t| t.buffer.visible_lines_cached(max_visible),
+        );
         let shells = self.shells.clone();
 
         let measurer = build_grid_measurer(

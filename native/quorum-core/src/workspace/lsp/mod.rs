@@ -86,14 +86,17 @@ impl Server {
         } else {
             json!({"hostInfo":"Quorum","disableAutomaticTypingAcquisition":true,"tsserver":{"path":modules.join("typescript/lib/tsserver.js"),"logVerbosity":"off"}})
         };
-        Self::launch(command, &root, options)
+        Self::launch(command, &root, &options)
     }
-    pub fn launch(command: Command, root: &Path, options: Value) -> io::Result<Self> {
+    pub fn launch(command: Command, root: &Path, options: &Value) -> io::Result<Self> {
         let root = super::Workspace::open(root)?.root;
         let root_uri = uri(&root)?;
         let mut rpc = Rpc::spawn(command, root_uri.clone())?;
-        let capabilities=rpc.request("initialize",json!({"processId":std::process::id(),"rootUri":root_uri,"workspaceFolders":[{"uri":root_uri,"name":"Quorum"}],"capabilities":{"workspace":{"applyEdit":false,"workspaceFolders":true},"textDocument":{"hover":{"contentFormat":["markdown","plaintext"]},"completion":{"completionItem":{"snippetSupport":false}},"publishDiagnostics":{"versionSupport":true}}},"initializationOptions":options}))?;
-        rpc.notify("initialized", json!({}))?;
+        let capabilities = rpc.request(
+            "initialize",
+            &json!({"processId":std::process::id(),"rootUri":root_uri,"workspaceFolders":[{"uri":root_uri,"name":"Quorum"}],"capabilities":{"workspace":{"applyEdit":false,"workspaceFolders":true},"textDocument":{"hover":{"contentFormat":["markdown","plaintext"]},"completion":{"completionItem":{"snippetSupport":false}},"publishDiagnostics":{"versionSupport":true}}},"initializationOptions":options}),
+        )?;
+        rpc.notify("initialized", &json!({}))?;
         Ok(Self {
             rpc,
             root,
@@ -135,9 +138,15 @@ impl Server {
             _ => "javascript",
         };
         if first {
-            self.rpc.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"languageId":language,"version":version,"text":text}}))?;
+            self.rpc.notify(
+                "textDocument/didOpen",
+                &json!({"textDocument":{"uri":uri,"languageId":language,"version":version,"text":text}}),
+            )?;
         } else {
-            self.rpc.notify("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}))?;
+            self.rpc.notify(
+                "textDocument/didChange",
+                &json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}),
+            )?;
         }
         let position =
             json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}});
@@ -146,12 +155,12 @@ impl Server {
         {
             Value::Null
         } else {
-            self.rpc.request("textDocument/hover", position.clone())?
+            self.rpc.request("textDocument/hover", &position)?
         };
         let completions = if self.capabilities["completionProvider"].is_null() {
             Value::Null
         } else {
-            self.rpc.request("textDocument/completion", position)?
+            self.rpc.request("textDocument/completion", &position)?
         };
         let completions = completions
             .as_array()

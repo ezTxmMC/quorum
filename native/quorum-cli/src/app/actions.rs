@@ -224,7 +224,7 @@ impl QuorumTuiApp {
             Some(id) => id,
             None => self.create_session(None, None, true),
         };
-        self.send_to_session(&sid, text);
+        self.send_to_session(&sid, &text);
     }
 
     pub fn execute_slash_command(&mut self, line: &str) {
@@ -251,7 +251,7 @@ impl QuorumTuiApp {
                         objective,
                         max_iterations,
                         verify_cmd,
-                    } => self.start_goal_in_session(&sid, objective, max_iterations, verify_cmd),
+                    } => self.start_goal_in_session(&sid, &objective, max_iterations, verify_cmd),
                     quorum_core::goal::GoalCommand::Stop => self.stop_goal_in_session(&sid),
                     quorum_core::goal::GoalCommand::Resume => self.resume_goal_in_session(&sid),
                     quorum_core::goal::GoalCommand::Clear => {
@@ -261,16 +261,14 @@ impl QuorumTuiApp {
                     quorum_core::goal::GoalCommand::Status => {
                         let msg = self
                             .active_session()
-                            .and_then(|s| s.goal.as_ref())
-                            .map(|g| {
+                            .and_then(|s| s.goal.as_ref()).map_or_else(|| "Kein Ziel in diesem Chat aktiv.".to_owned(), |g| {
                                 format!(
                                     "Ziel ({}, {}): {}",
                                     g.status.label_de(),
                                     g.format_progress(),
                                     g.objective
                                 )
-                            })
-                            .unwrap_or_else(|| "Kein Ziel in diesem Chat aktiv.".to_owned());
+                            });
                         self.set_toast(msg, ToastTone::Info);
                     }
                     quorum_core::goal::GoalCommand::Usage => self.set_toast(
@@ -347,15 +345,15 @@ impl QuorumTuiApp {
         }
     }
 
-    pub fn send_to_session(&mut self, session_id: &str, text: String) {
-        self.send_to_session_with_display(session_id, text.clone(), text);
+    pub fn send_to_session(&mut self, session_id: &str, text: &str) {
+        self.send_to_session_with_display(session_id, text, text);
     }
 
     pub fn send_to_session_with_display(
         &mut self,
         session_id: &str,
-        visible_text: String,
-        prompt_text: String,
+        visible_text: &str,
+        prompt_text: &str,
     ) {
         if !self.backend.has_service() {
             self.set_toast(
@@ -369,7 +367,7 @@ impl QuorumTuiApp {
             let backend = Arc::clone(&self.backend);
             let tx = self.action_tx.clone();
             let sid = session_id.to_owned();
-            let text_clone = prompt_text.clone();
+            let text_clone = prompt_text.to_owned();
             thread::spawn(move || {
                 let injected = backend
                     .call(
@@ -406,7 +404,7 @@ impl QuorumTuiApp {
             provider: None,
             model: None,
             blocks: vec![Block::Text {
-                text: visible_text.clone(),
+                text: visible_text.to_owned(),
             }],
             error: None,
             usage: None,
@@ -447,13 +445,13 @@ impl QuorumTuiApp {
                 .and_then(|d| d.system_prompt.as_deref()),
             effective_options.system_prompt.as_deref(),
         );
-        let req = build_run_request(RunReqParams {
+        let req = build_run_request(&RunReqParams {
             run_id: &run_id,
             session_id: &sess_id,
             provider: &sess_provider,
             cwd: &sess_cwd,
             options: &effective_options,
-            prompt: &prompt_text,
+            prompt: prompt_text,
             resume_id: resume_id.as_deref(),
             prior: &prior_messages,
         });
@@ -481,11 +479,11 @@ impl QuorumTuiApp {
     pub fn start_goal_in_session(
         &mut self,
         session_id: &str,
-        objective: String,
+        objective: &str,
         max_iterations: Option<u32>,
         verify_cmd: Option<String>,
     ) {
-        let cleaned = objective.trim().to_owned();
+        let cleaned = objective.trim();
         if cleaned.is_empty() {
             self.set_toast("Bitte ein Ziel angeben.", ToastTone::Warn);
             return;
@@ -503,7 +501,7 @@ impl QuorumTuiApp {
             "Zielmodus gestartet — KI arbeitet bis zum Ziel.",
             ToastTone::Ok,
         );
-        self.send_to_session_with_display(session_id, visible, prompt);
+        self.send_to_session_with_display(session_id, &visible, &prompt);
     }
 
     pub fn stop_goal_in_session(&mut self, session_id: &str) {
@@ -545,7 +543,7 @@ impl QuorumTuiApp {
         };
         self.mark_dirty(false);
         self.set_toast("Zielmodus fortgesetzt.", ToastTone::Ok);
-        self.send_to_session_with_display(session_id, next_step.0, next_step.1);
+        self.send_to_session_with_display(session_id, &next_step.0, &next_step.1);
     }
 
     pub fn clear_goal_in_session(&mut self, session_id: &str) {
@@ -779,8 +777,7 @@ impl QuorumTuiApp {
                 .iter()
                 .find(|s| s.id == sid)
                 .and_then(|s| s.messages.last())
-                .map(|m| m.id.clone())
-                .unwrap_or_default();
+                .map_or_default(|m| m.id.clone());
             let ack_run = run_id.to_owned();
             thread::spawn(move || {
                 let _ = backend.call(
@@ -802,7 +799,7 @@ impl QuorumTuiApp {
                 .get_mut(&sid)
                 .and_then(|q| (!q.is_empty()).then(|| q.remove(0)))
             {
-                self.send_to_session(&sid, next_prompt);
+                self.send_to_session(&sid, &next_prompt);
             } else {
                 self.advance_goal_if_active(&sid);
             }
@@ -821,7 +818,7 @@ impl QuorumTuiApp {
                     return None;
                 }
                 let last_asst = s.messages.iter().rev().find(|m| m.role == "assistant");
-                let text = last_asst.map(extract_cli_message_text).unwrap_or_default();
+                let text = last_asst.map_or_default(extract_cli_message_text);
                 let err = last_asst.and_then(|m| m.error.clone());
                 let ok = err.is_none();
                 Some((g, s.cwd.clone(), text, ok, err))
@@ -897,7 +894,7 @@ impl QuorumTuiApp {
                 prompt,
                 visible_message,
             } => {
-                self.send_to_session_with_display(sid, visible_message, prompt);
+                self.send_to_session_with_display(sid, &visible_message, &prompt);
             }
             quorum_core::goal::GoalStepDecision::Finished { status, summary } => {
                 let tone = match status {
@@ -964,7 +961,7 @@ struct RunReqParams<'a> {
     prior: &'a [Message],
 }
 
-fn build_run_request(params: RunReqParams<'_>) -> Value {
+fn build_run_request(params: &RunReqParams<'_>) -> Value {
     let RunReqParams {
         run_id,
         session_id,
@@ -974,7 +971,7 @@ fn build_run_request(params: RunReqParams<'_>) -> Value {
         prompt,
         resume_id,
         prior,
-    } = params;
+    } = *params;
     let mut opts = serde_json::to_value(options).unwrap_or_else(|_| json!({}));
     if opts["permission"].is_null() {
         opts["permission"] = Value::String(active_mode_id(provider, options).to_owned());

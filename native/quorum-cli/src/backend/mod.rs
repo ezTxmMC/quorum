@@ -48,10 +48,7 @@ impl BackendBridge {
     }
 
     pub fn has_service(&self) -> bool {
-        self.service
-            .lock()
-            .map(|guard| guard.is_some())
-            .unwrap_or(false)
+        self.service.lock().is_ok_and(|guard| guard.is_some())
     }
 
     pub fn call(&self, channel: &str, args: &[Value]) -> Result<Value, String> {

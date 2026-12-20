@@ -128,33 +128,30 @@ impl PlanStore {
             return Err(io::Error::other("Projektordner fehlt"));
         }
         let root = root.to_string_lossy();
-        let id = id.map(str::to_owned).unwrap_or_else(identifier);
+        let id = id.map_or_else(identifier, str::to_owned);
         let content_hash = hash(definition)?;
         let revision_id = identifier();
         let tx = db(self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
         let existing:Option<(String,String,u32)>=db(tx.query_row("SELECT p.current_revision_id,w.root,r.revision FROM plans p JOIN workspaces w ON w.id=p.workspace_id JOIN plan_revisions r ON r.id=p.current_revision_id WHERE p.id=?",[&id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional())?;
-        let revision = match existing {
-            Some((current, workspace, number)) => {
-                if Some(current.as_str()) != expected || workspace != root {
-                    return Err(io::Error::other(
-                        "Plan wurde geändert; vor dem Speichern neu laden",
-                    ));
-                }
-                number + 1
+        let revision = if let Some((current, workspace, number)) = existing {
+            if Some(current.as_str()) != expected || workspace != root {
+                return Err(io::Error::other(
+                    "Plan wurde geändert; vor dem Speichern neu laden",
+                ));
             }
-            None => {
-                if expected.is_some() {
-                    return Err(io::Error::other("Plan existiert nicht mehr"));
-                }
-                db(tx.execute(
-                    "INSERT OR IGNORE INTO workspaces VALUES (?,?)",
-                    params![identifier(), root.as_ref()],
-                ))?;
-                db(tx.execute("INSERT INTO plans VALUES (?,(SELECT id FROM workspaces WHERE root=?),?,NULL,'draft',strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))",params![id,root.as_ref(),title]))?;
-                1
+            number + 1
+        } else {
+            if expected.is_some() {
+                return Err(io::Error::other("Plan existiert nicht mehr"));
             }
+            db(tx.execute(
+                "INSERT OR IGNORE INTO workspaces VALUES (?,?)",
+                params![identifier(), root.as_ref()],
+            ))?;
+            db(tx.execute("INSERT INTO plans VALUES (?,(SELECT id FROM workspaces WHERE root=?),?,NULL,'draft',strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))",params![id,root.as_ref(),title]))?;
+            1
         };
         db(tx.execute(
             "INSERT INTO plan_revisions VALUES (?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
@@ -225,9 +222,9 @@ pub fn planning_prompt(objective: &str) -> String {
 pub fn parse_generated(text: &str) -> io::Result<Value> {
     let text = text.trim();
     let text = if text.starts_with("```") {
-        text.split_once('\n')
-            .map(|(_, rest)| rest.strip_suffix("```").unwrap_or(rest).trim())
-            .unwrap_or(text)
+        text.split_once('\n').map_or(text, |(_, rest)| {
+            rest.strip_suffix("```").unwrap_or(rest).trim()
+        })
     } else {
         text
     };

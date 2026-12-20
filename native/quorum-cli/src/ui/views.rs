@@ -343,15 +343,12 @@ fn render_connected_remote_pane(
     {
         for msg in msgs {
             let role = msg["role"].as_str().unwrap_or("assistant");
-            let text = msg["blocks"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|b| b["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_default();
+            let text = msg["blocks"].as_array().map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
             msg_lines.push(Line::from(Span::styled(
                 if role == "user" {
                     "▸ Du"
@@ -485,8 +482,7 @@ fn render_workflows_view(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, them
         for (ni, node) in wf.nodes.iter().enumerate() {
             let prov = node.config["engine"]["provider"]
                 .as_str()
-                .map(|p| format!(" · {}", provider_meta(p).name))
-                .unwrap_or_default();
+                .map_or_default(|p| format!(" · {}", provider_meta(p).name));
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("  #{:<2} [{:<9}] ", ni + 1, node.kind),

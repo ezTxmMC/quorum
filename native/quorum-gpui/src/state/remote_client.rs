@@ -125,9 +125,7 @@ impl RemoteClientController {
                 || entry.mode == request.mode
         });
         let host = SavedRemoteHost {
-            id: existing
-                .map(|e| e.id.clone())
-                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            id: existing.map_or_else(|| Uuid::new_v4().to_string(), |e| e.id.clone()),
             label: existing
                 .and_then(|e| e.host_name.clone())
                 .unwrap_or_else(|| mode_label(&request.mode)),
@@ -181,10 +179,10 @@ impl RemoteClientController {
     }
 
     pub fn send_command(&self, command: Value) {
-        self.send_payload(json!({
-            "type": "command",
-            "command": command,
-        }));
+        let mut payload = serde_json::Map::with_capacity(2);
+        payload.insert("type".to_owned(), Value::String("command".to_owned()));
+        payload.insert("command".to_owned(), command);
+        self.send_payload(Value::Object(payload));
     }
 
     pub fn remove_saved_host(&mut self, id: &str) {
@@ -249,14 +247,16 @@ fn run_ws_worker(args: WsWorkerArgs) {
             return;
         }
         let outcome = run_ws_session(
-            &shared_gen,
-            generation,
-            &url,
+            &WsSessionCtx {
+                shared_gen: &shared_gen,
+                generation,
+                url: &url,
+                pairing_code: pairing_code.as_deref(),
+                pairing_password: pairing_password.as_deref(),
+                out_rx: &out_rx,
+                events_tx: &events_tx,
+            },
             &mut host,
-            pairing_code.clone(),
-            pairing_password.clone(),
-            &out_rx,
-            &events_tx,
         );
         match outcome {
             SessionEnd::DisconnectedByUser | SessionEnd::AuthDenied => return,
@@ -310,17 +310,26 @@ enum SessionEnd {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_ws_session(
-    shared_gen: &Arc<AtomicU64>,
+struct WsSessionCtx<'a> {
+    shared_gen: &'a Arc<AtomicU64>,
     generation: u64,
-    url: &str,
-    host: &mut SavedRemoteHost,
-    pairing_code: Option<String>,
-    pairing_password: Option<String>,
-    out_rx: &mpsc::Receiver<Value>,
-    events_tx: &EventSender<RemoteClientEvent>,
-) -> SessionEnd {
+    url: &'a str,
+    pairing_code: Option<&'a str>,
+    pairing_password: Option<&'a str>,
+    out_rx: &'a mpsc::Receiver<Value>,
+    events_tx: &'a EventSender<RemoteClientEvent>,
+}
+
+fn run_ws_session(ctx: &WsSessionCtx<'_>, host: &mut SavedRemoteHost) -> SessionEnd {
+    let WsSessionCtx {
+        shared_gen,
+        generation,
+        url,
+        pairing_code,
+        pairing_password,
+        out_rx,
+        events_tx,
+    } = *ctx;
     let Ok((mut socket, _)) = connect(url) else {
         return SessionEnd::Dropped {
             was_authenticated: false,
@@ -338,7 +347,7 @@ fn run_ws_session(
 
     let is_relay = matches!(host.mode, RemoteClientMode::Relay { .. });
     let hello_code = match &host.mode {
-        RemoteClientMode::Relay { code, .. } => pairing_code.or_else(|| Some(code.clone())),
+        RemoteClientMode::Relay { code, .. } => pairing_code.or(Some(code.as_str())),
         RemoteClientMode::Direct { .. } => pairing_code,
     };
     let hello = json!({
@@ -441,10 +450,7 @@ fn run_ws_session(
             Ok(_) => {}
             Err(tungstenite::Error::Io(io_err))
                 if io_err.kind() == ErrorKind::WouldBlock
-                    || io_err.kind() == ErrorKind::TimedOut =>
-            {
-                continue;
-            }
+                    || io_err.kind() == ErrorKind::TimedOut => {}
             Err(error) => {
                 return SessionEnd::Dropped {
                     was_authenticated,
@@ -600,12 +606,10 @@ fn persist_saved_hosts(hosts: &[SavedRemoteHost]) {
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

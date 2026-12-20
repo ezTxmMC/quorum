@@ -72,8 +72,9 @@ pub fn render_topbar(
         let fb_count = app
             .store
             .active_session()
-            .map(|s| crate::state::context::effective_fallbacks(s, &app.store.data.settings).len())
-            .unwrap_or(app.store.data.settings.fallbacks.len());
+            .map_or(app.store.data.settings.fallbacks.len(), |s| {
+                crate::state::context::effective_fallbacks(s, &app.store.data.settings).len()
+            });
         let lim_pct = app
             .store
             .active_session()
@@ -219,7 +220,7 @@ pub fn render_topbar(
                                 .gap(em(8.0))
                                 .min_w_0()
                                 .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
-                                    cx.stop_propagation()
+                                    cx.stop_propagation();
                                 })
                                 .child(
                                     div()
@@ -276,7 +277,7 @@ pub fn render_topbar(
                         return d.child(
                             div()
                                 .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
-                                    cx.stop_propagation()
+                                    cx.stop_propagation();
                                 })
                                 .child(
                                     btn_ghost(theme)
@@ -323,7 +324,7 @@ pub fn render_topbar(
                                 .items_center()
                                 .gap(em(8.0))
                                 .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
-                                    cx.stop_propagation()
+                                    cx.stop_propagation();
                                 })
                                 .child(
                                     btn_ghost(theme)
@@ -638,11 +639,7 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
     }
     let theme = &app.theme;
     let lang = app.lang;
-    let cwd = app
-        .store
-        .active_session()
-        .map(|s| s.cwd.clone())
-        .unwrap_or_default();
+    let cwd = app.store.active_session().map_or_default(|s| s.cwd.clone());
 
     let agents_summary = app.store.active_session_agents();
     let active_run_live = app

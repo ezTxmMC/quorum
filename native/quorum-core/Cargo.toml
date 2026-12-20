@@ -20,11 +20,5 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[lints.rust]
-unsafe_code = "warn"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-unwrap_used = "warn"
-expect_used = "warn"
-panic = "warn"
+[lints]
+workspace = true

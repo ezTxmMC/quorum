@@ -158,8 +158,7 @@ pub fn legacy_data_directories(home: &Path) -> Vec<PathBuf> {
     } else if cfg!(target_os = "windows") {
         let appdata = std::env::var_os("APPDATA")
             .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData/Roaming"));
+            .map_or_else(|| home.join("AppData/Roaming"), PathBuf::from);
         candidates.push(appdata.join("ai-hub"));
     } else {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
@@ -648,8 +647,7 @@ fn write_migration_marker(
 ) -> io::Result<()> {
     let migrated_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     let payload = serde_json::json!({
         "from": legacy.to_string_lossy(),
         "copiedFiles": copied_files,
@@ -710,8 +708,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ));
         let legacy = base.join(".config/ai-hub");
         let target = base.join(".quorum");

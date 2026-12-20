@@ -46,8 +46,7 @@ impl ClaudeParser {
                         }
                         let output = block["content"]
                             .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| block["content"].to_string());
+                            .map_or_else(|| block["content"].to_string(), str::to_owned);
                         events.push(json!({"type":"tool_end","id":block["tool_use_id"],"output":output,"isError":block["is_error"].as_bool().unwrap_or(false)}));
                     }
                 }

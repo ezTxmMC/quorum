@@ -47,9 +47,8 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
     let path = status
         .and_then(|s| s.path.clone())
         .unwrap_or_else(|| "Nicht gefunden".to_owned());
-    let detected_models: Vec<String> = status
-        .map(|s| s.models.iter().map(model_display_label).collect())
-        .unwrap_or_default();
+    let detected_models: Vec<String> =
+        status.map_or_default(|s| s.models.iter().map(model_display_label).collect());
     let bin_name = provider_bin(active_provider);
     let features = provider_features(active_provider);
     let commands = cli_commands(active_provider);

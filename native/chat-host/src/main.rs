@@ -23,7 +23,7 @@ struct Launch {
     payload: Value,
 }
 
-fn run(directory: PathBuf) -> io::Result<()> {
+fn run(directory: &std::path::Path) -> io::Result<()> {
     let _lock = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -36,10 +36,10 @@ fn run(directory: PathBuf) -> io::Result<()> {
         return Err(io::Error::other("Chat bootstrap exceeds 32 MB"));
     }
     let mut launch: Launch = serde_json::from_str(&bootstrap)?;
-    let mut journal = Journal::new(&directory)?;
+    let mut journal = Journal::new(directory)?;
     journal.checkpoint()?;
     let local::Admission::Ready(_model_lock) =
-        local::admit(&directory, &launch.payload["request"], &mut journal)?
+        local::admit(directory, &launch.payload["request"], &mut journal)?
     else {
         return Ok(());
     };
@@ -55,7 +55,7 @@ fn run(directory: PathBuf) -> io::Result<()> {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            journal.append(json!({"type":"done","ok":false,"error":format!("Worker konnte nicht gestartet werden: {error}")}))?;
+            journal.append(&json!({"type":"done","ok":false,"error":format!("Worker konnte nicht gestartet werden: {error}")}))?;
             journal.state.status = "failed";
             journal.checkpoint()?;
             return Ok(());
@@ -171,9 +171,9 @@ fn run(directory: PathBuf) -> io::Result<()> {
             break;
         }
         match receiver.recv_timeout(Duration::from_millis(50)) {
-            Ok(Ok(event)) => journal.append(event)?,
+            Ok(Ok(event)) => journal.append(&event)?,
             Ok(Err(error)) => {
-                journal.append(json!({"type":"done","ok":false,"error":error.to_string()}))?;
+                journal.append(&json!({"type":"done","ok":false,"error":error.to_string()}))?;
                 group.terminate();
                 stopped.get_or_insert_with(Instant::now);
             }
@@ -181,7 +181,7 @@ fn run(directory: PathBuf) -> io::Result<()> {
             Err(RecvTimeoutError::Disconnected) => {
                 if let Some(status) = child.try_wait()? {
                     if !journal.done {
-                        journal.append(json!({"type":"done","ok":false,"error":format!("Worker beendet ({status})")}))?;
+                        journal.append(&json!({"type":"done","ok":false,"error":format!("Worker beendet ({status})")}))?;
                     }
                     drop(group);
                     break;
@@ -204,7 +204,7 @@ fn run(directory: PathBuf) -> io::Result<()> {
         .join()
         .map_err(|_| io::Error::other("Worker command writer failed"))?;
     if !journal.done {
-        journal.append(json!({"type":"done","ok":false,"error":"Gestoppt"}))?;
+        journal.append(&json!({"type":"done","ok":false,"error":"Gestoppt"}))?;
     }
     journal.state.status = if stopped.is_some() {
         "cancelled"
@@ -222,7 +222,7 @@ fn main() {
         .nth(1)
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("Missing chat job directory"))
-        .and_then(run);
+        .and_then(|dir| run(&dir));
     if let Err(error) = result {
         eprintln!("quorum-chat-host: {error}");
         std::process::exit(1);

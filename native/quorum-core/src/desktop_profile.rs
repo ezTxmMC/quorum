@@ -519,8 +519,7 @@ impl DesktopProfile {
                 let message_count = obj
                     .get("messages")
                     .and_then(Value::as_array)
-                    .map(Vec::len)
-                    .unwrap_or(0);
+                    .map_or(0, Vec::len);
                 obj.insert("messages".to_owned(), Value::Array(Vec::new()));
                 let header_json = serde_json::to_string(obj).map_err(io::Error::other)?;
                 stmt.execute(params![

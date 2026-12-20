@@ -677,10 +677,8 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                     .iter()
                                     .filter_map(|l| {
                                         let from = l["from"].as_str()?;
-                                        let name = node_names
-                                            .get(from)
-                                            .map(String::as_str)
-                                            .unwrap_or(from);
+                                        let name =
+                                            node_names.get(from).map_or(from, String::as_str);
                                         if let Some(p) = l["port"].as_str() {
                                             Some(format!("{name}:{p}"))
                                         } else {
@@ -1538,7 +1536,6 @@ fn render_selected_node_editor(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

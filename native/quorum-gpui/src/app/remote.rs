@@ -238,7 +238,7 @@ impl QuorumApp {
                         .filter(|p| !p.trim().is_empty())
                 })
                 .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
-                self.export_workspace_zip_for_cwd(cwd, cx);
+                self.export_workspace_zip_for_cwd(&cwd, cx);
             }
             "dismiss_banner" if !sid.is_empty() && self.store.banners.remove(sid).is_some() => {
                 self.store.remote_rev = self.store.remote_rev.wrapping_add(1);
@@ -296,7 +296,7 @@ impl QuorumApp {
                 } => {
                     self.start_goal_in_session(
                         sid,
-                        objective,
+                        &objective,
                         max_iterations,
                         verify_cmd,
                         Vec::new(),
@@ -406,7 +406,7 @@ impl QuorumApp {
             .as_u64()
             .map(|n| n.min(u32::MAX as u64) as u32);
         let verify_cmd = non_empty_trimmed(&cmd["verifyCmd"]);
-        self.start_goal_in_session(sid, objective, max_iterations, verify_cmd, Vec::new(), cx);
+        self.start_goal_in_session(sid, &objective, max_iterations, verify_cmd, Vec::new(), cx);
     }
 
     fn remote_cmd_set_global_system_prompt(&mut self, cmd: &Value, cx: &mut Context<Self>) {
@@ -781,7 +781,7 @@ impl QuorumApp {
             return;
         }
         self.host_password_input.update(cx, |i, cx| i.clear(cx));
-        let arg = pw.map(Value::String).unwrap_or(Value::Null);
+        let arg = pw.map_or(Value::Null, Value::String);
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = backend.call_async("remote:set-password", &[arg]).await;
@@ -796,7 +796,7 @@ impl QuorumApp {
                     app.set_toast_tone("Host-Passwort aktualisiert.", ToastTone::Ok, cx);
                 }
                 Err(err) => {
-                    app.set_toast_tone(format!("Passwort-Fehler: {err}"), ToastTone::Bad, cx)
+                    app.set_toast_tone(format!("Passwort-Fehler: {err}"), ToastTone::Bad, cx);
                 }
             });
         })

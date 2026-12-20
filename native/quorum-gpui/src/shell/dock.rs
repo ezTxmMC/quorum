@@ -400,11 +400,7 @@ fn collect_tree_rows(
 
 fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
-    let cwd = app
-        .store
-        .active_session()
-        .map(|s| s.cwd.clone())
-        .unwrap_or_default();
+    let cwd = app.store.active_session().map_or_default(|s| s.cwd.clone());
     if cwd.trim().is_empty() {
         return div()
             .flex_1()
@@ -1172,19 +1168,18 @@ fn render_agents_dock(
         .active_session_id
         .as_deref()
         .and_then(|id| app.store.active_run_id(id));
-    let active_live_msg_ids: HashSet<&str> = app
-        .store
-        .active_session_id
-        .as_deref()
-        .map(|sid| {
-            app.store
-                .runs
-                .values()
-                .filter(|r| r.session_id == sid)
-                .map(|r| r.message_id.as_str())
-                .collect()
-        })
-        .unwrap_or_default();
+    let active_live_msg_ids: HashSet<&str> =
+        app.store
+            .active_session_id
+            .as_deref()
+            .map_or_default(|sid| {
+                app.store
+                    .runs
+                    .values()
+                    .filter(|r| r.session_id == sid)
+                    .map(|r| r.message_id.as_str())
+                    .collect()
+            });
 
     let live_activity = active_session.and_then(|s| {
         s.messages
@@ -1219,63 +1214,61 @@ fn render_agents_dock(
     }
     let owned_ref = &owned_tool_ids;
     let live_ref = &active_live_msg_ids;
-    let tools: Vec<DockToolRow> = active_session
-        .map(|s| {
-            s.messages
-                .iter()
-                .enumerate()
-                .flat_map(|(mi, m)| {
-                    let msg_live = live_ref.contains(m.id.as_str());
-                    m.blocks.iter().enumerate().filter_map(move |(bi, b)| {
-                        if let Block::Tool {
-                            id,
-                            name,
-                            input,
-                            output,
-                            running,
-                            is_error,
-                            parent_id,
-                            ..
-                        } = b
+    let tools: Vec<DockToolRow> = active_session.map_or_default(|s| {
+        s.messages
+            .iter()
+            .enumerate()
+            .flat_map(|(mi, m)| {
+                let msg_live = live_ref.contains(m.id.as_str());
+                m.blocks.iter().enumerate().filter_map(move |(bi, b)| {
+                    if let Block::Tool {
+                        id,
+                        name,
+                        input,
+                        output,
+                        running,
+                        is_error,
+                        parent_id,
+                        ..
+                    } = b
+                    {
+                        if parent_id.is_some()
+                            || (!id.is_empty() && owned_ref.contains(id.as_str()))
                         {
-                            if parent_id.is_some()
-                                || (!id.is_empty() && owned_ref.contains(id.as_str()))
-                            {
-                                return None;
-                            }
-                            let key = if id.is_empty() {
-                                format!("{mi}-{bi}")
-                            } else {
-                                id.clone()
-                            };
-                            let arg_preview = tool_arg_preview(name, input);
-                            let input_str = if input.is_null() {
-                                String::new()
-                            } else {
-                                serde_json::to_string_pretty(input)
-                                    .unwrap_or_default()
-                                    .chars()
-                                    .take(1200)
-                                    .collect()
-                            };
-                            Some(DockToolRow {
-                                key,
-                                name: name.clone(),
-                                icon_name: tool_kind_icon(name),
-                                arg_preview,
-                                running: msg_live && running.unwrap_or(false),
-                                err: is_error.unwrap_or(false),
-                                input_str,
-                                output_opt: output.as_ref().map(|o| o.chars().take(1500).collect()),
-                            })
-                        } else {
-                            None
+                            return None;
                         }
-                    })
+                        let key = if id.is_empty() {
+                            format!("{mi}-{bi}")
+                        } else {
+                            id.clone()
+                        };
+                        let arg_preview = tool_arg_preview(name, input);
+                        let input_str = if input.is_null() {
+                            String::new()
+                        } else {
+                            serde_json::to_string_pretty(input)
+                                .unwrap_or_default()
+                                .chars()
+                                .take(1200)
+                                .collect()
+                        };
+                        Some(DockToolRow {
+                            key,
+                            name: name.clone(),
+                            icon_name: tool_kind_icon(name),
+                            arg_preview,
+                            running: msg_live && running.unwrap_or(false),
+                            err: is_error.unwrap_or(false),
+                            input_str,
+                            output_opt: output.as_ref().map(|o| o.chars().take(1500).collect()),
+                        })
+                    } else {
+                        None
+                    }
                 })
-                .collect()
-        })
-        .unwrap_or_default();
+            })
+            .collect()
+    });
 
     let has_structured = summary.has_agents_or_swarm();
     let filter = app.agent_dock_filter;

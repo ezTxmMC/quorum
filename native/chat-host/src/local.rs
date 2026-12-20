@@ -29,7 +29,7 @@ pub fn admit(directory: &Path, request: &Value, journal: &mut Journal) -> io::Re
     loop {
         if directory.join("stop").exists() {
             journal.append(
-                json!({"type":"done","ok":false,"error":"Wartender Modelllauf gestoppt"}),
+                &json!({"type":"done","ok":false,"error":"Wartender Modelllauf gestoppt"}),
             )?;
             journal.state.status = "cancelled";
             journal.checkpoint()?;
@@ -41,7 +41,7 @@ pub fn admit(directory: &Path, request: &Value, journal: &mut Journal) -> io::Re
             Err(std::fs::TryLockError::WouldBlock) => {}
         }
         if !notified {
-            journal.append(json!({"type":"notice","level":"info","text":"Ein lokales Modell läuft bereits. Dieser Chat wartet auf freien Modellspeicher."}))?;
+            journal.append(&json!({"type":"notice","level":"info","text":"Ein lokales Modell läuft bereits. Dieser Chat wartet auf freien Modellspeicher."}))?;
             notified = true;
         }
         journal.checkpoint()?;

@@ -1,8 +1,8 @@
 use crate::theme::{BASE_REM_PX, em, with_alpha};
 use crate::ui::icons::icon_svg;
 use gpui::{
-    Animation, AnimationExt, App, ElementId, Hsla, InteractiveElement, IntoElement, LineCap,
-    LineJoin, PathBuilder, PathStyle, Rems, ScrollEvent, ScrollHandle, SharedString,
+    Animation, AnimationExt, AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement,
+    LineCap, LineJoin, PathBuilder, PathStyle, Rems, ScrollEvent, ScrollHandle, SharedString,
     SpringAnimation, SpringConfig, SpringPlayback, StatefulInteractiveElement, StrokeOptions,
     Styled, Transformation, Window, canvas, div, ease_in_out, ease_out_quint, percentage, point,
     prelude::*, pulsating_between, px,
@@ -10,13 +10,32 @@ use gpui::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const COMPOSER_BEAM_RADIUS_PX: f32 = 20.0;
 const SMOOTH_SCROLL_RATE: f32 = 18.0;
 const SMOOTH_SCROLL_SNAP_PX: f32 = 0.35;
 const SMOOTH_SCROLL_WHEEL_BOOST: f32 = 1.15;
 const MAX_SMOOTH_SCROLL_HANDLES: usize = 128;
+
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+static SMOOTH_SCROLL_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_reduce_motion(enabled: bool) {
+    REDUCE_MOTION.store(enabled, Ordering::Relaxed);
+}
+
+pub fn reduce_motion_enabled() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
+pub fn set_smooth_scroll_enabled(enabled: bool) {
+    SMOOTH_SCROLL_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn smooth_scroll_enabled() -> bool {
+    SMOOTH_SCROLL_ENABLED.load(Ordering::Relaxed)
+}
 
 struct SmoothScrollEntry {
     handle: ScrollHandle,
@@ -122,7 +141,7 @@ pub fn handle_smooth_scroll_event(
 ) -> f32 {
     cx.stop_propagation();
     let dy: f32 = ev.delta.pixel_delta(window.line_height()).y.into();
-    if ev.delta.precise() || !dy.is_finite() || dy.abs() < 0.01 {
+    if !smooth_scroll_enabled() || ev.delta.precise() || !dy.is_finite() || dy.abs() < 0.01 {
         cancel_smooth_scroll(key);
         return dy;
     }
@@ -197,11 +216,19 @@ pub const SPRING_SMOOTH: SpringConfig = SpringConfig::new(340.0, 36.0, 1.0);
 pub const SPRING_BOUNCY: SpringConfig = SpringConfig::new(460.0, 27.0, 1.0);
 
 pub fn spring_phase(config: SpringConfig, active: bool) -> SpringAnimation<bool> {
-    SpringAnimation::new(config).to(active).with_epsilon(0.002)
+    let anim = SpringAnimation::new(config).to(active).with_epsilon(0.002);
+    if reduce_motion_enabled() {
+        return anim.playback(SpringPlayback::Completed);
+    }
+    anim
 }
 
 pub fn spring_scalar(config: SpringConfig, target: f32) -> SpringAnimation<f32> {
-    SpringAnimation::new(config).to(target).with_epsilon(0.002)
+    let anim = SpringAnimation::new(config).to(target).with_epsilon(0.002);
+    if reduce_motion_enabled() {
+        return anim.playback(SpringPlayback::Completed);
+    }
+    anim
 }
 
 pub fn spring_scalar_snapped(
@@ -210,7 +237,7 @@ pub fn spring_scalar_snapped(
     snap: bool,
 ) -> SpringAnimation<f32> {
     let anim = spring_scalar(config, target);
-    if snap {
+    if snap || reduce_motion_enabled() {
         return anim.playback(SpringPlayback::Completed);
     }
     anim
@@ -219,27 +246,37 @@ pub fn spring_scalar_snapped(
 pub fn pop_in<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     element: E,
-) -> impl IntoElement {
-    element.with_animation(
-        id,
-        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-        |el, t| {
-            let clamped = t.clamp(0.0, 1.0);
-            el.opacity(clamped).mt(em(6.0 * (1.0 - clamped)))
-        },
-    )
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+            |el, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                el.opacity(clamped).mt(em(6.0 * (1.0 - clamped)))
+            },
+        )
+        .into_any_element()
 }
 
 // Opacity-only entrance for gpui::anchored() popovers, whose children must have no outer margin.
 pub fn pop_anchored<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     element: E,
-) -> impl IntoElement {
-    element.with_animation(
-        id,
-        Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
-        |el, t| el.opacity(t.clamp(0.0, 1.0)),
-    )
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+            |el, t| el.opacity(t.clamp(0.0, 1.0)),
+        )
+        .into_any_element()
 }
 
 pub fn chevron_indicator(open: bool, color: Hsla) -> gpui::AnyElement {
@@ -255,96 +292,126 @@ pub fn chevron_indicator(open: bool, color: Hsla) -> gpui::AnyElement {
 pub fn backdrop_in<E: Styled + InteractiveElement + IntoElement + 'static>(
     id: impl Into<ElementId>,
     element: E,
-) -> impl IntoElement {
-    element
+) -> AnyElement {
+    let occluded = element
         .occlude()
-        .on_scroll(|_ev, _win, cx| cx.stop_propagation())
+        .on_scroll(|_ev, _win, cx| cx.stop_propagation());
+    if reduce_motion_enabled() {
+        return occluded.into_any_element();
+    }
+    occluded
         .with_animation(
             id,
             Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
             |el, t| el.opacity(t.clamp(0.0, 1.0)),
         )
+        .into_any_element()
 }
 
 pub fn route_enter<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     direction: i8,
     element: E,
-) -> impl IntoElement {
-    element.with_animation(
-        id,
-        Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-        move |el, t| {
-            let clamped = t.clamp(0.0, 1.0);
-            let rem = 1.0 - clamped;
-            let el = el.opacity(clamped);
-            if direction > 0 {
-                return el.pl(em(16.0 * rem));
-            }
-            if direction < 0 {
-                return el.pr(em(16.0 * rem));
-            }
-            el.pt(em(8.0 * rem))
-        },
-    )
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+            move |el, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                let rem = 1.0 - clamped;
+                let el = el.opacity(clamped);
+                if direction > 0 {
+                    return el.pl(em(16.0 * rem));
+                }
+                if direction < 0 {
+                    return el.pr(em(16.0 * rem));
+                }
+                el.pt(em(8.0 * rem))
+            },
+        )
+        .into_any_element()
 }
 
 pub fn msg_send_in<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     element: E,
-) -> impl IntoElement {
-    element.with_animation(
-        id,
-        Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()),
-        |el, t| {
-            let clamped = t.clamp(0.0, 1.0);
-            el.opacity(clamped).mt(em(14.0 * (1.0 - clamped)))
-        },
-    )
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()),
+            |el, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                el.opacity(clamped).mt(em(14.0 * (1.0 - clamped)))
+            },
+        )
+        .into_any_element()
 }
 
 pub fn panel_slide_in<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     element: E,
-) -> impl IntoElement {
-    element.with_animation(
-        id,
-        Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-        |el, t| {
-            let clamped = t.clamp(0.0, 1.0);
-            el.opacity(clamped).ml(em(14.0 * (1.0 - clamped)))
-        },
-    )
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+            |el, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                el.opacity(clamped).ml(em(14.0 * (1.0 - clamped)))
+            },
+        )
+        .into_any_element()
 }
 
 pub fn tab_enter<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     element: E,
-) -> impl IntoElement {
-    element.with_animation(
-        id,
-        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-        |el, t| {
-            let clamped = t.clamp(0.0, 1.0);
-            el.opacity(clamped).pt(em(8.0 * (1.0 - clamped)))
-        },
-    )
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+            |el, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                el.opacity(clamped).pt(em(8.0 * (1.0 - clamped)))
+            },
+        )
+        .into_any_element()
 }
 
 pub fn bar_grow<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     target_height: f32,
     element: E,
-) -> impl IntoElement {
-    element.with_animation(
-        id,
-        Animation::new(Duration::from_millis(360)).with_easing(ease_out_quint()),
-        move |el, t| {
-            let clamped = t.clamp(0.0, 1.0);
-            el.h(em((target_height * clamped).max(2.0)))
-                .opacity(0.35 + 0.65 * clamped)
-        },
-    )
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.h(em(target_height.max(2.0))).into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(360)).with_easing(ease_out_quint()),
+            move |el, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                el.h(em((target_height * clamped).max(2.0)))
+                    .opacity(0.35 + 0.65 * clamped)
+            },
+        )
+        .into_any_element()
 }
 
 pub fn pulsing_dot(id: impl Into<ElementId>, color: Hsla, size: Rems) -> impl IntoElement {
@@ -393,113 +460,231 @@ pub fn spinning_icon(
     )
 }
 
-fn sample_rounded_top_beam(w: f32, r: f32, t: f32, beam_frac: f32) -> Vec<(f32, f32)> {
-    if !w.is_finite() || !r.is_finite() || w <= 4.0 || r <= 0.5 {
+const BEAM_STROKE_INSET_PX: f32 = 0.85;
+const BEAM_ARC_SWEEP_RAD: f32 = 0.48 * PI;
+
+fn beam_glide_ease(t: f32) -> f32 {
+    let clamped = t.clamp(0.0, 1.0);
+    0.35 * ease_in_out(clamped) + 0.65 * clamped
+}
+
+fn push_beam_point(pts: &mut Vec<(f32, f32)>, pt: (f32, f32)) {
+    if let Some(&(px_prev, py_prev)) = pts.last()
+        && (px_prev - pt.0).abs() < 0.01
+        && (py_prev - pt.1).abs() < 0.01
+    {
+        return;
+    }
+    pts.push(pt);
+}
+
+fn sample_rounded_top_segment(w: f32, r: f32, start_s: f32, end_s: f32) -> Vec<(f32, f32)> {
+    if !w.is_finite() || !r.is_finite() || w <= 4.0 || r <= 1.0 || end_s - start_s < 1.0 {
         return Vec::new();
     }
-    let inset = 0.75_f32;
-    let rad = (r - inset).max(1.0).min((w * 0.5) - inset);
+    let rad = (r - BEAM_STROKE_INSET_PX)
+        .max(1.0)
+        .min((w * 0.5) - BEAM_STROKE_INSET_PX);
     let left_cx = r;
     let right_cx = (w - r).max(r);
     let cy = r;
     let straight_len = (right_cx - left_cx).max(0.0);
-
-    // Follow the upper-left corner curve (~194°..270°), top straight edge, and upper-right curve (270°..346°).
-    let arc_sweep = 0.42 * PI;
-    let arc_len = rad * arc_sweep;
+    let arc_len = rad * BEAM_ARC_SWEEP_RAD;
     let total_len = arc_len * 2.0 + straight_len;
     if total_len <= 1.0 {
         return Vec::new();
     }
 
-    let beam_len = total_len * beam_frac.clamp(0.1, 0.8);
-    let start_s = (-beam_len + t.clamp(0.0, 1.0) * (total_len + beam_len)).max(0.0);
-    let end_s = (start_s + beam_len).min(total_len);
-    if end_s - start_s < 1.5 {
+    let s0 = start_s.clamp(0.0, total_len);
+    let s1 = end_s.clamp(0.0, total_len);
+    if s1 - s0 < 1.0 {
         return Vec::new();
     }
 
-    let point_at = |s: f32| -> (f32, f32) {
-        if s <= arc_len {
-            let frac = if arc_len > 0.0 { s / arc_len } else { 1.0 };
-            let angle = (1.5 * PI - arc_sweep) + frac * arc_sweep;
-            (left_cx + rad * angle.cos(), cy + rad * angle.sin())
-        } else if s <= arc_len + straight_len {
-            let x = left_cx + (s - arc_len);
-            (x, cy - rad)
-        } else {
-            let rem = (s - arc_len - straight_len).min(arc_len);
-            let frac = if arc_len > 0.0 { rem / arc_len } else { 0.0 };
-            let angle = 1.5 * PI + frac * arc_sweep;
-            (right_cx + rad * angle.cos(), cy + rad * angle.sin())
-        }
-    };
+    let mut pts = Vec::with_capacity(48);
 
-    const SEGMENTS: usize = 28;
-    let mut pts = Vec::with_capacity(SEGMENTS + 1);
-    for i in 0..=SEGMENTS {
-        let s = start_s + (end_s - start_s) * (i as f32 / SEGMENTS as f32);
-        pts.push(point_at(s));
+    // 1. Upper-left rounded corner arc (~184°..270°).
+    if s0 < arc_len && arc_len > 0.01 {
+        let a0 = s0;
+        let a1 = s1.min(arc_len);
+        let steps = ((a1 - a0) / 1.5).ceil().clamp(4.0, 24.0) as usize;
+        for i in 0..=steps {
+            let s = a0 + (a1 - a0) * (i as f32 / steps as f32);
+            let frac = s / arc_len;
+            let angle = (1.5 * PI - BEAM_ARC_SWEEP_RAD) + frac * BEAM_ARC_SWEEP_RAD;
+            push_beam_point(
+                &mut pts,
+                (left_cx + rad * angle.cos(), cy + rad * angle.sin()),
+            );
+        }
     }
+
+    // 2. Top straight border segment.
+    let straight_end = arc_len + straight_len;
+    if s1 > arc_len && s0 < straight_end && straight_len > 0.01 {
+        let t0 = s0.max(arc_len);
+        let t1 = s1.min(straight_end);
+        let y_top = cy - rad;
+        push_beam_point(&mut pts, (left_cx + (t0 - arc_len), y_top));
+        push_beam_point(&mut pts, (left_cx + (t1 - arc_len), y_top));
+    }
+
+    // 3. Upper-right rounded corner arc (270°..356°).
+    if s1 > straight_end && arc_len > 0.01 {
+        let b0 = s0.max(straight_end);
+        let b1 = s1;
+        let steps = ((b1 - b0) / 1.5).ceil().clamp(4.0, 24.0) as usize;
+        for i in 0..=steps {
+            let s = b0 + (b1 - b0) * (i as f32 / steps as f32);
+            let frac = (s - straight_end) / arc_len;
+            let angle = 1.5 * PI + frac * BEAM_ARC_SWEEP_RAD;
+            push_beam_point(
+                &mut pts,
+                (right_cx + rad * angle.cos(), cy + rad * angle.sin()),
+            );
+        }
+    }
+
     pts
 }
 
+fn rounded_top_path_len(w: f32, r: f32) -> f32 {
+    if !w.is_finite() || !r.is_finite() || w <= 4.0 || r <= 1.0 {
+        return 0.0;
+    }
+    let rad = (r - BEAM_STROKE_INSET_PX)
+        .max(1.0)
+        .min((w * 0.5) - BEAM_STROKE_INSET_PX);
+    let straight_len = ((w - r).max(r) - r).max(0.0);
+    rad * BEAM_ARC_SWEEP_RAD * 2.0 + straight_len
+}
+
+fn sample_rounded_top_beam(w: f32, r: f32, t: f32, beam_frac: f32) -> (Vec<(f32, f32)>, f32) {
+    let total_len = rounded_top_path_len(w, r);
+    if total_len <= 1.0 {
+        return (Vec::new(), 0.0);
+    }
+
+    let beam_len = total_len * beam_frac.clamp(0.1, 0.8);
+    let raw_start = -beam_len + t.clamp(0.0, 1.0) * (total_len + beam_len);
+    let raw_end = raw_start + beam_len;
+    let start_s = raw_start.max(0.0);
+    let end_s = raw_end.min(total_len);
+    let visible_len = end_s - start_s;
+    if visible_len < 1.5 {
+        return (Vec::new(), 0.0);
+    }
+
+    let fade_len = (beam_len * 0.35).max(16.0);
+    let edge_alpha = (visible_len / fade_len).clamp(0.0, 1.0);
+    let pts = sample_rounded_top_segment(w, r, start_s, end_s);
+    (pts, edge_alpha)
+}
+
+fn paint_beam_strokes(
+    ox: f32,
+    oy: f32,
+    pts: &[(f32, f32)],
+    accent: Hsla,
+    alpha_scale: f32,
+    window: &mut Window,
+) {
+    if pts.len() < 2 || alpha_scale <= 0.005 {
+        return;
+    }
+    let paint_stroke = |width: f32, color: Hsla, window: &mut Window| {
+        let mut builder =
+            PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: width,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                miter_limit: 4.0,
+            }));
+        builder.move_to(point(px(ox + pts[0].0), px(oy + pts[0].1)));
+        for &(x, y) in pts.iter().skip(1) {
+            builder.line_to(point(px(ox + x), px(oy + y)));
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    };
+    paint_stroke(3.8, with_alpha(accent, 0.24 * alpha_scale), window);
+    paint_stroke(1.8, with_alpha(accent, 0.94 * alpha_scale), window);
+}
+
 // Soft glowing top accent bar hugging the rounded composer border while an agent run is active.
-pub fn run_beam(id: impl Into<ElementId>, accent: Hsla) -> impl IntoElement {
-    div()
+pub fn run_beam(id: impl Into<ElementId>, accent: Hsla, corner_radius_px: f32) -> AnyElement {
+    let radius_1x = corner_radius_px.clamp(4.0, 28.0);
+    // Offset by -1px on top/left/right to cancel `composer_shell`'s `border_1()` padding-box inset
+    // so the painted curve aligns 1:1 with the outer rounded border.
+    let container = div()
         .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(em(COMPOSER_BEAM_RADIUS_PX + 2.0))
-        .with_animation(
-            id,
-            Animation::new(Duration::from_millis(2100))
-                .repeat_synced()
-                .with_easing(ease_in_out)
-                .with_max_fps(30.0),
-            move |el, t| {
-                el.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, _cx| {
-                            let w = f32::from(bounds.size.width);
-                            let h = f32::from(bounds.size.height);
-                            let scale = f32::from(window.rem_size()) / BASE_REM_PX;
-                            let r = (COMPOSER_BEAM_RADIUS_PX * scale)
-                                .min(w * 0.45)
-                                .min((h - 1.0).max(2.0));
-                            let pts = sample_rounded_top_beam(w, r, t, 0.36);
-                            if pts.len() < 2 {
-                                return;
-                            }
-                            let ox = f32::from(bounds.origin.x);
-                            let oy = f32::from(bounds.origin.y);
-                            let paint_stroke = |width: f32, color: Hsla, window: &mut Window| {
-                                let mut builder = PathBuilder::stroke(px(width)).with_style(
-                                    PathStyle::Stroke(StrokeOptions {
-                                        line_width: width,
-                                        line_cap: LineCap::Round,
-                                        line_join: LineJoin::Round,
-                                        miter_limit: 4.0,
-                                    }),
-                                );
-                                builder.move_to(point(px(ox + pts[0].0), px(oy + pts[0].1)));
-                                for &(x, y) in pts.iter().skip(1) {
-                                    builder.line_to(point(px(ox + x), px(oy + y)));
-                                }
-                                if let Ok(path) = builder.build() {
-                                    window.paint_path(path, color);
-                                }
-                            };
-                            paint_stroke(4.2, with_alpha(accent, 0.22), window);
-                            paint_stroke(2.0, with_alpha(accent, 0.92), window);
-                        },
-                    )
-                    .size_full(),
+        .top(px(-1.0))
+        .left(px(-1.0))
+        .right(px(-1.0))
+        .h(em(radius_1x + 4.0));
+
+    if reduce_motion_enabled() {
+        return container
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _cx| {
+                        let w = f32::from(bounds.size.width);
+                        let h = f32::from(bounds.size.height);
+                        let scale = f32::from(window.rem_size()) / BASE_REM_PX;
+                        let r = (radius_1x * scale).min(w * 0.5).min((h - 2.0).max(2.0));
+                        let total_len = rounded_top_path_len(w, r);
+                        let pts = sample_rounded_top_segment(w, r, 0.0, total_len);
+                        paint_beam_strokes(
+                            f32::from(bounds.origin.x),
+                            f32::from(bounds.origin.y),
+                            &pts,
+                            accent,
+                            0.65,
+                            window,
+                        );
+                    },
                 )
-            },
+                .size_full(),
+            )
+            .into_any_element();
+    }
+
+    container
+        .child(
+            div().size_full().with_animation(
+                id,
+                Animation::new(Duration::from_millis(1800))
+                    .repeat_synced()
+                    .with_easing(beam_glide_ease)
+                    .with_max_fps(30.0),
+                move |el, t| {
+                    el.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _cx| {
+                                let w = f32::from(bounds.size.width);
+                                let h = f32::from(bounds.size.height);
+                                let scale = f32::from(window.rem_size()) / BASE_REM_PX;
+                                let r = (radius_1x * scale).min(w * 0.5).min((h - 2.0).max(2.0));
+                                let (pts, edge_alpha) = sample_rounded_top_beam(w, r, t, 0.34);
+                                paint_beam_strokes(
+                                    f32::from(bounds.origin.x),
+                                    f32::from(bounds.origin.y),
+                                    &pts,
+                                    accent,
+                                    edge_alpha,
+                                    window,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+                },
+            ),
         )
+        .into_any_element()
 }
 
 // 2-step blink (~1.9 Hz) eliminates idle 20 FPS full-window redraws while keeping a crisp cursor.
@@ -560,21 +745,74 @@ mod tests {
     }
 
     #[test]
-    fn rounded_top_beam_stays_inside_rounded_corner_bounds() {
+    fn rounded_top_beam_sweeps_continuously_and_hugs_corner_arcs() {
         let w = 640.0_f32;
-        let r = 20.0_f32;
-        for step in 1..10 {
-            let t = step as f32 / 10.0;
-            let pts = sample_rounded_top_beam(w, r, t, 0.36);
-            assert!(pts.len() >= 2);
-            for (x, y) in pts {
-                assert!(x >= 0.0 && x <= w, "x out of bounds: {x}");
-                assert!(y >= 0.0 && y <= r + 1.0, "y out of bounds: {y}");
-                // Points near the left/right corners must curve downward below y = 0.75.
-                if x < r - 4.0 || x > w - r + 4.0 {
-                    assert!(y > 0.75, "corner point did not curve: ({x}, {y})");
+        for r in [9.0_f32, 20.0, 24.0] {
+            let (empty_start, alpha_start) = sample_rounded_top_beam(w, r, 0.0, 0.34);
+            assert!(empty_start.is_empty());
+            assert_eq!(alpha_start, 0.0);
+
+            let (empty_end, alpha_end) = sample_rounded_top_beam(w, r, 1.0, 0.34);
+            assert!(empty_end.is_empty());
+            assert_eq!(alpha_end, 0.0);
+
+            // Early entry must advance monotonically rather than freezing at full beam length.
+            let mut prev_max_x = -1.0_f32;
+            for step in [2, 5, 10, 15, 22, 35, 50, 70, 88, 95] {
+                let t = step as f32 / 100.0;
+                let (pts, alpha) = sample_rounded_top_beam(w, r, t, 0.34);
+                assert!(pts.len() >= 2, "expected points at t={t}, r={r}");
+                assert!(alpha > 0.0 && alpha <= 1.0);
+                let max_x = pts.iter().map(|(x, _)| *x).fold(0.0_f32, f32::max);
+                assert!(
+                    max_x >= prev_max_x - 0.01,
+                    "beam head did not advance at t={t}: {max_x} < {prev_max_x}"
+                );
+                prev_max_x = max_x;
+
+                let rad = r - BEAM_STROKE_INSET_PX;
+                for &(x, y) in &pts {
+                    assert!(x >= 0.0 && x <= w, "x out of bounds: {x}");
+                    assert!(y >= 0.0 && y <= r + 0.5, "y out of bounds: {y}");
+                    if x < r - 0.1 {
+                        let dist = ((x - r).powi(2) + (y - r).powi(2)).sqrt();
+                        assert!(
+                            (dist - rad).abs() < 0.05,
+                            "left arc radius drift: got {dist}, expected {rad}"
+                        );
+                    } else if x > w - r + 0.1 {
+                        let dist = ((x - (w - r)).powi(2) + (y - r).powi(2)).sqrt();
+                        assert!(
+                            (dist - rad).abs() < 0.05,
+                            "right arc radius drift: got {dist}, expected {rad}"
+                        );
+                    } else {
+                        assert!(
+                            (y - BEAM_STROKE_INSET_PX).abs() < 0.05,
+                            "top straight y drift: got {y}"
+                        );
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn motion_and_smooth_scroll_flags_roundtrip() {
+        let prev_motion = reduce_motion_enabled();
+        let prev_scroll = smooth_scroll_enabled();
+
+        set_reduce_motion(true);
+        assert!(reduce_motion_enabled());
+        set_reduce_motion(false);
+        assert!(!reduce_motion_enabled());
+
+        set_smooth_scroll_enabled(false);
+        assert!(!smooth_scroll_enabled());
+        set_smooth_scroll_enabled(true);
+        assert!(smooth_scroll_enabled());
+
+        set_reduce_motion(prev_motion);
+        set_smooth_scroll_enabled(prev_scroll);
     }
 }

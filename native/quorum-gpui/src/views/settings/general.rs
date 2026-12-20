@@ -3,8 +3,8 @@ use crate::app::QuorumApp;
 use crate::i18n::{Lang, tr};
 use crate::state::catalog::{enabled_providers, provider_meta};
 use crate::state::models::CompactionSettings;
-use crate::state::store::short_path;
-use crate::theme::{ACCENT_PRESETS, ThemeMode, em, rgb_u32, with_alpha};
+use crate::state::store::{SettingsTab, short_path};
+use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{
@@ -16,7 +16,6 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
     let theme = &app.theme;
     let lang = app.lang;
     let settings = &app.store.data.settings;
-    let is_dark = app.theme.mode == ThemeMode::Dark;
     let shortcuts = [
         ("Strg+K", "Befehlspalette & Chat-Schnellwechsel"),
         ("Strg+N", "Neuer Chat"),
@@ -44,7 +43,6 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
         ("Strg+,", "Einstellungen öffnen"),
         ("Esc", "Menü / Suche / Dialog schließen oder Lauf stoppen"),
     ];
-    let entity_theme = cx.entity().downgrade();
     let entity_lang = cx.entity().downgrade();
 
     div()
@@ -54,112 +52,60 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
         .child(tab_header(
             theme,
             tr(lang, "Allgemein"),
-            "Darstellung, Sprache, Workspace und Tastenkürzel.",
+            tr(lang, "Sprache, Leistung, Workspace und Tastenkürzel."),
         ))
         .child(
             section_card(theme)
-                .child(card_title(theme, "Darstellung", None))
                 .child(
                     div()
-                        .w_full()
                         .flex()
-                        .gap(em(14.0))
+                        .items_center()
+                        .justify_between()
+                        .gap(em(10.0))
+                        .child(card_title(theme, tr(lang, "Sprache & Region"), None))
                         .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .child(field_caption(theme, "Theme"))
-                                .child(segmented_slider(
-                                    "set-theme-slider",
-                                    theme,
-                                    vec![
-                                        SegmentedOption {
-                                            id: "theme-dark",
-                                            label: tr(lang, "Dunkel").into(),
-                                            icon: Some("moon"),
-                                            dot: None,
-                                        },
-                                        SegmentedOption {
-                                            id: "theme-light",
-                                            label: tr(lang, "Hell").into(),
-                                            icon: Some("sun"),
-                                            dot: None,
-                                        },
-                                    ],
-                                    if is_dark { 0 } else { 1 },
-                                    move |idx, _win, cx| {
-                                        let _ = entity_theme.update(cx, |app, cx| {
-                                            app.set_theme_mode(
-                                                if idx == 0 { "dark" } else { "light" },
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .child(field_caption(theme, tr(lang, "Sprache")))
-                                .child(segmented_slider(
-                                    "set-lang-slider",
-                                    theme,
-                                    vec![
-                                        SegmentedOption {
-                                            id: "lang-de",
-                                            label: "Deutsch".into(),
-                                            icon: None,
-                                            dot: None,
-                                        },
-                                        SegmentedOption {
-                                            id: "lang-en",
-                                            label: "English".into(),
-                                            icon: None,
-                                            dot: None,
-                                        },
-                                    ],
-                                    if lang == Lang::De { 0 } else { 1 },
-                                    move |idx, _win, cx| {
-                                        let _ = entity_lang.update(cx, |app, cx| {
-                                            app.set_language(
-                                                if idx == 0 { Lang::De } else { Lang::En },
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                )),
+                            btn_ghost(theme)
+                                .id("gen-open-appearance")
+                                .text_color(theme.accent)
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.open_settings(SettingsTab::Appearance, cx);
+                                }))
+                                .child(icon("palette", 13.0, theme.accent))
+                                .child(tr(lang, "Aussehen anpassen")),
                         ),
                 )
                 .child(
                     div()
+                        .w_full()
                         .flex()
                         .flex_col()
-                        .child(field_caption(theme, tr(lang, "Akzentfarbe")))
-                        .child(div().flex().flex_wrap().gap(em(10.0)).children(
-                            ACCENT_PRESETS.into_iter().map(|(name, hex)| {
-                                let active = settings.accent.eq_ignore_ascii_case(hex);
-                                let color_u32 =
-                                    crate::theme::parse_hex_rgb(hex).unwrap_or(0x7c8cff);
-                                div()
-                                    .id(SharedString::from(format!("set-accent-{name}")))
-                                    .w(em(28.0))
-                                    .h(em(28.0))
-                                    .rounded_full()
-                                    .bg(rgb_u32(color_u32))
-                                    .border_2()
-                                    .border_color(if active {
-                                        theme.text
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                        this.set_accent(hex, cx);
-                                    }))
-                            }),
+                        .child(field_caption(theme, tr(lang, "Sprache")))
+                        .child(segmented_slider(
+                            "set-lang-slider",
+                            theme,
+                            vec![
+                                SegmentedOption {
+                                    id: "lang-de",
+                                    label: "Deutsch".into(),
+                                    icon: None,
+                                    dot: None,
+                                },
+                                SegmentedOption {
+                                    id: "lang-en",
+                                    label: "English".into(),
+                                    icon: None,
+                                    dot: None,
+                                },
+                            ],
+                            if lang == Lang::De { 0 } else { 1 },
+                            move |idx, _win, cx| {
+                                let _ = entity_lang.update(cx, |app, cx| {
+                                    app.set_language(
+                                        if idx == 0 { Lang::De } else { Lang::En },
+                                        cx,
+                                    );
+                                });
+                            },
                         )),
                 ),
         )

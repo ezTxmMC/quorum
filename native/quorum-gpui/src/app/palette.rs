@@ -1,7 +1,7 @@
 use super::QuorumApp;
 use crate::i18n::{Lang, tr};
 use crate::state::store::{DockPanel, Route, SettingsTab, ToastTone};
-use crate::theme::{em, with_alpha};
+use crate::theme::{ThemeMode, em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
 use crate::ui::motion::{backdrop_in, pop_in, smooth_scroll_y};
@@ -147,12 +147,12 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
         PaletteItem {
             id: "cmd-toggle-theme".into(),
             label: tr(lang, "Farbschema wechseln").into(),
-            subtitle: if app.store.data.settings.theme == "light" {
+            subtitle: if app.theme.mode == ThemeMode::Light {
                 tr(lang, "Zu Dunkel wechseln").into()
             } else {
                 tr(lang, "Zu Hell wechseln").into()
             },
-            icon_name: if app.store.data.settings.theme == "light" {
+            icon_name: if app.theme.mode == ThemeMode::Light {
                 "moon"
             } else {
                 "sun"
@@ -295,13 +295,26 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
             label: tr(lang, "Einstellungen öffnen").into(),
             subtitle: tr(
                 lang,
-                "Allgemein, Anbieter, Terminal, Remote, Nutzung, Updates",
+                "Allgemein, Aussehen, Anbieter, Terminal, Remote, Nutzung, Updates",
             )
             .into(),
             icon_name: "settings",
             provider_dot_id: None,
             shortcut: Some("Ctrl+,"),
             action: PaletteAction::OpenSettings(SettingsTab::General),
+        },
+        PaletteItem {
+            id: "cmd-settings-appearance".into(),
+            label: tr(lang, "Aussehen anpassen").into(),
+            subtitle: tr(
+                lang,
+                "Farbschema, Paletten, Akzentfarbe, Schriftarten, Dichte und Zoom",
+            )
+            .into(),
+            icon_name: "palette",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::OpenSettings(SettingsTab::Appearance),
         },
         PaletteItem {
             id: "cmd-settings-global-prompt".into(),
@@ -463,7 +476,7 @@ impl QuorumApp {
                 self.toggle_terminal(window, cx);
             }
             PaletteAction::ToggleTheme => {
-                let next = if self.store.data.settings.theme == "light" {
+                let next = if self.theme.mode == ThemeMode::Light {
                     "dark"
                 } else {
                     "light"

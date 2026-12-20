@@ -139,6 +139,10 @@ impl TextInput {
         self.theme = theme;
     }
 
+    pub fn set_font_size(&mut self, size: Rems) {
+        self.font_size = size;
+    }
+
     pub fn set_password(&mut self, mask: bool) {
         self.password = mask;
     }
@@ -279,8 +283,7 @@ impl TextInput {
         self.value[..idx]
             .char_indices()
             .next_back()
-            .map(|(i, _)| i)
-            .unwrap_or(0)
+            .map_or(0, |(i, _)| i)
     }
 
     fn next_char_boundary(&self, idx: usize) -> usize {
@@ -290,8 +293,7 @@ impl TextInput {
         self.value[idx..]
             .chars()
             .next()
-            .map(|c| idx + c.len_utf8())
-            .unwrap_or(self.value.len())
+            .map_or(self.value.len(), |c| idx + c.len_utf8())
     }
 
     fn prev_word_boundary(&self, idx: usize) -> usize {
@@ -304,18 +306,14 @@ impl TextInput {
 
     fn line_start(&self, idx: usize) -> usize {
         let clamped = idx.min(self.value.len());
-        self.value[..clamped]
-            .rfind('\n')
-            .map(|pos| pos + 1)
-            .unwrap_or(0)
+        self.value[..clamped].rfind('\n').map_or(0, |pos| pos + 1)
     }
 
     fn line_end(&self, idx: usize) -> usize {
         let clamped = idx.min(self.value.len());
         self.value[clamped..]
             .find('\n')
-            .map(|rel| clamped + rel)
-            .unwrap_or(self.value.len())
+            .map_or(self.value.len(), |rel| clamped + rel)
     }
 
     fn move_vertical(&mut self, delta: isize, extend: bool) -> bool {
@@ -362,8 +360,7 @@ impl TextInput {
         self.value
             .char_indices()
             .nth(char_idx)
-            .map(|(i, _)| i)
-            .unwrap_or(self.value.len())
+            .map_or(self.value.len(), |(i, _)| i)
     }
 
     fn handle_mouse_down(
@@ -855,7 +852,7 @@ fn word_range_at(text: &str, idx: usize) -> (usize, usize) {
     let probe = if idx < text.len() {
         idx
     } else {
-        text.char_indices().next_back().map(|(i, _)| i).unwrap_or(0)
+        text.char_indices().next_back().map_or(0, |(i, _)| i)
     };
     let Some(ch) = text[probe..].chars().next() else {
         return (0, 0);
@@ -887,8 +884,7 @@ fn word_range_at(text: &str, idx: usize) -> (usize, usize) {
 fn byte_offset_for_col(line: &str, col_chars: usize) -> usize {
     line.char_indices()
         .nth(col_chars)
-        .map(|(idx, _)| idx)
-        .unwrap_or(line.len())
+        .map_or(line.len(), |(idx, _)| idx)
 }
 
 impl Focusable for TextInput {
@@ -1059,7 +1055,6 @@ impl Render for TextInput {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

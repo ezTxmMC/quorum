@@ -1016,7 +1016,7 @@ fn render_local_model_card(app: &QuorumApp, m: &Value, cx: &mut Context<QuorumAp
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.patch_local_model_config(
                                                 &target,
-                                                json!({ "gpuLayers": val }),
+                                                &json!({ "gpuLayers": val }),
                                                 cx,
                                             );
                                         }))
@@ -1052,7 +1052,7 @@ fn render_local_model_card(app: &QuorumApp, m: &Value, cx: &mut Context<QuorumAp
                                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                                         this.patch_local_model_config(
                                             &target,
-                                            json!({ "contextSize": val }),
+                                            &json!({ "contextSize": val }),
                                             cx,
                                         );
                                     }))
@@ -1078,7 +1078,7 @@ fn render_local_model_card(app: &QuorumApp, m: &Value, cx: &mut Context<QuorumAp
                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                 this.patch_local_model_config(
                                     &id_t,
-                                    json!({ "trustRemoteCode": !trust_remote }),
+                                    &json!({ "trustRemoteCode": !trust_remote }),
                                     cx,
                                 );
                             }))
@@ -1157,7 +1157,6 @@ fn render_local_model_card(app: &QuorumApp, m: &Value, cx: &mut Context<QuorumAp
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

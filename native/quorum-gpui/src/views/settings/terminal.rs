@@ -26,11 +26,8 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
         _ => 0,
     };
     let shells = app.store.terminal_shells.clone();
-    let shell_display = shells
-        .iter()
-        .find(|s| s.path == active_shell)
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| {
+    let shell_display = shells.iter().find(|s| s.path == active_shell).map_or_else(
+        || {
             if active_shell.is_empty() {
                 "System-Standard".to_owned()
             } else {
@@ -40,7 +37,9 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                     .unwrap_or(active_shell)
                     .to_owned()
             }
-        });
+        },
+        |s| s.name.clone(),
+    );
     let entity_cursor = cx.entity().downgrade();
 
     div()

@@ -33,8 +33,7 @@ pub fn render_settings_view(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, t
     let accent_name = ACCENT_PRESETS
         .iter()
         .find(|(_, hex)| hex.eq_ignore_ascii_case(&s.accent))
-        .map(|(n, _)| *n)
-        .unwrap_or("Custom");
+        .map_or("Custom", |(n, _)| *n);
     let def_prov = provider_meta(&s.default_provider).name;
     let remote_on = s.remote.enabled.unwrap_or(false);
     let relay_on = s.remote.relay_enabled.unwrap_or(false);

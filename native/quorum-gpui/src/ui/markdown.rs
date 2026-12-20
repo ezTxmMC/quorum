@@ -948,6 +948,13 @@ fn is_code_keyword(word: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy)]
+struct InlineTextStyle {
+    base_color: gpui::Hsla,
+    font_size_em: f32,
+    line_height_em: f32,
+}
+
 fn render_inline(
     theme: &Theme,
     lang: Lang,
@@ -956,20 +963,35 @@ fn render_inline(
     elem_id: SharedString,
     md_ctx: &MarkdownContext,
 ) -> AnyElement {
-    render_inline_sized(theme, lang, inline, base_color, elem_id, 14.0, 22.5, md_ctx)
+    let body_size = theme.chat_font_size;
+    let body_lh = body_size * (22.5 / 14.0);
+    render_inline_sized(
+        theme,
+        lang,
+        inline,
+        InlineTextStyle {
+            base_color,
+            font_size_em: body_size,
+            line_height_em: body_lh,
+        },
+        elem_id,
+        md_ctx,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_inline_sized(
     theme: &Theme,
     lang: Lang,
     inline: &ParsedInline,
-    base_color: gpui::Hsla,
+    text_style: InlineTextStyle,
     elem_id: SharedString,
-    font_size_em: f32,
-    line_height_em: f32,
     md_ctx: &MarkdownContext,
 ) -> AnyElement {
+    let InlineTextStyle {
+        base_color,
+        font_size_em,
+        line_height_em,
+    } = text_style;
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> =
         Vec::with_capacity(inline.spans.len());
     let mut font_overrides: Vec<(Range<usize>, SharedString)> = Vec::new();
@@ -996,7 +1018,7 @@ fn render_inline_sized(
                 ..Default::default()
             },
             InlineKind::Code => {
-                font_overrides.push((range.clone(), SharedString::from("JetBrains Mono")));
+                font_overrides.push((range.clone(), SharedString::from(theme.code_font)));
                 HighlightStyle {
                     color: Some(theme.text),
                     background_color: Some(with_alpha(theme.overlay, 0.95)),
@@ -1013,7 +1035,7 @@ fn render_inline_sized(
                 ..Default::default()
             },
             InlineKind::FileLink => {
-                font_overrides.push((range.clone(), SharedString::from("JetBrains Mono")));
+                font_overrides.push((range.clone(), SharedString::from(theme.code_font)));
                 HighlightStyle {
                     color: Some(theme.accent),
                     font_weight: Some(FontWeight::MEDIUM),
@@ -1027,7 +1049,7 @@ fn render_inline_sized(
                 }
             }
             InlineKind::FileLineRef => {
-                font_overrides.push((range.clone(), SharedString::from("JetBrains Mono")));
+                font_overrides.push((range.clone(), SharedString::from(theme.code_font)));
                 HighlightStyle {
                     color: Some(with_alpha(theme.accent, 0.78)),
                     background_color: Some(with_alpha(theme.accent_soft, 0.78)),
@@ -1227,14 +1249,14 @@ fn render_code_block(
                         .child(
                             div()
                                 .text_size(em(11.0))
-                                .font_family("JetBrains Mono")
+                                .font_family(theme.code_font)
                                 .text_color(theme.subtle)
                                 .child(lang_label),
                         )
                         .child(
                             div()
                                 .text_size(em(10.5))
-                                .font_family("JetBrains Mono")
+                                .font_family(theme.code_font)
                                 .text_color(with_alpha(theme.subtle, 0.75))
                                 .child(SharedString::from(line_meta)),
                         ),
@@ -1316,7 +1338,9 @@ fn render_code_block(
                         ),
                 ),
         )
-        .child(
+        .child({
+            let code_size = (theme.chat_font_size - 1.5).max(10.5);
+            let code_lh = code_size * (19.0 / 12.5);
             div()
                 .id(SharedString::from(format!("code-scroll-{block_uid}-{idx}")))
                 .w_full()
@@ -1324,12 +1348,12 @@ fn render_code_block(
                 .restrict_scroll_to_axis()
                 .px(em(13.0))
                 .py(em(11.0))
-                .font_family("JetBrains Mono")
-                .text_size(em(12.5))
-                .line_height(em(19.0))
+                .font_family(theme.code_font)
+                .text_size(em(code_size))
+                .line_height(em(code_lh))
                 .text_color(theme.text)
-                .child(styled_code),
-        )
+                .child(styled_code)
+        })
         .when(collapsed, |d| {
             let expand_text = if lang == Lang::En {
                 format!("Show all {line_count} lines (+{hidden_lines} more)")
@@ -1491,21 +1515,24 @@ pub fn render_markdown_with_context(
     md_ctx: &MarkdownContext,
 ) -> AnyElement {
     let nodes = cached_markdown(text, live);
+    let font_scale = theme.chat_font_size / 14.0;
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(em(9.0))
+        .gap(em(theme.density.md_gap_em()))
         .children(nodes.iter().enumerate().map(|(idx, node)| {
             match node {
                 MdNode::Heading { level, inline } => {
-                    let (size_em, lh_em) = match level {
+                    let (base_size, base_lh) = match level {
                         1 => (19.5_f32, 26.0_f32),
                         2 => (16.8_f32, 23.5_f32),
                         3 => (15.0_f32, 22.0_f32),
                         4 => (14.0_f32, 21.0_f32),
                         _ => (13.2_f32, 20.0_f32),
                     };
+                    let size_em = base_size * font_scale;
+                    let lh_em = base_lh * font_scale;
                     div()
                         .w_full()
                         .pt(em(5.0))
@@ -1514,10 +1541,12 @@ pub fn render_markdown_with_context(
                             theme,
                             lang,
                             inline,
-                            theme.text,
+                            InlineTextStyle {
+                                base_color: theme.text,
+                                font_size_em: size_em,
+                                line_height_em: lh_em,
+                            },
                             SharedString::from(format!("hd-{block_uid}-{idx}")),
-                            size_em,
-                            lh_em,
                             md_ctx,
                         ))
                         .into_any_element()
@@ -1584,8 +1613,8 @@ pub fn render_markdown_with_context(
                             "•".to_owned()
                         };
                         div()
-                            .text_size(em(13.5))
-                            .line_height(em(22.5))
+                            .text_size(em(13.5 * font_scale))
+                            .line_height(em(22.5 * font_scale))
                             .text_color(theme.subtle)
                             .flex_shrink_0()
                             .child(SharedString::from(bullet))
@@ -1625,20 +1654,29 @@ pub fn render_markdown_with_context(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub struct BlockRenderOpts<'a> {
+    pub key: &'a str,
+    pub expanded: bool,
+    pub live: bool,
+}
+
 pub fn render_block(
     theme: &Theme,
     lang: Lang,
     block: &Block,
-    block_key: String,
-    expanded: bool,
-    live: bool,
+    opts: BlockRenderOpts<'_>,
     md_ctx: &MarkdownContext,
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let BlockRenderOpts {
+        key: block_key,
+        expanded,
+        live,
+    } = opts;
     match block {
         Block::Text { text } => {
-            render_markdown_with_context(theme, lang, text, &block_key, live, md_ctx)
+            render_markdown_with_context(theme, lang, text, block_key, live, md_ctx)
         }
         Block::Inject { text } => div()
             .w_full()
@@ -1789,13 +1827,12 @@ pub fn render_block(
             } else {
                 theme.ok
             };
-            let (pill_icon, label, subtitle) = match agent_pill {
-                Some((ico, lbl, sub)) => (ico, lbl, sub),
-                None => {
-                    let sum = summarize_tool_input(name, input);
-                    let sub = (sum != *name).then_some(sum);
-                    (kind_ico, name.clone(), sub)
-                }
+            let (pill_icon, label, subtitle) = if let Some((ico, lbl, sub)) = agent_pill {
+                (ico, lbl, sub)
+            } else {
+                let sum = summarize_tool_input(name, input);
+                let sub = (sum != *name).then_some(sum);
+                (kind_ico, name.clone(), sub)
             };
             let has_details = !input.is_null() || output.as_deref().is_some_and(|s| !s.is_empty());
             let toggle_id = SharedString::from(format!("tool-card-{block_key}"));
@@ -2147,7 +2184,6 @@ pub fn fmt_tokens(count: u64) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

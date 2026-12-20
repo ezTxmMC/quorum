@@ -36,6 +36,77 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Modelle" => "Models",
         "CLI-Werkzeuge" => "CLI Tools",
         "Allgemein" => "General",
+        "Aussehen" => "Appearance",
+        "Aussehen anpassen" => "Customize Appearance",
+        "Aussehen zurückgesetzt." => "Appearance reset to defaults.",
+        "Farbschema, Paletten, Akzentfarbe, Typografie, Layout und Animationen." => {
+            "Color scheme, palettes, accent color, typography, layout and animations."
+        }
+        "Farbschema, Paletten, Akzentfarbe, Schriftarten, Dichte und Zoom" => {
+            "Color scheme, palettes, accent color, fonts, density and zoom"
+        }
+        "Allgemein, Aussehen, Anbieter, Terminal, Remote, Nutzung, Updates" => {
+            "General, Appearance, Providers, Terminal, Remote, Usage, Updates"
+        }
+        "Sprache, Leistung, Workspace und Tastenkürzel." => {
+            "Language, performance, workspace and keyboard shortcuts."
+        }
+        "Sprache & Region" => "Language & Region",
+        "Live-Vorschau" => "Live Preview",
+        "Zeige mir den aktuellen Build-Status." => "Show me the current build status.",
+        "Alle Prüfungen grün:" => "All checks passed:",
+        "Farbschema & Palette" => "Color Scheme & Palette",
+        "Wähle Hell, Dunkel oder System sowie eine abgestimmte Oberflächen-Palette." => {
+            "Choose Light, Dark or System along with a curated surface palette."
+        }
+        "Modus" => "Mode",
+        "Farbpalette" => "Color Palette",
+        "Mitternacht" => "Midnight",
+        "Salbei" => "Sage",
+        "Für aktive Elemente, Hervorhebungen, Fortschrittsbalken und Links." => {
+            "Used for active states, highlights, progress bars and links."
+        }
+        "Eigener Hex-Farbwert" => "Custom Hex Color",
+        "Format: #RRGGBB" => "Format: #RRGGBB",
+        "Typografie & Skalierung" => "Typography & Scale",
+        "Oberflächen-Zoom (Strg++ / − / 0), Chat-Textgröße sowie UI- und Code-Schriftarten." => {
+            "Interface zoom (Ctrl++ / − / 0), chat text size, and UI & code fonts."
+        }
+        "Oberflächen-Zoom" => "Interface Zoom",
+        "Chat-Schriftgröße" => "Chat Font Size",
+        "Oberflächen-Schriftart" => "Interface Font",
+        "Code-Schriftart" => "Code Font",
+        "Oberfläche & Chat-Layout" => "Surface & Chat Layout",
+        "Rundungen, Abstände, Lesebreite und Darstellung der Chat-Nachrichten." => {
+            "Corner radius, spacing density, reading width and message presentation."
+        }
+        "Ecken-Stil" => "Corner Style",
+        "Kantig" => "Sharp",
+        "Weich" => "Rounded",
+        "Abstände & Dichte" => "Spacing & Density",
+        "Kompakt" => "Compact",
+        "Großzügig" => "Spacious",
+        "Chat-Breite" => "Chat Width",
+        "Schmal" => "Narrow",
+        "Breit" => "Wide",
+        "Voll" => "Full",
+        "Akzentfarbe für eigene Nachrichten" => "Accent tint for your messages",
+        "Hebt eigene Chat-Nachrichten dezent in der gewählten Akzentfarbe hervor." => {
+            "Subtly tints your own chat messages with the selected accent color."
+        }
+        "Zeitstempel anzeigen" => "Show timestamps",
+        "Zeigt Uhrzeiten an Nachrichten im Chatverlauf an." => {
+            "Displays message timestamps in the conversation."
+        }
+        "Bewegung & Scrollen" => "Motion & Scrolling",
+        "Sanftes Scrollen (Smooth Scroll)" => "Smooth Scrolling",
+        "Weiche, VSync-gekoppelte Scroll-Bewegung für das Mausrad." => {
+            "Fluid VSync-synced wheel scrolling across scrollable areas."
+        }
+        "Animationen reduzieren" => "Reduce Motion",
+        "Verzichtet auf Übergangs- und Einblende-Animationen für eine ruhigere Oberfläche." => {
+            "Disables transition and entrance animations for a calmer interface."
+        }
         "Anbieter" => "Providers",
         "Terminal" => "Terminal",
         "Nutzung" => "Usage",
@@ -365,6 +436,14 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Workflows öffnen" => "Open Workflows",
         "ZUSÄTZLICHE ORDNER" => "ADDITIONAL FOLDERS",
         "Zeitfenster" => "Window",
+        "Beliebig" => "Any",
+        "Kurzzeit (5h)" => "Short (5h)",
+        "Woche / Monat" => "Weekly / Monthly",
+        "Fallback nutzen" => "Use fallback",
+        "Anhalten" => "Stop",
+        "Aktiv für dieses Modell" => "Active for this model",
+        "Fenster abgelaufen" => "Window expired",
+        "Weitere Kontingente" => "Other Quotas",
         "Zu Dunkel wechseln" => "Switch to Dark",
         "Zu Hell wechseln" => "Switch to Light",
         "Ältere Chat-Nachrichten zusammenfassen" => "Summarize older chat messages",

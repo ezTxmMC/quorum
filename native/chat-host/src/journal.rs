@@ -66,7 +66,7 @@ impl Journal {
         })
     }
 
-    pub fn append(&mut self, event: Value) -> io::Result<()> {
+    pub fn append(&mut self, event: &Value) -> io::Result<()> {
         if event.get("type").and_then(Value::as_str) == Some("worker_ready") {
             self.state.worker_ready = true;
             return Ok(());

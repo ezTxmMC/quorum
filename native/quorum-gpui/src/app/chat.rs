@@ -11,12 +11,15 @@ use crate::state::{
     models::{
         ChatSession, FsEntry, ImportEntry, Message, MessageFile, QueuedMessage, SharedSession,
     },
-    store::{ChatBanner, DockPanel, Route, SendRequestOptions, SettingsTab, ToastTone, now_ms},
+    store::{
+        ChatBanner, DockPanel, Route, SendRequestOptions, SettingsTab, ToastTone, encode_base64,
+        now_ms,
+    },
 };
 use crate::ui::file_links::{ParsedFileLink, basename_for_path, is_image_path, resolve_file_path};
 use crate::ui::picker::{
-    ModelPickerCallbacks, ModelPickerFilter, ModelPickerKind, ModelPickerProps,
-    picker_two_pane_providers, render_model_picker_popover, selectable_models,
+    ModelPickerCallbacks, ModelPickerFilter, ModelPickerKind, ModelPickerProps, picker_providers,
+    render_model_picker_popover, selectable_models,
 };
 use gpui::{AnyElement, ClipboardItem, Context, Focusable, PathPromptOptions, Window};
 use quorum_core::goal::{
@@ -112,6 +115,16 @@ impl QuorumApp {
         }
         self.sync_option_inputs_from_active(cx);
         self.refresh_workspace_slash_commands(cx);
+        if self
+            .store
+            .data
+            .settings
+            .show_usage_in_composer
+            .unwrap_or(true)
+            && let Some(prov) = self.store.active_session().map(|s| s.provider.clone())
+        {
+            self.refresh_limits_if_stale(&prov, cx);
+        }
         if let Some(panel) = self.store.active_dock {
             self.refresh_dock(panel, cx);
         }
@@ -591,18 +604,15 @@ impl QuorumApp {
             let Ok(val) = backend.call_async("fs:slash", &[Value::String(cwd)]).await else {
                 return;
             };
-            let cmds: Vec<String> = val
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| {
-                            v.as_str()
-                                .or_else(|| v["name"].as_str())
-                                .map(ToOwned::to_owned)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let cmds: Vec<String> = val.as_array().map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|v| {
+                        v.as_str()
+                            .or_else(|| v["name"].as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                    .collect()
+            });
             let _ = this.update(cx, |app, _cx| {
                 if app.workspace_slash_cwd.as_deref() == Some(expected_cwd.as_str()) {
                     app.workspace_slash_cmds = cmds;
@@ -805,12 +815,11 @@ impl QuorumApp {
             custom_models: &self.store.data.settings.custom_models,
             statuses: &self.store.statuses,
             show_older: self.picker_show_older,
-            show_hidden: self.picker_show_hidden,
             kind,
             only_provider: None,
             query: &query,
         };
-        let providers = picker_two_pane_providers(&filter);
+        let providers = picker_providers(&filter);
         if providers.len() <= 1 {
             return;
         }
@@ -832,10 +841,10 @@ impl QuorumApp {
                 .clone()
                 .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
         }
-        self.store
-            .active_session()
-            .map(|s| s.provider.clone())
-            .unwrap_or_else(|| self.store.data.settings.default_provider.clone())
+        self.store.active_session().map_or_else(
+            || self.store.data.settings.default_provider.clone(),
+            |s| s.provider.clone(),
+        )
     }
 
     fn active_picker_kind_and_model(&self) -> (ModelPickerKind, Option<String>) {
@@ -869,7 +878,6 @@ impl QuorumApp {
             custom_models: &self.store.data.settings.custom_models,
             statuses: &self.store.statuses,
             show_older: self.picker_show_older,
-            show_hidden: self.picker_show_hidden,
             kind,
             only_provider: None,
             query: &query,
@@ -937,10 +945,14 @@ impl QuorumApp {
             session.updated_at = now_ms();
             self.store.mark_sessions_dirty();
         }
+        let picked_provider = self.store.active_session().map(|s| s.provider.clone());
         if let Some(sid) = active_id {
             self.store.remember_choice(&sid);
         }
         self.sync_option_inputs_from_active(cx);
+        if let Some(prov) = picked_provider {
+            self.refresh_limits_if_stale(&prov, cx);
+        }
         self.model_picker_open = false;
         self.pending_composer_focus = true;
         cx.notify();
@@ -976,7 +988,6 @@ impl QuorumApp {
                 custom_models: &self.store.data.settings.custom_models,
                 statuses: &self.store.statuses,
                 show_older: self.picker_show_older,
-                show_hidden: self.picker_show_hidden,
                 kind,
                 only_provider: None,
                 query: &picker_query,
@@ -988,9 +999,7 @@ impl QuorumApp {
         let entity_clear = cx.entity().downgrade();
         let entity_prov = cx.entity().downgrade();
         let entity_model = cx.entity().downgrade();
-        let entity_hide = cx.entity().downgrade();
         let entity_older = cx.entity().downgrade();
-        let entity_show_hidden = cx.entity().downgrade();
         let entity_manage = cx.entity().downgrade();
 
         let callbacks = ModelPickerCallbacks {
@@ -1015,38 +1024,9 @@ impl QuorumApp {
                     app.focus_composer(win, cx);
                 });
             }),
-            on_toggle_hide_model: Rc::new(move |prov, model_id, _win, cx| {
-                let _ = entity_hide.update(cx, |app, cx| {
-                    let canon = canonical_model(&prov, &model_id);
-                    let list = app
-                        .store
-                        .data
-                        .settings
-                        .hidden_models
-                        .entry(prov.clone())
-                        .or_default();
-                    if let Some(pos) = list.iter().position(|m| canonical_model(&prov, m) == canon)
-                    {
-                        list.remove(pos);
-                    } else {
-                        list.push(canon);
-                    }
-                    if list.is_empty() {
-                        app.store.data.settings.hidden_models.remove(&prov);
-                    }
-                    app.store.mark_settings_dirty();
-                    cx.notify();
-                });
-            }),
             on_toggle_older: Rc::new(move |_win, cx| {
                 let _ = entity_older.update(cx, |app, cx| {
                     app.picker_show_older = !app.picker_show_older;
-                    cx.notify();
-                });
-            }),
-            on_toggle_show_hidden: Rc::new(move |_win, cx| {
-                let _ = entity_show_hidden.update(cx, |app, cx| {
-                    app.picker_show_hidden = !app.picker_show_hidden;
                     cx.notify();
                 });
             }),
@@ -1058,7 +1038,7 @@ impl QuorumApp {
             }),
         };
 
-        render_model_picker_popover(&props, callbacks)
+        render_model_picker_popover(&props, &callbacks)
     }
 
     pub fn submit_composer(&mut self, cx: &mut Context<Self>) {
@@ -1096,7 +1076,7 @@ impl QuorumApp {
         let attached = std::mem::take(&mut self.attachments);
         if self.goal_mode_armed && !raw.is_empty() {
             self.goal_mode_armed = false;
-            self.start_goal_in_session(&sid, raw, None, None, attached, cx);
+            self.start_goal_in_session(&sid, &raw, None, None, attached, cx);
             return;
         }
         self.send_to_session(&sid, raw, attached, cx);
@@ -1269,7 +1249,7 @@ impl QuorumApp {
         cx.notify();
     }
 
-    pub fn open_file_link(&mut self, link: ParsedFileLink, cx: &mut Context<Self>) {
+    pub fn open_file_link(&mut self, link: &ParsedFileLink, cx: &mut Context<Self>) {
         let cwd = self
             .store
             .active_session()
@@ -1280,7 +1260,7 @@ impl QuorumApp {
                 (!d.trim().is_empty()).then_some(d)
             })
             .map(ToOwned::to_owned);
-        let resolved = resolve_file_path(&link, cwd.as_deref());
+        let resolved = resolve_file_path(link, cwd.as_deref());
         let line_start = link.line_start;
         let line_end = link.line_end;
 
@@ -1353,7 +1333,7 @@ impl QuorumApp {
                         (1, total_lines)
                     } else if let Some(ls) = line_start {
                         let clamped = ls.min(total_lines).max(1);
-                        let span = line_end.map(|le| le.saturating_sub(clamped)).unwrap_or(0);
+                        let span = line_end.map_or(0, |le| le.saturating_sub(clamped));
                         (
                             clamped.saturating_sub(24).max(1),
                             (span + 160).clamp(180, 320),
@@ -1756,13 +1736,13 @@ impl QuorumApp {
     pub fn start_goal_in_session(
         &mut self,
         sid: &str,
-        objective: String,
+        objective: &str,
         max_iterations: Option<u32>,
         verify_cmd: Option<String>,
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        let cleaned_obj = objective.trim().to_owned();
+        let cleaned_obj = objective.trim();
         if cleaned_obj.is_empty() {
             self.set_toast_tone("Bitte ein klares Ziel angeben.", ToastTone::Warn, cx);
             return;
@@ -1886,9 +1866,7 @@ impl QuorumApp {
                     return None;
                 }
                 let last_asst = s.messages.iter().rev().find(|m| m.role == "assistant");
-                let text = last_asst
-                    .map(extract_message_plain_text)
-                    .unwrap_or_default();
+                let text = last_asst.map_or_default(extract_message_plain_text);
                 let err = last_asst.and_then(|m| m.error.clone());
                 let ok = err.is_none();
                 Some((g, s.cwd.clone(), text, ok, err))
@@ -2181,9 +2159,8 @@ impl QuorumApp {
                             }
                             app.store.git_changes.branch =
                                 st["branch"].as_str().unwrap_or_default().to_owned();
-                            app.store.git_changes.files = st["files"]
-                                .as_array()
-                                .map(|arr| {
+                            app.store.git_changes.files =
+                                st["files"].as_array().map_or_default(|arr| {
                                     arr.iter()
                                         .map(|f| {
                                             (
@@ -2192,8 +2169,7 @@ impl QuorumApp {
                                             )
                                         })
                                         .collect()
-                                })
-                                .unwrap_or_default();
+                                });
                             app.store.git_changes.diff = diff
                                 .as_str()
                                 .or_else(|| diff["diff"].as_str())
@@ -2602,10 +2578,10 @@ impl QuorumApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(_) => {
-                        app.set_toast_tone("Alle Chat-Prozesse gestoppt.", ToastTone::Warn, cx)
+                        app.set_toast_tone("Alle Chat-Prozesse gestoppt.", ToastTone::Warn, cx);
                     }
                     Err(err) => {
-                        app.set_toast_tone(format!("Stopp-Fehler: {err}"), ToastTone::Bad, cx)
+                        app.set_toast_tone(format!("Stopp-Fehler: {err}"), ToastTone::Bad, cx);
                     }
                 }
                 app.refresh_process_status(cx);
@@ -2765,33 +2741,6 @@ fn encode_inline_image_attachments(paths: &[String]) -> Vec<Value> {
     out
 }
 
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    let (chunks, rem) = input.as_chunks::<3>();
-    for chunk in chunks {
-        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(TABLE[((n >> 6) & 63) as usize] as char);
-        out.push(TABLE[(n & 63) as usize] as char);
-    }
-    if rem.len() == 1 {
-        let n = (rem[0] as u32) << 16;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push('=');
-        out.push('=');
-    } else if rem.len() == 2 {
-        let n = ((rem[0] as u32) << 16) | ((rem[1] as u32) << 8);
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(TABLE[((n >> 6) & 63) as usize] as char);
-        out.push('=');
-    }
-    out
-}
-
 fn build_imported_sessions(
     raw: &Value,
     fallbacks: &[ImportEntry],
@@ -2828,7 +2777,7 @@ fn build_imported_sessions(
             .unwrap_or(entry.updated_at);
         let updated_at = entry
             .updated_at
-            .max(messages.last().map(|m| m.created_at).unwrap_or(0));
+            .max(messages.last().map_or(0, |m| m.created_at));
         let mut provider_sessions = std::collections::HashMap::new();
         if !entry.session_id.is_empty() {
             provider_sessions.insert(entry.provider.clone(), entry.session_id.clone());

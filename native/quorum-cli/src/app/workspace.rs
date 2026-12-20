@@ -387,7 +387,7 @@ impl QuorumTuiApp {
         let max_row = 7 + providers.len().saturating_sub(1);
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
-                self.view_cursor = self.view_cursor.saturating_sub(1)
+                self.view_cursor = self.view_cursor.saturating_sub(1);
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.view_cursor = (self.view_cursor + 1).min(max_row);
@@ -461,8 +461,7 @@ impl QuorumTuiApp {
         let idx = ACCENT_PRESETS
             .iter()
             .position(|(_, hex)| hex.eq_ignore_ascii_case(&self.data.settings.accent))
-            .map(|i| (i + 1) % ACCENT_PRESETS.len())
-            .unwrap_or(0);
+            .map_or(0, |i| (i + 1) % ACCENT_PRESETS.len());
         let (name, hex) = ACCENT_PRESETS[idx];
         self.data.settings.accent = hex.to_owned();
         self.theme = TuiTheme::build(self.theme.mode, hex);

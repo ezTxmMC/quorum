@@ -73,7 +73,7 @@ while True:
     fs::write(root.join("Grüße file.ts"), "const x = 1;").unwrap();
     let mut command = Command::new("python3");
     command.arg(&script);
-    let mut server = Server::launch(command, &root, serde_json::Value::Null).unwrap();
+    let mut server = Server::launch(command, &root, &serde_json::Value::Null).unwrap();
     let first = server
         .inspect("Grüße file.ts", "const Grüße = '🦀';", 0, 6)
         .unwrap();

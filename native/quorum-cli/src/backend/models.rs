@@ -170,9 +170,7 @@ impl Default for Settings {
             language: default_lang(),
             accent: default_accent(),
             default_provider: default_provider(),
-            default_cwd: std::env::current_dir()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
+            default_cwd: std::env::current_dir().map_or_default(|p| p.display().to_string()),
             system_prompt: None,
             sidebar_pinned: true,
             provider_order: Vec::new(),
@@ -663,12 +661,10 @@ pub struct PlanItem {
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use serde_json::json;
