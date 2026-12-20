@@ -229,6 +229,21 @@ impl Render for QuorumTooltip {
     }
 }
 
+pub fn build_tooltip_view(
+    theme: Theme,
+    label: impl Into<SharedString>,
+    shortcut: Option<SharedString>,
+    cx: &mut App,
+) -> AnyView {
+    let label = label.into();
+    cx.new(move |_| QuorumTooltip {
+        theme,
+        label,
+        shortcut,
+    })
+    .into()
+}
+
 pub fn simple_tooltip(
     theme: Theme,
     label: impl Into<SharedString>,
@@ -236,16 +251,7 @@ pub fn simple_tooltip(
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let label = label.into();
     let shortcut = shortcut.map(SharedString::from);
-    move |_window, cx| {
-        let label = label.clone();
-        let shortcut = shortcut.clone();
-        cx.new(move |_| QuorumTooltip {
-            theme,
-            label,
-            shortcut,
-        })
-        .into()
-    }
+    move |_window, cx| build_tooltip_view(theme, label.clone(), shortcut.clone(), cx)
 }
 
 pub fn badge(_theme: &Theme, text: impl Into<gpui::SharedString>, tone: Hsla, bg: Hsla) -> Div {

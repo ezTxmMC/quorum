@@ -2,12 +2,13 @@ use super::QuorumApp;
 use crate::shell::{
     frame, terminal,
     terminal_popout::{PopoutTerminalConfig, PopoutTerminalWindow},
+    window_state,
 };
 use crate::state::{backend::Backend, models::ShellInfo, queue::event_channel, store::TerminalTab};
 use crate::theme::rem_size_for_scale;
 use gpui::{
-    AppContext, Bounds, ClipboardItem, Context, Focusable, KeyDownEvent, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowOptions, px, size,
+    AppContext, ClipboardItem, Context, Focusable, KeyDownEvent, TitlebarOptions, Window,
+    WindowDecorations, WindowOptions, px, size,
 };
 use serde_json::{Value, json};
 use std::{
@@ -605,11 +606,15 @@ impl QuorumApp {
         let sinks = Arc::clone(&self.popout_term_sinks);
         let (event_tx, event_rx) = event_channel::<PopoutTermEvent>();
 
-        let pad = frame::CLIENT_INSET * 2.0;
-        let bounds = Bounds::centered(None, size(px(860.0) + pad, px(520.0) + pad), cx);
+        let popout_spec = window_state::terminal_popout_spec();
+        let initial_geometry = window_state::resolve_initial_geometry(
+            window_state::load_terminal_popout_geometry(),
+            popout_spec,
+            window_state::max_display_size(cx),
+        );
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(420.0), px(240.0))),
+            window_bounds: Some(window_state::build_window_bounds(initial_geometry, cx)),
+            window_min_size: Some(size(px(popout_spec.min_width), px(popout_spec.min_height))),
             window_decorations: Some(WindowDecorations::Client),
             is_resizable: true,
             app_id: Some("de.eztxm.quorum".to_owned()),
@@ -625,7 +630,7 @@ impl QuorumApp {
             window.set_client_inset(frame::CLIENT_INSET);
             window.set_rem_size(rem_size_for_scale(cx.text_scale_factor()));
             let entity = cx.new(|cx| {
-                PopoutTerminalWindow::new(
+                let mut popout = PopoutTerminalWindow::new(
                     PopoutTerminalConfig {
                         cwd,
                         theme,
@@ -636,9 +641,19 @@ impl QuorumApp {
                         sinks,
                         event_tx,
                         event_rx,
+                        initial_geometry,
                     },
                     cx,
-                )
+                );
+                popout.attach_window_bounds_observer(window, cx);
+                popout
+            });
+            let weak_close = entity.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                let _ = weak_close.update(cx, |win, _cx| {
+                    win.save_window_geometry_now(window);
+                });
+                true
             });
             let focus = entity.read(cx).focus_handle_ref();
             window.focus(&focus, cx);

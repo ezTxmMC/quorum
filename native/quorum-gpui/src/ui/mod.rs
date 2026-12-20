@@ -1,5 +1,6 @@
 pub mod ansi;
 pub mod brand;
+pub mod file_links;
 pub mod icons;
 pub mod markdown;
 pub mod motion;

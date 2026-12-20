@@ -621,9 +621,10 @@ pub fn render_topbar(
                                 tr(lang, "Schließen"),
                                 theme,
                                 true,
-                                |_ev, win, _cx| {
+                                cx.listener(|this, _ev, win, _cx| {
+                                    this.prepare_window_close(win);
                                     win.remove_window();
-                                },
+                                }),
                             )),
                     )
                 }),
@@ -644,8 +645,17 @@ pub fn render_panels_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
         .unwrap_or_default();
 
     let agents_summary = app.store.active_session_agents();
-    let agents_badge_count = agents_summary.total_agent_count();
-    let agents_badge_active = agents_summary.active_count > 0;
+    let active_run_live = app
+        .store
+        .active_session_id
+        .as_deref()
+        .is_some_and(|id| app.store.is_session_running(id));
+    let agents_badge_count = if agents_summary.total_agent_count() > 0 {
+        agents_summary.total_agent_count()
+    } else {
+        agents_summary.total_tools
+    };
+    let agents_badge_active = agents_summary.active_count > 0 || active_run_live;
 
     let items = [
         (DockPanel::Files, "folder-tree", tr(lang, "Dateien")),

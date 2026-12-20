@@ -599,7 +599,210 @@ pub fn classify_tool_kind(name: &str) -> LiveActivityKind {
     LiveActivityKind::Task
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChecklistStep {
+    pub title: String,
+    pub status: ChecklistStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChecklistStatus {
+    InProgress,
+    Done,
+    Pending,
+    Failed,
+    Skipped,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackgroundTaskStats {
+    pub total: usize,
+    pub running: usize,
+    pub errors: usize,
+    pub commands: usize,
+    pub reads: usize,
+    pub edits: usize,
+    pub searches: usize,
+}
+
+fn is_checklist_tool_name(name: &str) -> bool {
+    let base = quorum_core::agents::tool_base_name(name).to_ascii_lowercase();
+    matches!(base.as_str(), "update_steps" | "todowrite" | "todo_write")
+}
+
+fn parse_checklist_steps(input: &Value) -> Vec<ChecklistStep> {
+    let owned_array;
+    let raw_items: Option<&[Value]> = match input.get("steps").or_else(|| input.get("todos")) {
+        Some(Value::Array(arr)) => Some(arr.as_slice()),
+        Some(Value::String(s)) => {
+            if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(s) {
+                owned_array = arr;
+                Some(owned_array.as_slice())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let Some(items) = raw_items else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let title = item
+                .get("title")
+                .or_else(|| item.get("content"))
+                .or_else(|| item.get("activeForm"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let status_raw = item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending")
+                .trim()
+                .to_ascii_lowercase();
+            let status = match status_raw.as_str() {
+                "in_progress" | "running" | "active" => ChecklistStatus::InProgress,
+                "done" | "completed" => ChecklistStatus::Done,
+                "failed" | "error" => ChecklistStatus::Failed,
+                "skipped" | "cancelled" | "canceled" => ChecklistStatus::Skipped,
+                _ => ChecklistStatus::Pending,
+            };
+            Some(ChecklistStep {
+                title: clip_chars(&collapse_ws(title), 100),
+                status,
+            })
+        })
+        .collect()
+}
+
+pub fn extract_latest_checklist(blocks: &[Block]) -> Vec<ChecklistStep> {
+    for block in blocks.iter().rev() {
+        if let Block::Tool { name, input, .. } = block
+            && is_checklist_tool_name(name)
+        {
+            let steps = parse_checklist_steps(input);
+            if !steps.is_empty() {
+                return steps;
+            }
+        }
+    }
+    Vec::new()
+}
+
+pub fn summarize_background_tasks(blocks: &[Block]) -> BackgroundTaskStats {
+    let mut stats = BackgroundTaskStats::default();
+    for block in blocks {
+        if let Block::Tool {
+            name,
+            running,
+            is_error,
+            ..
+        } = block
+        {
+            stats.total += 1;
+            if running.unwrap_or(false) {
+                stats.running += 1;
+            }
+            if is_error.unwrap_or(false) {
+                stats.errors += 1;
+            }
+            match classify_tool_kind(name) {
+                LiveActivityKind::Command => stats.commands += 1,
+                LiveActivityKind::Read => stats.reads += 1,
+                LiveActivityKind::Edit => stats.edits += 1,
+                LiveActivityKind::Search => stats.searches += 1,
+                _ => {}
+            }
+        }
+    }
+    stats
+}
+
+pub fn format_background_task_breakdown(stats: &BackgroundTaskStats, en: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if stats.commands > 0 {
+        parts.push(if en {
+            if stats.commands == 1 {
+                "1 command".to_owned()
+            } else {
+                format!("{} commands", stats.commands)
+            }
+        } else if stats.commands == 1 {
+            "1 Befehl".to_owned()
+        } else {
+            format!("{} Befehle", stats.commands)
+        });
+    }
+    if stats.reads > 0 {
+        parts.push(if en {
+            format!("{} read", stats.reads)
+        } else {
+            format!("{} gelesen", stats.reads)
+        });
+    }
+    if stats.edits > 0 {
+        parts.push(if en {
+            format!("{} edited", stats.edits)
+        } else {
+            format!("{} bearbeitet", stats.edits)
+        });
+    }
+    if stats.searches > 0 {
+        parts.push(if en {
+            format!("{} searched", stats.searches)
+        } else {
+            format!("{} gesucht", stats.searches)
+        });
+    }
+    if stats.errors > 0 {
+        parts.push(if en {
+            if stats.errors == 1 {
+                "1 error".to_owned()
+            } else {
+                format!("{} errors", stats.errors)
+            }
+        } else {
+            format!("{} Fehler", stats.errors)
+        });
+    }
+    parts.join(" · ")
+}
+
+fn shorten_tool_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    let parts: Vec<&str> = trimmed
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() >= 2 {
+        return format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+    }
+    if let Some(last) = parts.last() {
+        return (*last).to_owned();
+    }
+    trimmed.to_owned()
+}
+
 pub fn summarize_tool_input(name: &str, input: &Value) -> String {
+    if is_checklist_tool_name(name) {
+        let steps = parse_checklist_steps(input);
+        if !steps.is_empty() {
+            if let Some(active) = steps
+                .iter()
+                .find(|s| s.status == ChecklistStatus::InProgress)
+            {
+                return active.title.clone();
+            }
+            let done = steps
+                .iter()
+                .filter(|s| s.status == ChecklistStatus::Done)
+                .count();
+            return format!("{done}/{}", steps.len());
+        }
+    }
     if let Some(s) = input.as_str() {
         let collapsed = collapse_ws(s);
         if !collapsed.is_empty() {
@@ -607,22 +810,36 @@ pub fn summarize_tool_input(name: &str, input: &Value) -> String {
         }
     }
     if let Some(obj) = input.as_object() {
-        let keys = [
-            "description",
+        let summary_keys = ["toolSummary", "Role", "role", "Description", "description"];
+        for key in summary_keys {
+            if let Some(val) = obj.get(key).and_then(Value::as_str) {
+                let collapsed = collapse_ws(val);
+                if !collapsed.is_empty() {
+                    return clip_chars(&collapsed, 120);
+                }
+            }
+        }
+        let path_keys = ["Path", "file_path", "path", "AbsolutePath", "TargetFile"];
+        for key in path_keys {
+            if let Some(val) = obj.get(key).and_then(Value::as_str) {
+                let short = shorten_tool_path(val);
+                if !short.is_empty() {
+                    return clip_chars(&short, 120);
+                }
+            }
+        }
+        let fallback_keys = [
             "command",
             "cmd",
             "CommandLine",
             "pattern",
             "query",
             "Query",
-            "file_path",
-            "path",
-            "AbsolutePath",
-            "TargetFile",
             "url",
             "prompt",
+            "Prompt",
         ];
-        for key in keys {
+        for key in fallback_keys {
             if let Some(val) = obj.get(key).and_then(Value::as_str) {
                 let collapsed = collapse_ws(val);
                 if !collapsed.is_empty() {
@@ -637,6 +854,7 @@ pub fn summarize_tool_input(name: &str, input: &Value) -> String {
 pub fn current_live_activity(blocks: &[Block]) -> LiveActivity {
     let mut active_count = 0usize;
     let mut latest_active: Option<(&str, &Value)> = None;
+    let mut latest_active_work: Option<(&str, &Value)> = None;
     for block in blocks {
         if let Block::Tool {
             name,
@@ -648,34 +866,48 @@ pub fn current_live_activity(blocks: &[Block]) -> LiveActivity {
         {
             active_count += 1;
             latest_active = Some((name.as_str(), input));
+            if !is_checklist_tool_name(name) {
+                latest_active_work = Some((name.as_str(), input));
+            }
         }
     }
-    if let Some((name, input)) = latest_active {
+    if let Some((name, input)) = latest_active_work.or(latest_active) {
         return LiveActivity {
             kind: classify_tool_kind(name),
             summary: summarize_tool_input(name, input),
             count: active_count,
         };
     }
+
+    let active_step_title = extract_latest_checklist(blocks)
+        .into_iter()
+        .find(|s| s.status == ChecklistStatus::InProgress)
+        .map(|s| s.title)
+        .unwrap_or_default();
+
     match blocks.last() {
         Some(Block::Thinking { .. }) => LiveActivity {
             kind: LiveActivityKind::Thinking,
-            summary: String::new(),
+            summary: active_step_title,
             count: 1,
         },
         Some(Block::Tool { name, input, .. }) => LiveActivity {
-            kind: LiveActivityKind::Processing,
+            kind: if is_checklist_tool_name(name) {
+                LiveActivityKind::Working
+            } else {
+                LiveActivityKind::Processing
+            },
             summary: summarize_tool_input(name, input),
             count: 1,
         },
         Some(Block::Text { .. }) => LiveActivity {
             kind: LiveActivityKind::Responding,
-            summary: String::new(),
+            summary: active_step_title,
             count: 1,
         },
         _ => LiveActivity {
             kind: LiveActivityKind::Working,
-            summary: String::new(),
+            summary: active_step_title,
             count: 1,
         },
     }
@@ -1030,5 +1262,83 @@ mod tests {
         assert_eq!(plan.head.len(), 2);
         assert_eq!(plan.tail.len(), 2);
         assert_eq!(plan.tail[0].role, "user");
+    }
+
+    #[test]
+    fn summarizes_antigravity_tools_checklist_and_background_task_stats() {
+        let blocks = vec![
+            Block::Tool {
+                id: "t1".to_owned(),
+                name: "read_file".to_owned(),
+                input: serde_json::json!({ "Path": "/mnt/repo/native/quorum-gpui/src/shell/dock.rs" }),
+                output: Some("ok".to_owned()),
+                running: Some(false),
+                is_error: Some(false),
+                parent_id: None,
+                extra: HashMap::new(),
+            },
+            Block::Tool {
+                id: "t2".to_owned(),
+                name: "update_steps".to_owned(),
+                input: serde_json::json!({
+                    "steps": [
+                        { "title": "Read dock", "status": "done" },
+                        { "title": "Build tests", "status": "in_progress" }
+                    ]
+                }),
+                output: Some("OK".to_owned()),
+                running: Some(false),
+                is_error: Some(false),
+                parent_id: None,
+                extra: HashMap::new(),
+            },
+            Block::Tool {
+                id: "t3".to_owned(),
+                name: "run_command".to_owned(),
+                input: serde_json::json!({
+                    "CommandLine": "cargo test",
+                    "toolSummary": "Run unit tests"
+                }),
+                output: None,
+                running: Some(true),
+                is_error: Some(false),
+                parent_id: None,
+                extra: HashMap::new(),
+            },
+        ];
+
+        assert_eq!(
+            summarize_tool_input(
+                "read_file",
+                &serde_json::json!({ "Path": "/a/b/shell/dock.rs" })
+            ),
+            "shell/dock.rs"
+        );
+        assert_eq!(
+            summarize_tool_input(
+                "run_command",
+                &serde_json::json!({ "CommandLine": "x", "toolSummary": "Run tests" })
+            ),
+            "Run tests"
+        );
+
+        let checklist = extract_latest_checklist(&blocks);
+        assert_eq!(checklist.len(), 2);
+        assert_eq!(checklist[1].title, "Build tests");
+        assert_eq!(checklist[1].status, ChecklistStatus::InProgress);
+
+        let act = current_live_activity(&blocks);
+        assert_eq!(act.kind, LiveActivityKind::Command);
+        assert_eq!(act.summary, "Run unit tests");
+
+        let stats = summarize_background_tasks(&blocks);
+        assert_eq!(stats.total, 3);
+        assert_eq!(stats.running, 1);
+        assert_eq!(stats.commands, 1);
+        assert_eq!(stats.reads, 1);
+        assert_eq!(
+            format_background_task_breakdown(&stats, false),
+            "1 Befehl · 1 gelesen"
+        );
     }
 }

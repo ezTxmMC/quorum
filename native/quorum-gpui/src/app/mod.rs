@@ -13,7 +13,10 @@ pub use settings::ProviderManageUi;
 pub use terminal::{PopoutTermEvent, TermOp};
 
 use crate::i18n::{Lang, tr};
-use crate::shell::{dock, frame, sidebar, tabs, terminal as shell_terminal, topbar};
+use crate::shell::{
+    dock, frame, sidebar, tabs, terminal as shell_terminal, topbar,
+    window_state::{self, SavedWindowGeometry},
+};
 use crate::state::{
     backend::{Backend, BackendBoot, BackendEvent, LoadedBootProfile},
     models::{PersistedData, RemoteHostStatus, SharedSession},
@@ -71,6 +74,10 @@ pub enum LightboxItem {
         name: String,
         path: Option<String>,
         content: String,
+        line_start: Option<usize>,
+        line_end: Option<usize>,
+        view_start_line: usize,
+        view_line_count: usize,
     },
 }
 
@@ -300,10 +307,16 @@ pub struct QuorumApp {
     pub py_logs: Vec<String>,
     pub threed_tool_progress: HashMap<String, Value>,
     pub threed_live_frame: Option<String>,
+    pub window_geometry: SavedWindowGeometry,
+    pub window_geometry_dirty_since: Option<Instant>,
 }
 
 impl QuorumApp {
-    pub fn new(boot: BackendBoot, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        boot: BackendBoot,
+        initial_window_geometry: SavedWindowGeometry,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let immediate_boot = boot.try_take_profile();
         let profile_slot = boot.profile_slot();
         let profile_ready_rx = boot.profile_ready_rx;
@@ -1233,6 +1246,8 @@ impl QuorumApp {
             py_logs: Vec::new(),
             threed_tool_progress: HashMap::new(),
             threed_live_frame: None,
+            window_geometry: initial_window_geometry,
+            window_geometry_dirty_since: None,
         };
 
         if !app.profile_loading {
@@ -1611,7 +1626,37 @@ impl QuorumApp {
         }
     }
 
+    pub fn attach_window_bounds_observer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(window, |app, window, _cx| {
+            app.record_window_bounds(window);
+        })
+        .detach();
+    }
+
+    pub fn record_window_bounds(&mut self, window: &Window) {
+        let next = window_state::merge_observed_window_bounds(
+            self.window_geometry,
+            window.window_bounds(),
+            window.is_maximized(),
+            window.is_fullscreen(),
+            window_state::main_window_spec(),
+        );
+        if window_state::geometry_changed(self.window_geometry, next) {
+            self.window_geometry = next;
+            self.window_geometry_dirty_since = Some(Instant::now());
+        }
+    }
+
+    pub fn prepare_window_close(&mut self, window: &Window) {
+        self.record_window_bounds(window);
+        self.window_geometry_dirty_since = None;
+        window_state::save_main_window_geometry(self.window_geometry);
+        self.flush_profile_on_close();
+    }
+
     pub fn flush_profile_on_close(&mut self) {
+        self.window_geometry_dirty_since = None;
+        window_state::save_main_window_geometry(self.window_geometry);
         if self.store.profile_read_only {
             return;
         }
@@ -1764,6 +1809,17 @@ impl QuorumApp {
             dirty = true;
         }
 
+        if self
+            .window_geometry_dirty_since
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(500))
+        {
+            self.window_geometry_dirty_since = None;
+            let geom = self.window_geometry;
+            thread::spawn(move || {
+                window_state::save_main_window_geometry(geom);
+            });
+        }
+
         // Debounce 1.5s from the last mutation. Settings changes always save promptly even if a
         // chat run is active; during active runs, also checkpoint dirty sessions every 15s so a
         // crash never loses minutes of work.
@@ -1904,6 +1960,7 @@ impl QuorumApp {
         if (has_remote_clients && remote_changed)
             || self.store.dirty_profile
             || self.toast_until.is_some()
+            || self.window_geometry_dirty_since.is_some()
         {
             return Duration::from_millis(250);
         }
@@ -3455,6 +3512,14 @@ fn format_wf_event_summary(payload: &Value) -> String {
         return text.to_owned();
     }
     payload.to_string()
+}
+
+impl Drop for QuorumApp {
+    fn drop(&mut self) {
+        if self.window_geometry_dirty_since.take().is_some() {
+            window_state::save_main_window_geometry(self.window_geometry);
+        }
+    }
 }
 
 fn route_direction(from: Route, to: Route) -> i8 {

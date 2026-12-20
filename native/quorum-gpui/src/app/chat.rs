@@ -2,6 +2,7 @@ use super::compaction_fallback::LimitCheckOutcome;
 use super::composer::extract_message_plain_text;
 use super::{QuorumApp, TermOp};
 use crate::state::{
+    backend::Backend,
     catalog::{
         all_models_for_provider_with_images, canonical_model, default_options_for_provider,
         image_engines, provider_meta, select_model_options,
@@ -12,6 +13,7 @@ use crate::state::{
     },
     store::{ChatBanner, DockPanel, Route, SendRequestOptions, SettingsTab, ToastTone, now_ms},
 };
+use crate::ui::file_links::{ParsedFileLink, basename_for_path, is_image_path, resolve_file_path};
 use crate::ui::picker::{
     ModelPickerCallbacks, ModelPickerFilter, ModelPickerKind, ModelPickerProps,
     picker_two_pane_providers, render_model_picker_popover, selectable_models,
@@ -1196,10 +1198,15 @@ impl QuorumApp {
         cx: &mut Context<Self>,
     ) {
         if let Some(content) = inline_text {
+            let total_lines = content.lines().count().max(1);
             self.lightbox = Some(super::LightboxItem::TextFile {
                 name,
                 path,
                 content,
+                line_start: None,
+                line_end: None,
+                view_start_line: 1,
+                view_line_count: total_lines.min(350),
             });
             cx.notify();
             return;
@@ -1217,12 +1224,155 @@ impl QuorumApp {
                 Err(err) => format!("Fehler beim Lesen: {err}"),
             };
             let _ = this.update(cx, |app, cx| {
+                let total_lines = content.lines().count().max(1);
                 app.lightbox = Some(super::LightboxItem::TextFile {
                     name,
                     path: Some(p),
                     content,
+                    line_start: None,
+                    line_end: None,
+                    view_start_line: 1,
+                    view_line_count: total_lines.min(350),
                 });
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_external_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Err(err) = Backend::open_path(path) {
+            self.set_toast_tone(format!("Öffnen fehlgeschlagen: {err}"), ToastTone::Warn, cx);
+        }
+    }
+
+    pub fn expand_lightbox_file_window(&mut self, upward: bool, cx: &mut Context<Self>) {
+        let Some(super::LightboxItem::TextFile {
+            content,
+            view_start_line,
+            view_line_count,
+            ..
+        }) = self.lightbox.as_mut()
+        else {
+            return;
+        };
+        let total_lines = content.lines().count().max(1);
+        if upward {
+            let prev_start = (*view_start_line).max(1);
+            let next_start = prev_start.saturating_sub(150).max(1);
+            let added = prev_start.saturating_sub(next_start);
+            *view_start_line = next_start;
+            *view_line_count = (*view_line_count + added).min(total_lines);
+        } else {
+            *view_line_count = (*view_line_count + 150).min(total_lines);
+        }
+        cx.notify();
+    }
+
+    pub fn open_file_link(&mut self, link: ParsedFileLink, cx: &mut Context<Self>) {
+        let cwd = self
+            .store
+            .active_session()
+            .map(|s| s.cwd.as_str())
+            .filter(|c| !c.trim().is_empty())
+            .or_else(|| {
+                let d = self.store.data.settings.default_cwd.as_str();
+                (!d.trim().is_empty()).then_some(d)
+            })
+            .map(ToOwned::to_owned);
+        let resolved = resolve_file_path(&link, cwd.as_deref());
+        let line_start = link.line_start;
+        let line_end = link.line_end;
+
+        enum FileLinkOutcome {
+            Directory(String),
+            Image(String),
+            External(String),
+            Text {
+                name: String,
+                path: String,
+                content: String,
+            },
+        }
+
+        let load_task = cx.background_executor().spawn(async move {
+            let load = || -> Result<FileLinkOutcome, String> {
+                let resolved_str = resolved.to_string_lossy().into_owned();
+                let meta = std::fs::metadata(&resolved)
+                    .map_err(|_| format!("Datei nicht gefunden: {resolved_str}"))?;
+                if meta.is_dir() {
+                    return Ok(FileLinkOutcome::Directory(resolved_str));
+                }
+                if is_image_path(&resolved) {
+                    return Ok(FileLinkOutcome::Image(resolved_str));
+                }
+
+                const MAX_BYTES: u64 = 2 * 1024 * 1024;
+                let file =
+                    std::fs::File::open(&resolved).map_err(|err| format!("Datei öffnen: {err}"))?;
+                let mut buf = Vec::new();
+                std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_BYTES + 1), &mut buf)
+                    .map_err(|err| format!("Datei lesen: {err}"))?;
+
+                let probe_len = buf.len().min(4096);
+                if buf[..probe_len].contains(&0) {
+                    return Ok(FileLinkOutcome::External(resolved_str));
+                }
+
+                let truncated = (buf.len() as u64) > MAX_BYTES;
+                if truncated {
+                    buf.truncate(MAX_BYTES as usize);
+                }
+                let mut content = String::from_utf8_lossy(&buf).into_owned();
+                if truncated {
+                    content.push_str("\n\n… (auf 2 MB gekürzt)");
+                }
+                let name = basename_for_path(&resolved_str);
+                Ok(FileLinkOutcome::Text {
+                    name,
+                    path: resolved_str,
+                    content,
+                })
+            };
+            load()
+        });
+
+        cx.spawn(async move |this, cx| {
+            let outcome = load_task.await;
+            let _ = this.update(cx, |app, cx| match outcome {
+                Ok(FileLinkOutcome::Directory(dir)) => app.reveal_path(&dir, cx),
+                Ok(FileLinkOutcome::Image(img)) => app.open_lightbox_image(img, None, cx),
+                Ok(FileLinkOutcome::External(file_path)) => app.open_external_path(&file_path, cx),
+                Ok(FileLinkOutcome::Text {
+                    name,
+                    path,
+                    content,
+                }) => {
+                    let total_lines = content.lines().count().max(1);
+                    let (view_start_line, view_line_count) = if total_lines <= 350 {
+                        (1, total_lines)
+                    } else if let Some(ls) = line_start {
+                        let clamped = ls.min(total_lines).max(1);
+                        let span = line_end.map(|le| le.saturating_sub(clamped)).unwrap_or(0);
+                        (
+                            clamped.saturating_sub(24).max(1),
+                            (span + 160).clamp(180, 320),
+                        )
+                    } else {
+                        (1, 240)
+                    };
+                    app.lightbox = Some(super::LightboxItem::TextFile {
+                        name,
+                        path: Some(path),
+                        content,
+                        line_start,
+                        line_end,
+                        view_start_line,
+                        view_line_count,
+                    });
+                    cx.notify();
+                }
+                Err(err) => app.set_toast_tone(err, ToastTone::Warn, cx),
             });
         })
         .detach();
@@ -1966,6 +2116,17 @@ impl QuorumApp {
         self.store.active_dock = Some(panel);
         self.refresh_dock(panel, cx);
         cx.notify();
+    }
+
+    pub fn open_background_tasks_dock(&mut self, cx: &mut Context<Self>) {
+        self.expanded_dock_tools.remove("__dock_tools_closed");
+        self.expanded_dock_tools
+            .insert("__dock_tools_open".to_owned());
+        if self.store.active_dock != Some(DockPanel::Agents) {
+            self.toggle_dock(DockPanel::Agents, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub fn refresh_dock(&mut self, panel: DockPanel, cx: &mut Context<Self>) {

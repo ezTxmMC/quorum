@@ -48,7 +48,12 @@ pub struct SendRequestOptions {
     pub lang_en: bool,
 }
 
-type CachedAgentsEntry = (String, u64, usize, Arc<quorum_core::agents::AgentsSummary>);
+type CachedAgentsEntry = (
+    String,
+    u64,
+    Vec<String>,
+    Arc<quorum_core::agents::AgentsSummary>,
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -1125,7 +1130,9 @@ impl AppStore {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
             if is_terminal && (already_done || (cursor >= state_seq && cursor > 0)) {
-                self.runs.remove(run_id);
+                if self.runs.remove(run_id).is_some() {
+                    changed = true;
+                }
                 continue;
             }
 
@@ -1537,8 +1544,8 @@ impl AppStore {
             .iter_mut()
             .find(|s| s.id == route.session_id)
         else {
-            if event_type == "done" {
-                self.runs.remove(run_id);
+            if event_type == "done" && self.runs.remove(run_id).is_some() {
+                self.agents_rev = self.agents_rev.wrapping_add(1);
             }
             return None;
         };
@@ -1564,8 +1571,8 @@ impl AppStore {
             .iter_mut()
             .find(|m| m.id == route.message_id)
         else {
-            if event_type == "done" {
-                self.runs.remove(run_id);
+            if event_type == "done" && self.runs.remove(run_id).is_some() {
+                self.agents_rev = self.agents_rev.wrapping_add(1);
             }
             return None;
         };
@@ -1586,8 +1593,8 @@ impl AppStore {
                 0
             };
             if seq <= last_seq {
-                if event_type == "done" {
-                    self.runs.remove(run_id);
+                if event_type == "done" && self.runs.remove(run_id).is_some() {
+                    self.agents_rev = self.agents_rev.wrapping_add(1);
                 }
                 return None;
             }
@@ -1891,24 +1898,25 @@ impl AppStore {
             return Arc::new(quorum_core::agents::AgentsSummary::default());
         };
         let rev = self.agents_rev;
-        let runs_len = self.runs.len();
-        if let Ok(guard) = self.agents_cache.try_borrow()
-            && let Some((ref sid, cached_rev, cached_runs, ref summary)) = *guard
-            && sid == &session.id
-            && cached_rev == rev
-            && cached_runs == runs_len
-        {
-            return Arc::clone(summary);
-        }
-        let live_ids: HashSet<&str> = self
+        let mut live_keys: Vec<String> = self
             .runs
             .values()
             .filter(|r| r.session_id == session.id)
-            .map(|r| r.message_id.as_str())
+            .map(|r| r.message_id.clone())
             .collect();
+        live_keys.sort();
+        if let Ok(guard) = self.agents_cache.try_borrow()
+            && let Some((ref sid, cached_rev, ref cached_live, ref summary)) = *guard
+            && sid == &session.id
+            && cached_rev == rev
+            && cached_live == &live_keys
+        {
+            return Arc::clone(summary);
+        }
+        let live_ids: HashSet<&str> = live_keys.iter().map(String::as_str).collect();
         let computed = Arc::new(detect_session_agents(session, &live_ids));
         if let Ok(mut guard) = self.agents_cache.try_borrow_mut() {
-            *guard = Some((session.id.clone(), rev, runs_len, Arc::clone(&computed)));
+            *guard = Some((session.id.clone(), rev, live_keys, Arc::clone(&computed)));
         }
         computed
     }

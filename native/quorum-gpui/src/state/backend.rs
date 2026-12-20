@@ -499,6 +499,14 @@ impl Backend {
         Ok(compile_bbmodel(&parsed))
     }
 
+    pub fn open_path(target: &str) -> Result<(), String> {
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            return Err("Leerer Pfad.".to_owned());
+        }
+        spawn_os_opener(trimmed)
+    }
+
     pub fn reveal_path(target: &str) -> Result<(), String> {
         let path = PathBuf::from(target);
         let dir = if path.is_dir() {

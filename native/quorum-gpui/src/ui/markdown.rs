@@ -1,12 +1,17 @@
 use crate::i18n::{Lang, tr};
+use crate::state::backend::Backend;
 use crate::state::catalog::image_engine_label;
 use crate::state::context::{LiveActivityKind, classify_tool_kind, summarize_tool_input};
 use crate::state::models::{Block, CompactionInfo, MessageUsage};
 use crate::state::usage::api_cost_usd;
 use crate::theme::{Theme, em, with_alpha};
+use crate::ui::file_links::{
+    LinkTarget, ParsedFileLink, display_label_for_file_link, display_path_for_tooltip,
+    parse_file_uri, parse_link_target, resolve_file_path,
+};
 use crate::ui::icons::icon;
 use crate::ui::motion::{pulsing_text, spinning_icon};
-use crate::ui::primitives::badge;
+use crate::ui::primitives::{badge, build_tooltip_view};
 use gpui::{
     AnyElement, ClipboardItem, FontStyle, FontWeight, HighlightStyle, InteractiveText,
     SharedString, StrikethroughStyle, StyledText, UnderlineStyle, div, img, prelude::*, px,
@@ -206,6 +211,14 @@ pub fn is_copied_flash_active(key: &str) -> bool {
     })
 }
 
+type FileLinkCallback = Arc<dyn Fn(ParsedFileLink, &mut gpui::Window, &mut gpui::App)>;
+
+#[derive(Clone, Default)]
+pub struct MarkdownContext {
+    pub cwd: Option<String>,
+    pub on_open_file: Option<FileLinkCallback>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InlineKind {
     Bold,
@@ -213,13 +226,15 @@ pub enum InlineKind {
     Strike,
     Code,
     Link,
+    FileLink,
+    FileLineRef,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedInline {
     pub text: SharedString,
     pub spans: Vec<(Range<usize>, InlineKind)>,
-    pub links: Vec<(Range<usize>, SharedString)>,
+    pub links: Vec<(Range<usize>, LinkTarget)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,7 +511,7 @@ fn parse_inline_into(
     input: &str,
     text: &mut String,
     spans: &mut Vec<(Range<usize>, InlineKind)>,
-    links: &mut Vec<(Range<usize>, SharedString)>,
+    links: &mut Vec<(Range<usize>, LinkTarget)>,
 ) {
     let mut rest = input;
     while !rest.is_empty() {
@@ -536,21 +551,50 @@ fn parse_inline_into(
             rest = &after[end + 1..];
             continue;
         }
-        if let Some((label, url, consumed)) = parse_md_link(rest) {
-            let start = text.len();
-            parse_inline_into(label, text, spans, links);
-            let range = start..text.len();
-            spans.push((range.clone(), InlineKind::Link));
-            links.push((range, SharedString::from(url.to_owned())));
+        if let Some((label, target, consumed)) = parse_md_link(rest) {
+            match target {
+                LinkTarget::Web(url) => {
+                    let start = text.len();
+                    parse_inline_into(label, text, spans, links);
+                    let range = start..text.len();
+                    spans.push((range.clone(), InlineKind::Link));
+                    links.push((range, LinkTarget::Web(url)));
+                }
+                LinkTarget::File(file_link) => {
+                    let (base_label, line_suffix) = display_label_for_file_link(label, &file_link);
+                    let start = text.len();
+                    text.push_str(&base_label);
+                    let base_end = text.len();
+                    spans.push((start..base_end, InlineKind::FileLink));
+                    if let Some(suffix) = line_suffix {
+                        text.push_str(&suffix);
+                        spans.push((base_end..text.len(), InlineKind::FileLineRef));
+                    }
+                    links.push((start..text.len(), LinkTarget::File(file_link)));
+                }
+            }
             rest = &rest[consumed..];
             continue;
         }
         if let Some((url, consumed)) = parse_bare_url(rest) {
-            let start = text.len();
-            text.push_str(url);
-            let range = start..text.len();
-            spans.push((range.clone(), InlineKind::Link));
-            links.push((range, SharedString::from(url.to_owned())));
+            if let Some(file_link) = parse_file_uri(url) {
+                let (base_label, line_suffix) = display_label_for_file_link(url, &file_link);
+                let start = text.len();
+                text.push_str(&base_label);
+                let base_end = text.len();
+                spans.push((start..base_end, InlineKind::FileLink));
+                if let Some(suffix) = line_suffix {
+                    text.push_str(&suffix);
+                    spans.push((base_end..text.len(), InlineKind::FileLineRef));
+                }
+                links.push((start..text.len(), LinkTarget::File(file_link)));
+            } else {
+                let start = text.len();
+                text.push_str(url);
+                let range = start..text.len();
+                spans.push((range.clone(), InlineKind::Link));
+                links.push((range, LinkTarget::Web(SharedString::from(url.to_owned()))));
+            }
             rest = &rest[consumed..];
             continue;
         }
@@ -620,7 +664,7 @@ fn parse_inline_into(
     }
 }
 
-fn parse_md_link(input: &str) -> Option<(&str, &str, usize)> {
+fn parse_md_link(input: &str) -> Option<(&str, LinkTarget, usize)> {
     let after_open = input.strip_prefix('[')?;
     let close_bracket = after_open.find("](")?;
     let label = &after_open[..close_bracket];
@@ -628,7 +672,7 @@ fn parse_md_link(input: &str) -> Option<(&str, &str, usize)> {
         return None;
     }
     let after_paren = &after_open[close_bracket + 2..];
-    // Support balanced parentheses inside URLs like Wikipedia links.
+    // Support balanced parentheses inside URLs like Wikipedia links or paths with parens.
     let mut depth = 0usize;
     let mut close_paren = None;
     for (idx, ch) in after_paren.char_indices() {
@@ -646,18 +690,22 @@ fn parse_md_link(input: &str) -> Option<(&str, &str, usize)> {
         }
     }
     let close_paren = close_paren?;
-    let url = after_paren[..close_paren].trim();
-    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
-        return None;
-    }
+    let raw_target = after_paren[..close_paren].trim();
+    let target = parse_link_target(raw_target)?;
     let consumed = 1 + close_bracket + 2 + close_paren + 1;
-    Some((label, url, consumed))
+    Some((label, target, consumed))
 }
 
 fn parse_bare_url(input: &str) -> Option<(&str, usize)> {
-    if !(input.starts_with("https://") || input.starts_with("http://")) {
+    let min_len = if input.starts_with("https://") {
+        "https://".len()
+    } else if input.starts_with("http://") {
+        "http://".len()
+    } else if input.starts_with("file://") {
+        "file://".len()
+    } else {
         return None;
-    }
+    };
     let mut end = input
         .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
         .unwrap_or(input.len());
@@ -678,13 +726,13 @@ fn parse_bare_url(input: &str) -> Option<(&str, usize)> {
             break;
         }
     }
-    if end <= "https://".len() {
+    if end <= min_len {
         return None;
     }
     Some((&input[..end], end))
 }
 
-fn tokenize_code(code: &str, lang: &str) -> Vec<CodeToken> {
+pub(crate) fn tokenize_code(code: &str, lang: &str) -> Vec<CodeToken> {
     if code.len() > MAX_HIGHLIGHT_CODE_BYTES {
         return Vec::new();
     }
@@ -902,20 +950,25 @@ fn is_code_keyword(word: &str) -> bool {
 
 fn render_inline(
     theme: &Theme,
+    lang: Lang,
     inline: &ParsedInline,
     base_color: gpui::Hsla,
     elem_id: SharedString,
+    md_ctx: &MarkdownContext,
 ) -> AnyElement {
-    render_inline_sized(theme, inline, base_color, elem_id, 14.0, 22.5)
+    render_inline_sized(theme, lang, inline, base_color, elem_id, 14.0, 22.5, md_ctx)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_inline_sized(
     theme: &Theme,
+    lang: Lang,
     inline: &ParsedInline,
     base_color: gpui::Hsla,
     elem_id: SharedString,
     font_size_em: f32,
     line_height_em: f32,
+    md_ctx: &MarkdownContext,
 ) -> AnyElement {
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> =
         Vec::with_capacity(inline.spans.len());
@@ -959,6 +1012,33 @@ fn render_inline_sized(
                 }),
                 ..Default::default()
             },
+            InlineKind::FileLink => {
+                font_overrides.push((range.clone(), SharedString::from("JetBrains Mono")));
+                HighlightStyle {
+                    color: Some(theme.accent),
+                    font_weight: Some(FontWeight::MEDIUM),
+                    background_color: Some(with_alpha(theme.accent_soft, 0.78)),
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(with_alpha(theme.accent, 0.42)),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                }
+            }
+            InlineKind::FileLineRef => {
+                font_overrides.push((range.clone(), SharedString::from("JetBrains Mono")));
+                HighlightStyle {
+                    color: Some(with_alpha(theme.accent, 0.78)),
+                    background_color: Some(with_alpha(theme.accent_soft, 0.78)),
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(with_alpha(theme.accent, 0.30)),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                }
+            }
         };
         highlights.push((range.clone(), style));
     }
@@ -974,12 +1054,53 @@ fn render_inline_sized(
     let content = if inline.links.is_empty() {
         styled.into_any_element()
     } else {
-        let ranges = inline.links.iter().map(|(r, _)| r.clone()).collect();
-        let urls: Vec<SharedString> = inline.links.iter().map(|(_, u)| u.clone()).collect();
+        let ranges: Vec<Range<usize>> = inline.links.iter().map(|(r, _)| r.clone()).collect();
+        let targets: Vec<LinkTarget> = inline.links.iter().map(|(_, t)| t.clone()).collect();
+        let tip_ranges = ranges.clone();
+        let tip_targets = targets.clone();
+        let tip_cwd = md_ctx.cwd.clone();
+        let tip_theme = *theme;
+        let click_cwd = md_ctx.cwd.clone();
+        let on_open_file = md_ctx.on_open_file.clone();
+
         InteractiveText::new(elem_id, styled)
-            .on_click(ranges, move |idx, _window, cx| {
-                if let Some(url) = urls.get(idx) {
-                    cx.open_url(url.as_ref());
+            .on_click(ranges, move |idx, window, cx| {
+                let Some(target) = targets.get(idx) else {
+                    return;
+                };
+                match target {
+                    LinkTarget::Web(url) => cx.open_url(url.as_ref()),
+                    LinkTarget::File(file_link) => {
+                        if let Some(ref handler) = on_open_file {
+                            handler(file_link.clone(), window, cx);
+                        } else {
+                            let resolved = resolve_file_path(file_link, click_cwd.as_deref());
+                            let _ = Backend::open_path(&resolved.to_string_lossy());
+                        }
+                    }
+                }
+            })
+            .tooltip(move |char_idx, _window, cx| {
+                let link_idx = tip_ranges
+                    .iter()
+                    .position(|range| range.contains(&char_idx))?;
+                let target = tip_targets.get(link_idx)?;
+                match target {
+                    LinkTarget::File(file_link) => {
+                        let shown = display_path_for_tooltip(file_link, tip_cwd.as_deref());
+                        Some(build_tooltip_view(
+                            tip_theme,
+                            shown,
+                            Some(SharedString::from(tr(lang, "Öffnen"))),
+                            cx,
+                        ))
+                    }
+                    LinkTarget::Web(url) => Some(build_tooltip_view(
+                        tip_theme,
+                        url.clone(),
+                        Some(SharedString::from("Browser")),
+                        cx,
+                    )),
                 }
             })
             .into_any_element()
@@ -1260,10 +1381,12 @@ fn toggle_code_collapsed(key: &str) {
 
 fn render_table(
     theme: &Theme,
+    lang: Lang,
     headers: &[ParsedInline],
     rows: &[Vec<ParsedInline>],
     block_uid: &str,
     idx: usize,
+    md_ctx: &MarkdownContext,
 ) -> AnyElement {
     let col_count = headers
         .len()
@@ -1301,9 +1424,11 @@ fn render_table(
                                 .when_some(cell, |d, inline| {
                                     d.child(render_inline(
                                         theme,
+                                        lang,
                                         inline,
                                         theme.text,
                                         SharedString::from(format!("th-{block_uid}-{idx}-{c}")),
+                                        md_ctx,
                                     ))
                                 })
                         })),
@@ -1325,9 +1450,11 @@ fn render_table(
                                 .when_some(cell, |d, inline| {
                                     d.child(render_inline(
                                         theme,
+                                        lang,
                                         inline,
                                         theme.text,
                                         SharedString::from(format!("td-{block_uid}-{idx}-{r}-{c}")),
+                                        md_ctx,
                                     ))
                                 })
                         }))
@@ -1342,6 +1469,24 @@ pub fn render_markdown(
     text: &str,
     block_uid: &str,
     live: bool,
+) -> AnyElement {
+    render_markdown_with_context(
+        theme,
+        lang,
+        text,
+        block_uid,
+        live,
+        &MarkdownContext::default(),
+    )
+}
+
+pub fn render_markdown_with_context(
+    theme: &Theme,
+    lang: Lang,
+    text: &str,
+    block_uid: &str,
+    live: bool,
+    md_ctx: &MarkdownContext,
 ) -> AnyElement {
     let nodes = cached_markdown(text, live);
     div()
@@ -1365,19 +1510,23 @@ pub fn render_markdown(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(render_inline_sized(
                             theme,
+                            lang,
                             inline,
                             theme.text,
                             SharedString::from(format!("hd-{block_uid}-{idx}")),
                             size_em,
                             lh_em,
+                            md_ctx,
                         ))
                         .into_any_element()
                 }
                 MdNode::Paragraph(p) => render_inline(
                     theme,
+                    lang,
                     p,
                     theme.text,
                     SharedString::from(format!("p-{block_uid}-{idx}")),
+                    md_ctx,
                 ),
                 MdNode::Quote(lines) => div()
                     .w_full()
@@ -1393,9 +1542,11 @@ pub fn render_markdown(
                     .children(lines.iter().enumerate().map(|(li, q)| {
                         render_inline(
                             theme,
+                            lang,
                             q,
                             theme.muted,
                             SharedString::from(format!("q-{block_uid}-{idx}-{li}")),
+                            md_ctx,
                         )
                     }))
                     .into_any_element(),
@@ -1451,14 +1602,16 @@ pub fn render_markdown(
                         )
                         .child(div().flex_1().min_w_0().child(render_inline(
                             theme,
+                            lang,
                             inline,
                             theme.text,
                             SharedString::from(format!("li-{block_uid}-{idx}")),
+                            md_ctx,
                         )))
                         .into_any_element()
                 }
                 MdNode::Table { headers, rows } => {
-                    render_table(theme, headers, rows, block_uid, idx)
+                    render_table(theme, lang, headers, rows, block_uid, idx, md_ctx)
                 }
                 MdNode::CodeBlock {
                     lang: code_lang,
@@ -1470,6 +1623,7 @@ pub fn render_markdown(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_block(
     theme: &Theme,
     lang: Lang,
@@ -1477,10 +1631,13 @@ pub fn render_block(
     block_key: String,
     expanded: bool,
     live: bool,
+    md_ctx: &MarkdownContext,
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     match block {
-        Block::Text { text } => render_markdown(theme, lang, text, &block_key, live),
+        Block::Text { text } => {
+            render_markdown_with_context(theme, lang, text, &block_key, live, md_ctx)
+        }
         Block::Inject { text } => div()
             .w_full()
             .flex()
@@ -1619,8 +1776,8 @@ pub fn render_block(
             let kind_ico = match kind {
                 LiveActivityKind::Command => "terminal",
                 LiveActivityKind::Search => "search",
-                LiveActivityKind::Edit => "file-pen",
-                LiveActivityKind::Read => "file-text",
+                LiveActivityKind::Edit => "file-pen-line",
+                LiveActivityKind::Read => "file",
                 _ => "wrench",
             };
             let tone = if is_running {
@@ -2020,12 +2177,54 @@ mod tests {
         );
         assert!(parsed.text.contains("Quorum"));
         assert_eq!(parsed.links.len(), 2);
-        assert_eq!(parsed.links[0].1.as_ref(), "https://example.com");
-        assert_eq!(parsed.links[1].1.as_ref(), "https://rust-lang.org");
+        assert_eq!(
+            parsed.links[0].1,
+            LinkTarget::Web(SharedString::from("https://example.com"))
+        );
+        assert_eq!(
+            parsed.links[1].1,
+            LinkTarget::Web(SharedString::from("https://rust-lang.org"))
+        );
         assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Bold));
         assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Italic));
         assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Strike));
         assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::Code));
+    }
+
+    #[test]
+    fn parses_markdown_and_bare_file_links_with_line_ranges() {
+        let parsed = parse_inline(
+            "Fix in [store.rs](file:///repo/src/store.rs#L10-L25) and file:///repo/src/main.rs#L42.",
+        );
+        assert!(parsed.text.contains("store.rs:10-25"));
+        assert!(parsed.text.contains("main.rs:42"));
+        assert!(!parsed.text.contains("file://"));
+        assert_eq!(parsed.links.len(), 2);
+        assert_eq!(
+            parsed.links[0].1,
+            LinkTarget::File(ParsedFileLink {
+                path: "/repo/src/store.rs".to_owned(),
+                line_start: Some(10),
+                line_end: Some(25),
+                column: None,
+            })
+        );
+        assert_eq!(
+            parsed.links[1].1,
+            LinkTarget::File(ParsedFileLink {
+                path: "/repo/src/main.rs".to_owned(),
+                line_start: Some(42),
+                line_end: None,
+                column: None,
+            })
+        );
+        assert!(parsed.spans.iter().any(|(_, k)| *k == InlineKind::FileLink));
+        assert!(
+            parsed
+                .spans
+                .iter()
+                .any(|(_, k)| *k == InlineKind::FileLineRef)
+        );
     }
 
     #[test]

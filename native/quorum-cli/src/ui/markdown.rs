@@ -501,12 +501,19 @@ fn parse_inline(text: &str, base: Style, theme: &TuiTheme) -> Vec<Span<'static>>
             && let Some(close) = after[mid + 2..].find(')')
         {
             let label = &after[..mid];
-            spans.push(Span::styled(
-                label.to_owned(),
+            let target = after[mid + 2..mid + 2 + close].trim();
+            let (shown, is_file) = format_cli_link_label(label, target);
+            let style = if is_file {
                 Style::default()
                     .fg(theme.accent)
-                    .add_modifier(Modifier::UNDERLINED),
-            ));
+                    .bg(theme.surface)
+                    .add_modifier(Modifier::UNDERLINED)
+            } else {
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::UNDERLINED)
+            };
+            spans.push(Span::styled(shown, style));
             rest = &after[mid + 2 + close + 1..];
             continue;
         }
@@ -520,6 +527,65 @@ fn parse_inline(text: &str, base: Style, theme: &TuiTheme) -> Vec<Span<'static>>
     }
 
     spans
+}
+
+fn format_cli_link_label(label: &str, target: &str) -> (String, bool) {
+    let is_file = target.starts_with("file://")
+        || target.starts_with("FILE://")
+        || target.starts_with('/')
+        || target.starts_with("./")
+        || target.starts_with("../");
+    if !is_file {
+        return (label.to_owned(), false);
+    }
+
+    let cleaned = label
+        .trim()
+        .strip_prefix('`')
+        .and_then(|s| s.strip_suffix('`'))
+        .filter(|s| !s.is_empty() && !s.contains('`'))
+        .unwrap_or(label.trim());
+
+    let (path_part, frag_part) = target.split_once('#').unwrap_or((target, ""));
+    let base = if cleaned.starts_with("file://") || cleaned.starts_with('/') {
+        path_part
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(cleaned)
+            .to_owned()
+    } else {
+        cleaned.to_owned()
+    };
+
+    let line_suffix = frag_part
+        .strip_prefix('L')
+        .or_else(|| frag_part.strip_prefix('l'))
+        .and_then(|body| {
+            let mut parts = body.split('-');
+            let start = parts.next()?.parse::<usize>().ok()?;
+            let end = parts.next().and_then(|raw| {
+                raw.strip_prefix('L')
+                    .or_else(|| raw.strip_prefix('l'))
+                    .unwrap_or(raw)
+                    .parse::<usize>()
+                    .ok()
+            });
+            match end {
+                Some(e) if e > start => Some(format!(":{start}-{e}")),
+                _ => Some(format!(":{start}")),
+            }
+        });
+
+    let Some(suffix) = line_suffix else {
+        return (base, true);
+    };
+    if base.contains(&suffix) || base.contains(&format!("#{frag_part}")) {
+        (base, true)
+    } else {
+        (format!("{base}{suffix}"), true)
+    }
 }
 
 pub fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
@@ -683,5 +749,17 @@ mod tests {
         let md = "# Titel\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 42;\n```";
         let lines = render_markdown_lines(md, 60, &theme);
         assert!(lines.len() >= 8);
+    }
+
+    #[test]
+    fn formats_file_link_labels_with_line_numbers() {
+        assert_eq!(
+            format_cli_link_label("store.rs", "file:///repo/src/store.rs#L10-L25"),
+            ("store.rs:10-25".to_owned(), true)
+        );
+        assert_eq!(
+            format_cli_link_label("Docs", "https://example.com"),
+            ("Docs".to_owned(), false)
+        );
     }
 }

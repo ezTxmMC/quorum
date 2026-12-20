@@ -3,6 +3,7 @@ use super::terminal::{
     TerminalViewportProps, build_grid_measurer, encode_terminal_key, format_paste_payload,
     render_terminal_viewport,
 };
+use super::window_state::{self, SavedWindowGeometry};
 use crate::app::{PopoutTermEvent, TermOp};
 use crate::state::backend::Backend;
 use crate::state::models::{ShellInfo, TerminalSettings};
@@ -31,6 +32,7 @@ pub struct PopoutTerminalConfig {
     pub sinks: Arc<Mutex<HashMap<String, EventSender<PopoutTermEvent>>>>,
     pub event_tx: EventSender<PopoutTermEvent>,
     pub event_rx: EventReceiver<PopoutTermEvent>,
+    pub initial_geometry: SavedWindowGeometry,
 }
 
 pub struct PopoutTerminalWindow {
@@ -53,6 +55,7 @@ pub struct PopoutTerminalWindow {
     measured_size: Arc<Mutex<(usize, usize)>>,
     cols: usize,
     rows: usize,
+    window_geometry: SavedWindowGeometry,
 }
 
 impl PopoutTerminalWindow {
@@ -78,6 +81,7 @@ impl PopoutTerminalWindow {
             measured_size: Arc::new(Mutex::new((100, 28))),
             cols: 100,
             rows: 28,
+            window_geometry: config.initial_geometry,
         };
         popout.add_tab(None, cx);
         cx.spawn(async move |this, cx| {
@@ -101,6 +105,31 @@ impl PopoutTerminalWindow {
 
     pub fn focus_handle_ref(&self) -> FocusHandle {
         self.focus.clone()
+    }
+
+    pub fn attach_window_bounds_observer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(window, |this, window, _cx| {
+            this.record_window_bounds(window);
+        })
+        .detach();
+    }
+
+    pub fn record_window_bounds(&mut self, window: &Window) {
+        let next = window_state::merge_observed_window_bounds(
+            self.window_geometry,
+            window.window_bounds(),
+            window.is_maximized(),
+            window.is_fullscreen(),
+            window_state::terminal_popout_spec(),
+        );
+        if window_state::geometry_changed(self.window_geometry, next) {
+            self.window_geometry = next;
+        }
+    }
+
+    pub fn save_window_geometry_now(&mut self, window: &Window) {
+        self.record_window_bounds(window);
+        window_state::save_terminal_popout_geometry(self.window_geometry);
     }
 
     fn selection_range(&self) -> Option<(usize, usize)> {
@@ -231,6 +260,7 @@ impl PopoutTerminalWindow {
         let prev = self.state.tabs.iter().position(|t| t.id == tab_id);
         self.state.tabs.retain(|t| t.id != tab_id);
         if self.state.tabs.is_empty() {
+            self.save_window_geometry_now(window);
             window.remove_window();
             return;
         }
@@ -500,6 +530,7 @@ pub(crate) fn selected_lines_plain_text(lines: &[StyledLine], lo: usize, hi: usi
 
 impl Drop for PopoutTerminalWindow {
     fn drop(&mut self) {
+        window_state::save_terminal_popout_geometry(self.window_geometry);
         if let Ok(mut guard) = self.sinks.lock() {
             for tab in &self.state.tabs {
                 guard.remove(&tab.id);
@@ -519,6 +550,7 @@ impl Render for PopoutTerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.pending_close {
             self.pending_close = false;
+            self.save_window_geometry_now(window);
             window.remove_window();
             return div().into_any_element();
         }
@@ -723,7 +755,8 @@ impl Render for PopoutTerminalWindow {
                     .child(
                         icon_btn(theme, 24.0)
                             .id("popout-win-close")
-                            .on_click(cx.listener(|_this, _ev, win, _cx| {
+                            .on_click(cx.listener(|this, _ev, win, _cx| {
+                                this.save_window_geometry_now(win);
                                 win.remove_window();
                             }))
                             .child(icon("x", 13.0, theme.muted)),

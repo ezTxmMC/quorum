@@ -1,10 +1,14 @@
 use crate::app::QuorumApp;
-use crate::i18n::tr;
+use crate::i18n::{Lang, tr};
+use crate::state::context::{
+    ChecklistStatus, ChecklistStep, LiveActivityKind, activity_label, classify_tool_kind,
+    current_live_activity, extract_latest_checklist, summarize_tool_input,
+};
 use crate::state::models::Block;
 use crate::state::store::{DockPanel, Route};
 use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::motion::{SPRING_SMOOTH, pulsing_dot, spring_phase};
+use crate::ui::motion::{SPRING_SMOOTH, pulsing_dot, spinning_icon, spring_phase};
 use crate::ui::primitives::{
     badge, btn_danger, btn_ghost, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
     icon_for_danger_btn, island, simple_tooltip,
@@ -40,39 +44,28 @@ impl AgentDockFilter {
     }
 }
 
-fn tool_arg_preview(input: &serde_json::Value) -> Option<String> {
-    let obj = input.as_object()?;
-    const KEYS: [&str; 12] = [
-        "name",
-        "action",
-        "Role",
-        "Description",
-        "description",
-        "CommandLine",
-        "command",
-        "cmd",
-        "Path",
-        "path",
-        "file_path",
-        "query",
-    ];
-    for key in KEYS {
-        if let Some(val) = obj.get(key).and_then(|v| v.as_str()) {
-            let trimmed = val.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let flat: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
-            let mut chars = flat.chars();
-            let head: String = chars.by_ref().take(46).collect();
-            return Some(if chars.next().is_some() {
-                format!("{head}…")
-            } else {
-                head
-            });
-        }
+fn tool_kind_icon(name: &str) -> &'static str {
+    match classify_tool_kind(name) {
+        LiveActivityKind::Command => "terminal",
+        LiveActivityKind::Search => "search",
+        LiveActivityKind::Edit => "file-pen-line",
+        LiveActivityKind::Read => "file",
+        _ => "wrench",
     }
-    None
+}
+
+fn tool_arg_preview(name: &str, input: &serde_json::Value) -> Option<String> {
+    let summary = summarize_tool_input(name, input);
+    if summary.is_empty() || summary == name {
+        return None;
+    }
+    let mut chars = summary.chars();
+    let head: String = chars.by_ref().take(52).collect();
+    Some(if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    })
 }
 
 pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -114,8 +107,17 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let accent = theme.accent;
     let resizing = app.dock_resizing;
     let agents_summary = app.store.active_session_agents();
-    let agent_tab_count = agents_summary.total_agent_count();
-    let agent_tab_active = agents_summary.active_count > 0;
+    let active_run_live = app
+        .store
+        .active_session_id
+        .as_deref()
+        .is_some_and(|id| app.store.is_session_running(id));
+    let agent_tab_count = if agents_summary.total_agent_count() > 0 {
+        agents_summary.total_agent_count()
+    } else {
+        agents_summary.total_tools
+    };
+    let agent_tab_active = agents_summary.active_count > 0 || active_run_live;
     let dock_tabs = [
         (DockPanel::Files, "folder-tree", tr(lang, "Dateien")),
         (DockPanel::Agents, "bot", tr(lang, "Agenten")),
@@ -1153,6 +1155,7 @@ fn render_agent_card(
 struct DockToolRow {
     key: String,
     name: String,
+    icon_name: &'static str,
     arg_preview: Option<String>,
     running: bool,
     err: bool,
@@ -1166,6 +1169,43 @@ fn render_agents_dock(
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
+    let en = app.lang == Lang::En;
+    let active_session = app.store.active_session();
+    let active_run = app
+        .store
+        .active_session_id
+        .as_deref()
+        .and_then(|id| app.store.active_run_id(id));
+    let active_live_msg_ids: HashSet<&str> = app
+        .store
+        .active_session_id
+        .as_deref()
+        .map(|sid| {
+            app.store
+                .runs
+                .values()
+                .filter(|r| r.session_id == sid)
+                .map(|r| r.message_id.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let live_activity = active_session.and_then(|s| {
+        s.messages
+            .iter()
+            .rev()
+            .find(|m| active_live_msg_ids.contains(m.id.as_str()))
+            .map(|m| current_live_activity(&m.blocks))
+    });
+    let latest_checklist: Vec<ChecklistStep> = active_session
+        .and_then(|s| {
+            s.messages.iter().rev().find_map(|m| {
+                let steps = extract_latest_checklist(&m.blocks);
+                (!steps.is_empty()).then_some(steps)
+            })
+        })
+        .unwrap_or_default();
+
     let mut owned_tool_ids: HashSet<&str> = HashSet::new();
     for ag in &summary.agents {
         owned_tool_ids.insert(ag.id.as_str());
@@ -1182,14 +1222,14 @@ fn render_agents_dock(
         }
     }
     let owned_ref = &owned_tool_ids;
-    let tools: Vec<DockToolRow> = app
-        .store
-        .active_session()
+    let live_ref = &active_live_msg_ids;
+    let tools: Vec<DockToolRow> = active_session
         .map(|s| {
             s.messages
                 .iter()
                 .enumerate()
                 .flat_map(|(mi, m)| {
+                    let msg_live = live_ref.contains(m.id.as_str());
                     m.blocks.iter().enumerate().filter_map(move |(bi, b)| {
                         if let Block::Tool {
                             id,
@@ -1212,7 +1252,7 @@ fn render_agents_dock(
                             } else {
                                 id.clone()
                             };
-                            let arg_preview = tool_arg_preview(input);
+                            let arg_preview = tool_arg_preview(name, input);
                             let input_str = if input.is_null() {
                                 String::new()
                             } else {
@@ -1225,8 +1265,9 @@ fn render_agents_dock(
                             Some(DockToolRow {
                                 key,
                                 name: name.clone(),
+                                icon_name: tool_kind_icon(name),
                                 arg_preview,
-                                running: running.unwrap_or(false),
+                                running: msg_live && running.unwrap_or(false),
                                 err: is_error.unwrap_or(false),
                                 input_str,
                                 output_opt: output.as_ref().map(|o| o.chars().take(1500).collect()),
@@ -1240,11 +1281,6 @@ fn render_agents_dock(
         })
         .unwrap_or_default();
 
-    let active_run = app
-        .store
-        .active_session_id
-        .as_deref()
-        .and_then(|id| app.store.active_run_id(id));
     let has_structured = summary.has_agents_or_swarm();
     let filter = app.agent_dock_filter;
     let filtered_agents: Vec<&DetectedAgent> = summary
@@ -1252,11 +1288,7 @@ fn render_agents_dock(
         .iter()
         .filter(|a| filter.matches(a))
         .collect();
-    let tools_expanded = if has_structured {
-        app.expanded_dock_tools.contains("__dock_tools_open")
-    } else {
-        !app.expanded_dock_tools.contains("__dock_tools_closed")
-    };
+    let tools_expanded = !app.expanded_dock_tools.contains("__dock_tools_closed");
     let tool_count = tools.len();
     let filter_choices: Vec<(AgentDockFilter, &'static str)> = {
         let mut list = vec![
@@ -1280,20 +1312,76 @@ fn render_agents_dock(
         .gap(em(8.0))
         .overflow_y_scroll()
         .when_some(active_run, |d, run_id| {
+            let (act_ico, verb, summary_txt) = match live_activity {
+                Some(ref act) => {
+                    let ico = match act.kind {
+                        LiveActivityKind::Command => "terminal",
+                        LiveActivityKind::Search => "search",
+                        LiveActivityKind::Edit => "file-pen-line",
+                        LiveActivityKind::Read => "file",
+                        LiveActivityKind::Thinking => "brain",
+                        _ => "loader-circle",
+                    };
+                    (ico, activity_label(act.kind, en), act.summary.clone())
+                }
+                None => (
+                    "loader-circle",
+                    if en {
+                        "Working …"
+                    } else {
+                        "Antwort aktiv …"
+                    },
+                    String::new(),
+                ),
+            };
             d.child(
                 div()
                     .w_full()
-                    .p(em(10.0))
+                    .p(em(9.0))
                     .rounded(theme.radius_sm)
                     .bg(theme.accent_soft)
+                    .border_1()
+                    .border_color(with_alpha(theme.accent, 0.30))
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(em(8.0))
                     .child(
                         div()
-                            .text_size(em(12.0))
-                            .text_color(theme.accent)
-                            .child("Antwort aktiv …"),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(em(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(6.0))
+                                    .child(spinning_icon(
+                                        "dock-live-act-spin",
+                                        act_ico,
+                                        12.5,
+                                        theme.accent,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(em(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.accent)
+                                            .child(verb),
+                                    ),
+                            )
+                            .when(!summary_txt.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(10.5))
+                                        .text_color(theme.muted)
+                                        .truncate()
+                                        .child(SharedString::from(summary_txt)),
+                                )
+                            }),
                     )
                     .child(
                         btn_danger(theme)
@@ -1302,8 +1390,87 @@ fn render_agents_dock(
                                 this.stop_run(&run_id, cx);
                             }))
                             .child(icon("square", 11.0, theme.bad))
-                            .child("Stoppen"),
+                            .child(tr(app.lang, "Stopp")),
                     ),
+            )
+        })
+        .when(!latest_checklist.is_empty(), |d| {
+            let done_cnt = latest_checklist
+                .iter()
+                .filter(|s| s.status == ChecklistStatus::Done)
+                .count();
+            let total_cnt = latest_checklist.len();
+            let heading = if en {
+                format!("STEPS ({done_cnt}/{total_cnt})")
+            } else {
+                format!("SCHRITTE ({done_cnt}/{total_cnt})")
+            };
+            d.child(
+                div()
+                    .w_full()
+                    .p(em(9.0))
+                    .rounded(theme.radius_sm)
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .flex_col()
+                    .gap(em(5.0))
+                    .child(
+                        div()
+                            .text_size(em(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.subtle)
+                            .child(SharedString::from(heading)),
+                    )
+                    .children(latest_checklist.into_iter().enumerate().map(|(si, step)| {
+                        let (ico_el, txt_col, bold) = match step.status {
+                            ChecklistStatus::InProgress => (
+                                pulsing_dot(
+                                    SharedString::from(format!("dock-step-dot-{si}")),
+                                    theme.accent,
+                                    em(6.5),
+                                )
+                                .into_any_element(),
+                                theme.text,
+                                true,
+                            ),
+                            ChecklistStatus::Done => {
+                                (icon("check", 11.5, theme.ok), theme.muted, false)
+                            }
+                            ChecklistStatus::Failed => {
+                                (icon("circle-alert", 11.5, theme.bad), theme.bad, false)
+                            }
+                            ChecklistStatus::Pending | ChecklistStatus::Skipped => (
+                                div()
+                                    .w(em(6.5))
+                                    .h(em(6.5))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(theme.subtle)
+                                    .flex_shrink_0()
+                                    .into_any_element(),
+                                theme.subtle,
+                                false,
+                            ),
+                        };
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(em(7.0))
+                            .child(ico_el)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(em(11.5))
+                                    .when(bold, |el| el.font_weight(FontWeight::MEDIUM))
+                                    .text_color(txt_col)
+                                    .truncate()
+                                    .child(SharedString::from(step.title)),
+                            )
+                    })),
             )
         })
         .when(has_structured, |d| {
@@ -1398,7 +1565,11 @@ fn render_agents_dock(
             )
         })
         .when(!tools.is_empty(), |d| {
-            let toggle_structured = has_structured;
+            let section_title = if en {
+                format!("BACKGROUND TASKS ({tool_count})")
+            } else {
+                format!("HINTERGRUNDAUFGABEN ({tool_count})")
+            };
             d.child(
                 div()
                     .id("dock-tools-toggle")
@@ -1412,13 +1583,9 @@ fn render_agents_dock(
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.hover))
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
-                        let key = if toggle_structured {
-                            "__dock_tools_open"
-                        } else {
-                            "__dock_tools_closed"
-                        };
-                        if !this.expanded_dock_tools.remove(key) {
-                            this.expanded_dock_tools.insert(key.to_owned());
+                        if !this.expanded_dock_tools.remove("__dock_tools_closed") {
+                            this.expanded_dock_tools
+                                .insert("__dock_tools_closed".to_owned());
                         }
                         cx.notify();
                     }))
@@ -1440,7 +1607,7 @@ fn render_agents_dock(
                                 theme.subtle,
                             ))
                             .child(icon("wrench", 11.0, theme.subtle))
-                            .child(SharedString::from(format!("WERKZEUGE ({tool_count})"))),
+                            .child(SharedString::from(section_title)),
                     ),
             )
             .when(tools_expanded, |list| {
@@ -1448,6 +1615,7 @@ fn render_agents_dock(
                     let DockToolRow {
                         key,
                         name,
+                        icon_name,
                         arg_preview,
                         running,
                         err,
@@ -1455,9 +1623,17 @@ fn render_agents_dock(
                         output_opt,
                     } = row;
                     let (tone, bg, label) = if running {
-                        (theme.accent, theme.accent_soft, "läuft")
+                        (
+                            theme.accent,
+                            theme.accent_soft,
+                            if en { "running" } else { "läuft" },
+                        )
                     } else if err {
-                        (theme.bad, theme.bad_soft, "Fehler")
+                        (
+                            theme.bad,
+                            theme.bad_soft,
+                            if en { "error" } else { "Fehler" },
+                        )
                     } else {
                         (theme.ok, theme.ok_soft, "ok")
                     };
@@ -1469,7 +1645,9 @@ fn render_agents_dock(
                         .rounded(theme.radius_sm)
                         .bg(theme.surface)
                         .border_1()
-                        .border_color(if expanded {
+                        .border_color(if running {
+                            with_alpha(theme.accent, 0.4)
+                        } else if expanded {
                             theme.border_strong
                         } else {
                             theme.border
@@ -1514,6 +1692,17 @@ fn render_agents_dock(
                                                 11.0,
                                                 theme.subtle,
                                             ))
+                                        })
+                                        .child(if running {
+                                            spinning_icon(
+                                                SharedString::from(format!("dock-spin-{key}")),
+                                                "loader-circle",
+                                                11.5,
+                                                tone,
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            icon(icon_name, 11.5, tone)
                                         })
                                         .child(
                                             div()

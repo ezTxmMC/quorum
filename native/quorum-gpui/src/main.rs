@@ -9,13 +9,12 @@ mod ui;
 mod views;
 
 use crate::app::QuorumApp;
-use crate::shell::frame::CLIENT_INSET;
+use crate::shell::{frame::CLIENT_INSET, window_state};
 use crate::state::backend::Backend;
 use crate::theme::rem_size_for_scale;
 use crate::ui::icons::QuorumAssets;
 use gpui::{
-    App, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
-    prelude::*, px, size,
+    App, Focusable, TitlebarOptions, WindowDecorations, WindowOptions, prelude::*, px, size,
 };
 
 fn main() {
@@ -37,11 +36,15 @@ fn main() {
             })
             .detach();
 
-            let pad = CLIENT_INSET * 2.0;
-            let bounds = Bounds::centered(None, size(px(1360.0) + pad, px(860.0) + pad), cx);
+            let main_spec = window_state::main_window_spec();
+            let initial_geometry = window_state::resolve_initial_geometry(
+                window_state::load_main_window_geometry(),
+                main_spec,
+                window_state::max_display_size(cx),
+            );
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(720.0), px(480.0))),
+                window_bounds: Some(window_state::build_window_bounds(initial_geometry, cx)),
+                window_min_size: Some(size(px(main_spec.min_width), px(main_spec.min_height))),
                 window_decorations: Some(WindowDecorations::Client),
                 is_resizable: true,
                 app_id: Some("de.eztxm.quorum".to_owned()),
@@ -56,11 +59,15 @@ fn main() {
             let open_task = cx.open_window(options, move |window, cx| {
                 window.set_client_inset(CLIENT_INSET);
                 window.set_rem_size(rem_size_for_scale(cx.text_scale_factor()));
-                let entity = cx.new(|cx| QuorumApp::new(boot, cx));
+                let entity = cx.new(|cx| {
+                    let mut app = QuorumApp::new(boot, initial_geometry, cx);
+                    app.attach_window_bounds_observer(window, cx);
+                    app
+                });
                 let weak_close = entity.downgrade();
-                window.on_window_should_close(cx, move |_window, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
                     let _ = weak_close.update(cx, |app, _cx| {
-                        app.flush_profile_on_close();
+                        app.prepare_window_close(window);
                     });
                     true
                 });

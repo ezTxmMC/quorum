@@ -126,6 +126,7 @@ impl AgentsSummary {
 }
 
 struct FlatEntry<'a> {
+    message_id: &'a str,
     item: &'a MessageItem<'a>,
 }
 
@@ -553,11 +554,42 @@ fn parse_status_word(raw: &str) -> Option<AgentStatus> {
     }
 }
 
-fn map_swarm_state_for_liveness(raw: AgentStatus, live: bool) -> AgentStatus {
-    if !live && matches!(raw, AgentStatus::Running | AgentStatus::Background) {
+fn map_state_for_liveness(raw: AgentStatus, live: bool) -> AgentStatus {
+    if !live
+        && matches!(
+            raw,
+            AgentStatus::Running | AgentStatus::Background | AgentStatus::Waiting
+        )
+    {
         return AgentStatus::Ended;
     }
     raw
+}
+
+fn manage_subagents_action(input: &Value) -> &str {
+    field_str(input, &["Action", "action"])
+        .map(|s| s.trim_matches('"').trim())
+        .unwrap_or("")
+}
+
+fn is_valid_subagents_list_output(output: &str) -> bool {
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("no active subagent") || lower.contains("0 active subagent") {
+        return true;
+    }
+    if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']'))
+        && end > start
+    {
+        return matches!(
+            serde_json::from_str::<Value>(&trimmed[start..=end]),
+            Ok(Value::Array(_))
+        );
+    }
+    false
 }
 
 fn matches_swarm_target(roster_name: &str, target: &str) -> bool {
@@ -791,36 +823,65 @@ fn collect_descendants<'a>(
 struct FollowResult {
     status: AgentStatus,
     result: Option<String>,
+    observed_live: bool,
 }
 
-fn follow_up_agent(agent_id: &str, later: &[FlatEntry<'_>]) -> Option<FollowResult> {
+fn follow_up_agent(
+    agent_id: &str,
+    is_subagent: bool,
+    later: &[FlatEntry<'_>],
+    live_message_ids: &HashSet<&str>,
+) -> Option<FollowResult> {
     let mut found: Option<FollowResult> = None;
     for entry in later {
+        let entry_live = live_message_ids.contains(entry.message_id);
         match entry.item {
             MessageItem::Tool(tool) => {
                 let base_lower = tool_base_name(tool.name).to_ascii_lowercase();
                 let input_json = tool.input.to_string();
                 if base_lower == "manage_subagents" {
-                    let action = field_str(tool.input, &["Action", "action"]).unwrap_or("");
+                    if !is_subagent || tool.is_error {
+                        continue;
+                    }
+                    let action = manage_subagents_action(tool.input);
                     if action.eq_ignore_ascii_case("kill_all")
                         || (action.eq_ignore_ascii_case("kill") && input_json.contains(agent_id))
                     {
                         found = Some(FollowResult {
                             status: AgentStatus::Stopped,
                             result: None,
+                            observed_live: false,
                         });
                         continue;
                     }
                     if action.eq_ignore_ascii_case("list")
                         && let Some(out) = tool.output
+                        && is_valid_subagents_list_output(out)
                     {
+                        let mut listed = false;
                         for (cid, _, _, st) in parse_manage_subagents_list(out) {
                             if cid == agent_id {
+                                listed = true;
                                 found = Some(FollowResult {
-                                    status: st,
+                                    status: map_state_for_liveness(st, entry_live),
                                     result: found.as_ref().and_then(|f| f.result.clone()),
+                                    observed_live: entry_live,
                                 });
                             }
+                        }
+                        if !listed
+                            && !matches!(
+                                found.as_ref().map(|f| f.status),
+                                Some(
+                                    AgentStatus::Done | AgentStatus::Failed | AgentStatus::Stopped
+                                )
+                            )
+                        {
+                            found = Some(FollowResult {
+                                status: AgentStatus::Ended,
+                                result: found.as_ref().and_then(|f| f.result.clone()),
+                                observed_live: false,
+                            });
                         }
                     }
                     continue;
@@ -832,6 +893,7 @@ fn follow_up_agent(agent_id: &str, later: &[FlatEntry<'_>]) -> Option<FollowResu
                     found = Some(FollowResult {
                         status: AgentStatus::Stopped,
                         result: None,
+                        observed_live: false,
                     });
                 } else if is_result_tool_name(&base_lower)
                     && let Some(out) = tool.output
@@ -844,6 +906,7 @@ fn follow_up_agent(agent_id: &str, later: &[FlatEntry<'_>]) -> Option<FollowResu
                             AgentStatus::Done
                         },
                         result: Some(out.to_owned()),
+                        observed_live: false,
                     });
                 }
             }
@@ -874,6 +937,7 @@ fn follow_up_agent(agent_id: &str, later: &[FlatEntry<'_>]) -> Option<FollowResu
                             AgentStatus::Done
                         },
                         result: None,
+                        observed_live: false,
                     });
                 }
             }
@@ -1022,7 +1086,10 @@ pub fn detect_agents(
     for msg in messages {
         for item in &msg.items {
             let pos = flat.len();
-            flat.push(FlatEntry { item });
+            flat.push(FlatEntry {
+                message_id: msg.id,
+                item,
+            });
             if let MessageItem::Tool(tb) = item {
                 tools.push((msg.id, tb, pos));
                 by_id.insert(tb.id, tb);
@@ -1036,7 +1103,6 @@ pub fn detect_agents(
     }
 
     let total_tools = tools.len();
-    let any_live = !live_message_ids.is_empty();
 
     // Pass 1: Antigravity Swarm state machine (`swarm`, board posts, mentions).
     let mut swarm_seen = false;
@@ -1060,7 +1126,7 @@ pub fn detect_agents(
                     }
                 }
                 Some("add") | Some("spawn") => {
-                    let spawned = spawn_swarm_workers_from_add(tb, msg_id, live || any_live);
+                    let spawned = spawn_swarm_workers_from_add(tb, msg_id, live);
                     for worker in spawned {
                         if let Some(existing) = swarm_workers.iter_mut().find(|w| {
                             w.roster_name
@@ -1104,7 +1170,7 @@ pub fn detect_agents(
                 Some("status") => {
                     if let Some(out) = tb.output {
                         for row in parse_swarm_status_output(out) {
-                            let mapped = map_swarm_state_for_liveness(row.status, any_live);
+                            let mapped = map_state_for_liveness(row.status, live);
                             if let Some(existing) = swarm_workers.iter_mut().find(|w| {
                                 w.roster_name
                                     .as_deref()
@@ -1164,6 +1230,9 @@ pub fn detect_agents(
                         .contains(&format!("@{}", roster.to_ascii_lowercase()))
                 {
                     worker.activity = Some(clip_text(msg_text, 100));
+                    if live && worker.status == AgentStatus::Ended {
+                        worker.status = AgentStatus::Running;
+                    }
                 }
             }
         }
@@ -1204,10 +1273,11 @@ pub fn detect_agents(
         if let Some(ref cid) = agent_id {
             seen_conv_ids.insert(cid.clone());
         }
+        let is_subagent = base_lower.contains("subagent");
         let follow = if background {
-            agent_id
-                .as_deref()
-                .and_then(|aid| follow_up_agent(aid, &flat[pos + 1..]))
+            agent_id.as_deref().and_then(|aid| {
+                follow_up_agent(aid, is_subagent, &flat[pos + 1..], live_message_ids)
+            })
         } else {
             None
         };
@@ -1221,7 +1291,7 @@ pub fn detect_agents(
             }
         } else if background {
             match &follow {
-                Some(f) => f.status,
+                Some(f) => map_state_for_liveness(f.status, live || f.observed_live),
                 None if live => AgentStatus::Background,
                 None => AgentStatus::Ended,
             }
@@ -1299,26 +1369,80 @@ pub fn detect_agents(
         });
     }
 
-    // Pass 3: Discover Antigravity subagents reported by `manage_subagents(Action="list")`
+    // Pass 3: Discover and track Antigravity subagents reported by `manage_subagents`
     // even if their original `invoke_subagent` call was compacted away.
+    let mut discovered_idx_by_cid: HashMap<String, usize> = HashMap::new();
     for (msg_id, tb, _) in &tools {
         let base_lower = tool_base_name(tb.name).to_ascii_lowercase();
-        if base_lower != "manage_subagents" {
+        if base_lower != "manage_subagents" || tb.is_error {
             continue;
         }
-        let action = field_str(tb.input, &["Action", "action"]).unwrap_or("");
+        let action = manage_subagents_action(tb.input);
+        let msg_live = live_message_ids.contains(msg_id);
+
+        if action.eq_ignore_ascii_case("kill_all") {
+            for &idx in discovered_idx_by_cid.values() {
+                if !matches!(
+                    agents[idx].status,
+                    AgentStatus::Done | AgentStatus::Failed | AgentStatus::Stopped
+                ) {
+                    agents[idx].status = AgentStatus::Stopped;
+                }
+            }
+            continue;
+        }
+        if action.eq_ignore_ascii_case("kill") {
+            let input_json = tb.input.to_string();
+            for (cid, &idx) in &discovered_idx_by_cid {
+                if input_json.contains(cid.as_str()) {
+                    agents[idx].status = AgentStatus::Stopped;
+                }
+            }
+            continue;
+        }
         if !action.eq_ignore_ascii_case("list") {
             continue;
         }
         let Some(out) = tb.output else {
             continue;
         };
-        for (cid, role, typ, state) in parse_manage_subagents_list(out) {
+        if !is_valid_subagents_list_output(out) {
+            continue;
+        }
+        let rows = parse_manage_subagents_list(out);
+        let listed_cids: HashSet<&str> = rows.iter().map(|(cid, ..)| cid.as_str()).collect();
+        for (cid, &idx) in &discovered_idx_by_cid {
+            if !listed_cids.contains(cid.as_str())
+                && matches!(
+                    agents[idx].status,
+                    AgentStatus::Running | AgentStatus::Background | AgentStatus::Waiting
+                )
+            {
+                agents[idx].status = AgentStatus::Ended;
+            }
+        }
+        for (cid, role, typ, state) in rows {
+            let mapped = map_state_for_liveness(state, msg_live);
+            if let Some(&idx) = discovered_idx_by_cid.get(&cid) {
+                agents[idx].status = mapped;
+                agents[idx].message_id = (*msg_id).to_owned();
+                if agents[idx].roster_name.is_none()
+                    && let Some(r) = role
+                {
+                    agents[idx].title = r.clone();
+                    agents[idx].roster_name = Some(r);
+                }
+                if agents[idx].agent_type.is_none() && typ.is_some() {
+                    agents[idx].agent_type = typ;
+                }
+                continue;
+            }
             if seen_conv_ids.contains(&cid) {
                 continue;
             }
             seen_conv_ids.insert(cid.clone());
-            let mapped = map_swarm_state_for_liveness(state, any_live);
+            let idx = agents.len();
+            discovered_idx_by_cid.insert(cid.clone(), idx);
             agents.push(DetectedAgent {
                 id: format!("subagent:{cid}"),
                 tool: tb.name.to_owned(),
@@ -1670,5 +1794,166 @@ coordinator (Gemini Neon (High)): working\n\
         assert_eq!(summary.agents[0].status, AgentStatus::Running);
         assert_eq!(summary.agents[0].steps.len(), 1);
         assert_eq!(summary.agents[0].activity.as_deref(), Some("Grep: auth"));
+    }
+
+    #[test]
+    fn demotes_finished_turn_subagents_and_tracks_manage_subagents_kill_all() {
+        let in_inv = json!({
+            "TypeName": "research",
+            "Role": "Backend & Data Compat Auditor",
+            "Prompt": "Audit backend"
+        });
+        let out_inv = "Subagent launched. conversationId: 2380c488-263c-4573-af12-bc158394c53c";
+        let in_list = json!({ "Action": "list" });
+        let out_list = r#"You have 2 active subagent(s):
+[{"role":"Backend & Data Compat Auditor","type":"research","conversationId":"2380c488-263c-4573-af12-bc158394c53c","state":"running"},{"role":"Views & Bug Auditor","type":"research","conversationId":"9980c488-263c-4573-af12-bc158394c53d","state":"running"}]"#;
+        let in_kill_all = json!({ "Action": "kill_all" });
+        let in_read = json!({ "Path": "/tmp/foo.rs" });
+
+        // 1. Even if a turn with `invoke_subagent` + `manage_subagents(list)` ends WITHOUT kill_all,
+        //    the subagents must NOT remain "Running" when idle or during an unrelated follow-up prompt.
+        let msgs_without_kill = vec![
+            AgentMessageRef {
+                id: "m-old",
+                items: vec![
+                    mk_tool(
+                        "i1",
+                        "invoke_subagent",
+                        &in_inv,
+                        Some(out_inv),
+                        false,
+                        false,
+                        None,
+                    ),
+                    mk_tool(
+                        "l1",
+                        "manage_subagents",
+                        &in_list,
+                        Some(out_list),
+                        false,
+                        false,
+                        None,
+                    ),
+                ],
+            },
+            AgentMessageRef {
+                id: "m-new",
+                items: vec![mk_tool(
+                    "r1",
+                    "read_file",
+                    &in_read,
+                    Some("ok"),
+                    false,
+                    false,
+                    None,
+                )],
+            },
+        ];
+
+        // Idle chat: no active or waiting agents.
+        let idle = HashSet::new();
+        let summary_idle = detect_agents(&msgs_without_kill, &idle);
+        assert_eq!(summary_idle.active_count, 0);
+        assert_eq!(summary_idle.waiting_count, 0);
+        assert_eq!(summary_idle.agents.len(), 2);
+        assert_eq!(summary_idle.agents[0].status, AgentStatus::Ended);
+        assert_eq!(summary_idle.agents[1].status, AgentStatus::Ended);
+
+        // Unrelated newer prompt streaming: old turn's subagents must NOT resurrect as Running!
+        let new_live: HashSet<&str> = ["m-new"].into_iter().collect();
+        let summary_new_turn = detect_agents(&msgs_without_kill, &new_live);
+        assert_eq!(summary_new_turn.active_count, 0);
+        assert_eq!(summary_new_turn.waiting_count, 0);
+        assert_eq!(summary_new_turn.agents[0].status, AgentStatus::Ended);
+        assert_eq!(summary_new_turn.agents[1].status, AgentStatus::Ended);
+
+        // 2. When `manage_subagents(Action="kill_all")` runs (even during a still-live turn),
+        //    BOTH Pass-2 (`invoke_subagent`) and Pass-3 (list-discovered) subagents become Stopped.
+        let msgs_with_kill = vec![AgentMessageRef {
+            id: "m-live",
+            items: vec![
+                mk_tool(
+                    "i1",
+                    "invoke_subagent",
+                    &in_inv,
+                    Some(out_inv),
+                    false,
+                    false,
+                    None,
+                ),
+                mk_tool(
+                    "l1",
+                    "manage_subagents",
+                    &in_list,
+                    Some(out_list),
+                    false,
+                    false,
+                    None,
+                ),
+                mk_tool(
+                    "k1",
+                    "manage_subagents",
+                    &in_kill_all,
+                    Some("Successfully killed 2 subagent(s)"),
+                    false,
+                    false,
+                    None,
+                ),
+            ],
+        }];
+        let live: HashSet<&str> = ["m-live"].into_iter().collect();
+        let summary_killed = detect_agents(&msgs_with_kill, &live);
+        assert_eq!(summary_killed.active_count, 0);
+        assert_eq!(summary_killed.waiting_count, 0);
+        assert_eq!(summary_killed.agents.len(), 2);
+        assert_eq!(summary_killed.agents[0].status, AgentStatus::Stopped);
+        assert_eq!(summary_killed.agents[1].status, AgentStatus::Stopped);
+    }
+
+    #[test]
+    fn finished_swarm_turn_does_not_stay_active_or_waiting_on_later_prompts() {
+        let in_add = json!({ "action": "add", "name": "backend", "brief": "Work" });
+        let in_status = json!({ "action": "status" });
+        let status_out = "- backend: working\n- audit-1: waiting\n";
+        let in_read = json!({ "Path": "/tmp/a.rs" });
+        let msgs = vec![
+            AgentMessageRef {
+                id: "m-swarm",
+                items: vec![
+                    mk_tool("s1", "swarm", &in_add, Some("ok"), false, false, None),
+                    mk_tool(
+                        "s2",
+                        "swarm",
+                        &in_status,
+                        Some(status_out),
+                        false,
+                        false,
+                        None,
+                    ),
+                ],
+            },
+            AgentMessageRef {
+                id: "m-followup",
+                items: vec![mk_tool(
+                    "r1",
+                    "read_file",
+                    &in_read,
+                    Some("ok"),
+                    false,
+                    false,
+                    None,
+                )],
+            },
+        ];
+
+        let idle = HashSet::new();
+        let summary_idle = detect_agents(&msgs, &idle);
+        assert_eq!(summary_idle.active_count, 0);
+        assert_eq!(summary_idle.waiting_count, 0);
+
+        let followup_live: HashSet<&str> = ["m-followup"].into_iter().collect();
+        let summary_followup = detect_agents(&msgs, &followup_live);
+        assert_eq!(summary_followup.active_count, 0);
+        assert_eq!(summary_followup.waiting_count, 0);
     }
 }

@@ -7,33 +7,43 @@ use crate::state::catalog::{
 };
 use crate::state::context::{
     LiveActivityKind, activity_label, current_live_activity, effective_chat_mode,
+    format_background_task_breakdown, summarize_background_tasks,
 };
 use crate::state::models::{Message, SpeedTier};
 use crate::state::store::{DockPanel, SettingsTab, format_ago, now_ms, short_path};
 use crate::state::usage::{current_meters, fmt_compact_tokens, format_time_hm};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
+use crate::ui::file_links::{
+    ParsedFileLink, code_lang_for_path, display_path_for_tooltip, format_line_badge,
+    format_line_suffix,
+};
 use crate::ui::icons::icon;
 use crate::ui::markdown::{
-    cached_image_exists, render_block, render_compaction, render_markdown, render_usage_footer,
+    CodeTokenKind, MarkdownContext, cached_image_exists, render_block, render_compaction,
+    render_markdown_with_context, render_usage_footer, tokenize_code,
 };
 use crate::ui::motion::{
     SPRING_SNAPPY, backdrop_in, chevron_indicator, msg_send_in, panel_slide_in, pop_in,
     pulsing_dot, pulsing_text, run_beam, spinning_icon, spring_phase,
 };
 use crate::ui::primitives::{
-    anchored_above_popover, anchored_above_right_popover, animated_progress_bar, btn, btn_ghost,
-    btn_primary, composer_shell, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
+    anchored_above_popover, anchored_above_right_popover, animated_progress_bar, badge, btn,
+    btn_ghost, btn_primary, composer_shell, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
     icon_for_danger_btn, island_float, section_eyebrow, simple_tooltip, status_dot,
     toggle_pill_animated,
 };
 use gpui::{
-    AnimationExt, AnyElement, BoxShadow, ClipboardItem, Context, ExternalPaths, FontWeight,
-    ScrollEvent, SharedString, div, point, prelude::*, px, relative,
+    AnimationExt, AnyElement, BoxShadow, ClipboardItem, Context, ExternalPaths, FontStyle,
+    FontWeight, HighlightStyle, ScrollEvent, SharedString, StyledText, div, point, prelude::*, px,
+    relative,
 };
 use quorum_core::goal::{GoalState, GoalStatus};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::Arc;
 
 const DEFAULT_VISIBLE_MESSAGES: usize = 30;
 
@@ -2298,6 +2308,28 @@ fn render_tune_card(
         .into_any_element()
 }
 
+fn build_chat_markdown_context(app: &QuorumApp, cx: &Context<QuorumApp>) -> MarkdownContext {
+    let cwd = app
+        .store
+        .active_session()
+        .map(|s| s.cwd.as_str())
+        .filter(|c| !c.trim().is_empty())
+        .or_else(|| {
+            let d = app.store.data.settings.default_cwd.as_str();
+            (!d.trim().is_empty()).then_some(d)
+        })
+        .map(ToOwned::to_owned);
+    let weak = cx.entity().downgrade();
+    MarkdownContext {
+        cwd,
+        on_open_file: Some(Arc::new(move |link, _window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.open_file_link(link.clone(), cx);
+            });
+        })),
+    }
+}
+
 fn render_message(
     app: &QuorumApp,
     session_id: &str,
@@ -2310,6 +2342,7 @@ fn render_message(
     let is_user = msg.role == "user";
     let is_system = msg.role == "system";
     let msg_group = SharedString::from(format!("msg-g-{}", msg.id));
+    let md_ctx = build_chat_markdown_context(app, cx);
     let time_str = if msg.created_at > 0 {
         Some(format_time_hm(msg.created_at))
     } else {
@@ -2406,7 +2439,9 @@ fn render_message(
                         .py(em(10.0))
                         .border_t_1()
                         .border_color(with_alpha(theme.border, 0.7))
-                        .child(render_markdown(theme, lang, &body, &key, false)),
+                        .child(render_markdown_with_context(
+                            theme, lang, &body, &key, false, &md_ctx,
+                        )),
                 )
             })
             .into_any_element();
@@ -2545,7 +2580,7 @@ fn render_message(
                                                     cx,
                                                 );
                                             }))
-                                            .child(icon("file-text", 11.5, theme.subtle))
+                                            .child(icon("file", 11.5, theme.subtle))
                                             .child(SharedString::from(f.name))
                                     }))
                                     .children(user_inline_atts.into_iter().map(|att| {
@@ -2779,6 +2814,167 @@ fn render_message(
                     .child(tr(lang, "Denkt nach …")),
             ))
         })
+        .when(!live, |col| {
+            let bg_stats = summarize_background_tasks(&msg.blocks);
+            if bg_stats.total == 0 {
+                return col;
+            }
+            let bg_key = format!("msg-bg-tasks-{}", msg.id);
+            let bg_expanded = app.store.expanded_tools.contains(&bg_key);
+            let bg_toggle_key = bg_key.clone();
+            let en = lang == crate::i18n::Lang::En;
+            let count_label = if bg_stats.total == 1 {
+                format!("1 {}", tr(lang, "Hintergrundaufgabe"))
+            } else {
+                format!("{} {}", bg_stats.total, tr(lang, "Hintergrundaufgaben"))
+            };
+            let breakdown = format_background_task_breakdown(&bg_stats, en);
+            let has_err = bg_stats.errors > 0;
+            let entity_tools = cx.entity().downgrade();
+
+            col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(em(4.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .px(em(10.0))
+                            .py(em(5.0))
+                            .rounded(theme.radius_sm)
+                            .bg(with_alpha(theme.surface, 0.55))
+                            .border_1()
+                            .border_color(if has_err {
+                                with_alpha(theme.bad, 0.35)
+                            } else {
+                                theme.border
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(em(8.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("bg-tasks-open-{}", msg.id)))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(7.0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.open_background_tasks_dock(cx);
+                                    }))
+                                    .child(icon(
+                                        if has_err { "circle-alert" } else { "check" },
+                                        12.5,
+                                        if has_err { theme.bad } else { theme.ok },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(em(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .flex_shrink_0()
+                                            .child(SharedString::from(count_label)),
+                                    )
+                                    .when(!breakdown.is_empty(), |r| {
+                                        r.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(em(11.0))
+                                                .text_color(theme.subtle)
+                                                .truncate()
+                                                .child(SharedString::from(breakdown)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .gap(em(4.0))
+                                    .child(
+                                        btn_ghost(theme)
+                                            .id(SharedString::from(format!(
+                                                "bg-tasks-dock-{}",
+                                                msg.id
+                                            )))
+                                            .px(em(6.0))
+                                            .py(em(2.0))
+                                            .text_size(em(10.5))
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.open_background_tasks_dock(cx);
+                                            }))
+                                            .child(icon("bot", 11.0, theme.muted))
+                                            .child(tr(lang, "Im Panel")),
+                                    )
+                                    .child(
+                                        icon_btn(theme, 22.0)
+                                            .id(SharedString::from(format!(
+                                                "bg-tasks-toggle-{}",
+                                                msg.id
+                                            )))
+                                            .tooltip(simple_tooltip(
+                                                *theme,
+                                                tr(lang, "Aufgaben"),
+                                                None,
+                                            ))
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                if !this.store.expanded_tools.remove(&bg_toggle_key)
+                                                {
+                                                    this.store
+                                                        .expanded_tools
+                                                        .insert(bg_toggle_key.clone());
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(icon(
+                                                if bg_expanded {
+                                                    "chevron-down"
+                                                } else {
+                                                    "chevron-right"
+                                                },
+                                                11.5,
+                                                theme.subtle,
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .when(bg_expanded, |list| {
+                        list.children(msg.blocks.iter().enumerate().filter_map(|(bi, block)| {
+                            if !matches!(block, crate::state::models::Block::Tool { .. }) {
+                                return None;
+                            }
+                            let key = format!("{}-{bi}", msg.id);
+                            let expanded = app.store.expanded_tools.contains(&key);
+                            let toggle_key = key.clone();
+                            let ent = entity_tools.clone();
+                            Some(render_block(
+                                theme,
+                                lang,
+                                block,
+                                key,
+                                expanded,
+                                false,
+                                &md_ctx,
+                                move |_win, cx| {
+                                    let _ = ent.update(cx, |this, cx| {
+                                        if !this.store.expanded_tools.remove(&toggle_key) {
+                                            this.store.expanded_tools.insert(toggle_key.clone());
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                        }))
+                    }),
+            )
+        })
         .children({
             let last_text_idx = if live {
                 msg.blocks
@@ -2787,11 +2983,33 @@ fn render_message(
             } else {
                 None
             };
+            let last_thinking_idx = if live {
+                msg.blocks
+                    .iter()
+                    .rposition(|b| matches!(b, crate::state::models::Block::Thinking { .. }))
+            } else {
+                None
+            };
             let entity_base = cx.entity().downgrade();
             msg.blocks
                 .iter()
                 .enumerate()
-                .filter(|(_, b)| !matches!(b, crate::state::models::Block::Unknown(_)))
+                .filter(move |&(bi, b)| {
+                    if matches!(
+                        b,
+                        crate::state::models::Block::Unknown(_)
+                            | crate::state::models::Block::Tool { .. }
+                    ) {
+                        return false;
+                    }
+                    if live
+                        && matches!(b, crate::state::models::Block::Thinking { .. })
+                        && Some(bi) != last_thinking_idx
+                    {
+                        return false;
+                    }
+                    true
+                })
                 .map(move |(bi, block)| {
                     let key = format!("{}-{bi}", msg.id);
                     if let crate::state::models::Block::Model { project_id } = block {
@@ -2974,6 +3192,7 @@ fn render_message(
                         key,
                         expanded,
                         block_live,
+                        &md_ctx,
                         move |_win, cx| {
                             let _ = entity.update(cx, |this, cx| {
                                 let set = if is_tool {
@@ -2992,15 +3211,25 @@ fn render_message(
         })
         .when(live, |col| {
             let act = current_live_activity(&msg.blocks);
+            let bg_stats = summarize_background_tasks(&msg.blocks);
             let en = lang == crate::i18n::Lang::En;
             let verb = activity_label(act.kind, en);
             let act_ico = match act.kind {
                 LiveActivityKind::Command => "terminal",
                 LiveActivityKind::Search => "search",
-                LiveActivityKind::Edit => "file-pen",
-                LiveActivityKind::Read => "file-text",
+                LiveActivityKind::Edit => "file-pen-line",
+                LiveActivityKind::Read => "file",
                 LiveActivityKind::Thinking => "brain",
                 _ => "loader-circle",
+            };
+            let tasks_chip_label = if bg_stats.total == 1 {
+                if en {
+                    "1 task".to_owned()
+                } else {
+                    "1 Aufgabe".to_owned()
+                }
+            } else {
+                format!("{} {}", bg_stats.total, tr(lang, "Aufgaben"))
             };
             col.child(
                 div()
@@ -3061,21 +3290,45 @@ fn render_message(
                                 )
                             }),
                     )
-                    .when_some(active_run_id, |r, rid| {
-                        r.child(
-                            btn_ghost(theme)
-                                .id(SharedString::from(format!("live-act-stop-{}", msg.id)))
-                                .px(em(7.0))
-                                .py(em(2.5))
-                                .text_size(em(11.0))
-                                .text_color(theme.bad)
-                                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                    this.stop_run(&rid, cx);
-                                }))
-                                .child(icon("square", 10.5, theme.bad))
-                                .child(tr(lang, "Stopp")),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .gap(em(6.0))
+                            .when(bg_stats.total > 0, |r| {
+                                r.child(
+                                    btn_ghost(theme)
+                                        .id(SharedString::from(format!(
+                                            "live-act-tasks-{}",
+                                            msg.id
+                                        )))
+                                        .px(em(6.5))
+                                        .py(em(2.0))
+                                        .text_size(em(10.5))
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.open_background_tasks_dock(cx);
+                                        }))
+                                        .child(icon("bot", 11.0, theme.muted))
+                                        .child(SharedString::from(tasks_chip_label)),
+                                )
+                            })
+                            .when_some(active_run_id, |r, rid| {
+                                r.child(
+                                    btn_ghost(theme)
+                                        .id(SharedString::from(format!("live-act-stop-{}", msg.id)))
+                                        .px(em(7.0))
+                                        .py(em(2.5))
+                                        .text_size(em(11.0))
+                                        .text_color(theme.bad)
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.stop_run(&rid, cx);
+                                        }))
+                                        .child(icon("square", 10.5, theme.bad))
+                                        .child(tr(lang, "Stopp")),
+                                )
+                            }),
+                    ),
             )
         })
         .when_some(msg.error.clone(), |d, err| {
@@ -4013,10 +4266,167 @@ pub fn render_lightbox_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
             name,
             path,
             content,
+            line_start,
+            line_end,
+            view_start_line,
+            view_line_count,
         } => {
             let content_copy = content.clone();
+            let active_cwd = app
+                .store
+                .active_session()
+                .map(|s| s.cwd.as_str())
+                .filter(|c| !c.trim().is_empty());
+            let file_link_meta = path.as_ref().map(|p| ParsedFileLink {
+                path: p.clone(),
+                line_start,
+                line_end,
+                column: None,
+            });
+            let line_badge_text = file_link_meta.as_ref().and_then(format_line_badge);
+            let display_subtitle = file_link_meta
+                .as_ref()
+                .map(|fl| display_path_for_tooltip(fl, active_cwd));
+            let copy_path_payload = path.as_ref().map(|p| {
+                let suffix = file_link_meta
+                    .as_ref()
+                    .and_then(format_line_suffix)
+                    .unwrap_or_default();
+                format!("{p}{suffix}")
+            });
+
+            let all_lines: Vec<&str> = content.lines().collect();
+            let total_lines = all_lines.len().max(1);
+            let start_idx = view_start_line
+                .saturating_sub(1)
+                .min(total_lines.saturating_sub(1));
+            let end_idx = (start_idx + view_line_count.max(1)).min(all_lines.len());
+            let visible_lines = if all_lines.is_empty() {
+                Vec::new()
+            } else {
+                all_lines[start_idx..end_idx].to_vec()
+            };
+            let code_lang = path
+                .as_deref()
+                .map(|p| code_lang_for_path(Path::new(p)))
+                .unwrap_or("");
+            let visible_joined = visible_lines.join("\n");
+            let tokens = tokenize_code(&visible_joined, code_lang);
+            let palette = theme.code_palette();
+
+            let mut line_offsets: Vec<(usize, usize)> = Vec::with_capacity(visible_lines.len());
+            let mut cursor = 0usize;
+            for line in &visible_lines {
+                let end = cursor + line.len();
+                line_offsets.push((cursor, end));
+                cursor = end + 1;
+            }
+
+            let hl_start = line_start;
+            let hl_end = line_end.or(line_start);
+            let hidden_above = start_idx;
+            let hidden_below = all_lines.len().saturating_sub(end_idx);
+            let line_count_label = if lang == crate::i18n::Lang::En {
+                format!("{total_lines} lines")
+            } else {
+                format!("{total_lines} Zeilen")
+            };
+
+            let mut tok_idx = 0usize;
+            let rendered_rows: Vec<AnyElement> = visible_lines
+                .iter()
+                .enumerate()
+                .map(|(offset, line_text)| {
+                    let line_no = start_idx + offset + 1;
+                    let (lb, le) = line_offsets[offset];
+                    while tok_idx < tokens.len() && tokens[tok_idx].range.end <= lb {
+                        tok_idx += 1;
+                    }
+                    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+                    let mut scan = tok_idx;
+                    while scan < tokens.len() && tokens[scan].range.start < le {
+                        let tok = &tokens[scan];
+                        let s = tok.range.start.max(lb) - lb;
+                        let e = tok.range.end.min(le) - lb;
+                        if s < e {
+                            let color = match tok.kind {
+                                CodeTokenKind::Keyword => palette.keyword,
+                                CodeTokenKind::String => palette.string,
+                                CodeTokenKind::Comment => palette.comment,
+                                CodeTokenKind::Number => palette.number,
+                                CodeTokenKind::TypeName => palette.type_name,
+                            };
+                            let font_style = if tok.kind == CodeTokenKind::Comment {
+                                Some(FontStyle::Italic)
+                            } else {
+                                None
+                            };
+                            highlights.push((
+                                s..e,
+                                HighlightStyle {
+                                    color: Some(color),
+                                    font_style,
+                                    ..Default::default()
+                                },
+                            ));
+                        }
+                        scan += 1;
+                    }
+                    let highlighted = hl_start
+                        .zip(hl_end)
+                        .is_some_and(|(s, e)| line_no >= s && line_no <= e);
+                    let display_line = if line_text.is_empty() {
+                        SharedString::from(" ")
+                    } else {
+                        SharedString::from((*line_text).to_owned())
+                    };
+                    let mut styled = StyledText::new(display_line);
+                    if !highlights.is_empty() {
+                        styled = styled.with_highlights(highlights);
+                    }
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(em(10.0))
+                        .px(em(10.0))
+                        .py(em(1.0))
+                        .when(highlighted, |r| {
+                            r.bg(with_alpha(theme.accent_soft, 0.52))
+                                .border_l_2()
+                                .border_color(theme.accent)
+                                .pl(em(8.0))
+                        })
+                        .child(
+                            div()
+                                .w(em(44.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_end()
+                                .text_size(em(11.0))
+                                .text_color(if highlighted {
+                                    theme.accent
+                                } else {
+                                    theme.subtle
+                                })
+                                .when(highlighted, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .child(SharedString::from(line_no.to_string())),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(em(12.0))
+                                .line_height(em(18.5))
+                                .text_color(theme.text)
+                                .child(styled),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+
             div()
-                .w(em(720.0))
+                .w(em(840.0))
                 .max_w(relative(0.92))
                 .flex()
                 .flex_col()
@@ -4025,31 +4435,106 @@ pub fn render_lightbox_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                     div()
                         .w_full()
                         .flex()
-                        .items_center()
+                        .items_start()
                         .justify_between()
-                        .gap(em(8.0))
+                        .gap(em(10.0))
                         .child(
                             div()
-                                .text_size(em(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .truncate()
-                                .child(SharedString::from(name)),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(em(2.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(7.0))
+                                        .child(icon(
+                                            if code_lang.is_empty() {
+                                                "file"
+                                            } else {
+                                                "code-2"
+                                            },
+                                            14.0,
+                                            theme.accent,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(em(13.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .truncate()
+                                                .child(SharedString::from(name)),
+                                        )
+                                        .when_some(line_badge_text, |row, lbl| {
+                                            row.child(badge(
+                                                theme,
+                                                lbl,
+                                                theme.accent,
+                                                theme.accent_soft,
+                                            ))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(8.0))
+                                        .text_size(em(11.0))
+                                        .text_color(theme.subtle)
+                                        .when_some(display_subtitle, |row, sub| {
+                                            row.child(
+                                                div()
+                                                    .font_family("JetBrains Mono")
+                                                    .truncate()
+                                                    .child(SharedString::from(sub)),
+                                            )
+                                            .child("·")
+                                        })
+                                        .child(SharedString::from(line_count_label)),
+                                ),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
+                                .flex_shrink_0()
                                 .gap(em(6.0))
-                                .when_some(path, |r, p| {
+                                .when_some(path.clone(), |r, p| {
+                                    let p_open = p.clone();
+                                    let p_reveal = p;
                                     r.child(
+                                        btn(theme)
+                                            .id("lb-file-open")
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.open_external_path(&p_open, cx);
+                                            }))
+                                            .child(icon("external-link", 12.0, theme.accent))
+                                            .child(tr(lang, "Öffnen")),
+                                    )
+                                    .child(
                                         btn(theme)
                                             .id("lb-file-reveal")
                                             .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                                this.reveal_path(&p, cx);
+                                                this.reveal_path(&p_reveal, cx);
                                             }))
                                             .child(icon("folder-open", 12.0, theme.muted))
                                             .child(tr(lang, "Ordner")),
+                                    )
+                                })
+                                .when_some(copy_path_payload, |r, p_copy| {
+                                    r.child(
+                                        btn(theme)
+                                            .id("lb-file-copy-path")
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    p_copy.clone(),
+                                                ));
+                                                this.set_toast(tr(lang, "Pfad kopiert."), cx);
+                                            }))
+                                            .child(icon("copy", 12.0, theme.muted))
+                                            .child(tr(lang, "Pfad")),
                                     )
                                 })
                                 .child(
@@ -4079,18 +4564,80 @@ pub fn render_lightbox_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                     div()
                         .id("lb-file-scroll")
                         .w_full()
-                        .max_h(em(520.0))
+                        .max_h(em(560.0))
                         .overflow_y_scroll()
-                        .p(em(12.0))
+                        .overflow_x_scroll()
+                        .py(em(8.0))
                         .rounded(theme.radius_sm)
                         .bg(theme.surface)
                         .border_1()
                         .border_color(theme.border)
                         .font_family("JetBrains Mono")
-                        .text_size(em(12.0))
-                        .line_height(em(18.5))
-                        .text_color(theme.text)
-                        .child(SharedString::from(content)),
+                        .flex()
+                        .flex_col()
+                        .when(hidden_above > 0, |col| {
+                            let above_lbl = if lang == crate::i18n::Lang::En {
+                                format!("Load earlier lines ({hidden_above} above)")
+                            } else {
+                                format!("Vorherige Zeilen laden ({hidden_above} darüber)")
+                            };
+                            col.child(
+                                div()
+                                    .id("lb-file-more-up")
+                                    .w_full()
+                                    .px(em(12.0))
+                                    .py(em(5.0))
+                                    .mb(em(4.0))
+                                    .border_b_1()
+                                    .border_color(with_alpha(theme.border, 0.7))
+                                    .bg(with_alpha(theme.base, 0.35))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(em(6.0))
+                                    .text_size(em(11.5))
+                                    .text_color(theme.accent)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.hover))
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.expand_lightbox_file_window(true, cx);
+                                    }))
+                                    .child(icon("chevron-up", 12.0, theme.accent))
+                                    .child(SharedString::from(above_lbl)),
+                            )
+                        })
+                        .children(rendered_rows)
+                        .when(hidden_below > 0, |col| {
+                            let below_lbl = if lang == crate::i18n::Lang::En {
+                                format!("Load more lines (+{hidden_below} remaining)")
+                            } else {
+                                format!("Weitere Zeilen laden (+{hidden_below} verbleibend)")
+                            };
+                            col.child(
+                                div()
+                                    .id("lb-file-more-down")
+                                    .w_full()
+                                    .px(em(12.0))
+                                    .py(em(5.0))
+                                    .mt(em(4.0))
+                                    .border_t_1()
+                                    .border_color(with_alpha(theme.border, 0.7))
+                                    .bg(with_alpha(theme.base, 0.35))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(em(6.0))
+                                    .text_size(em(11.5))
+                                    .text_color(theme.accent)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.hover))
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.expand_lightbox_file_window(false, cx);
+                                    }))
+                                    .child(icon("chevron-down", 12.0, theme.accent))
+                                    .child(SharedString::from(below_lbl)),
+                            )
+                        }),
                 )
                 .into_any_element()
         }
