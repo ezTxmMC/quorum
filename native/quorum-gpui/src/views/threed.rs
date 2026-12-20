@@ -9,11 +9,11 @@ use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
 use crate::ui::markdown::cached_image_exists;
 use crate::ui::motion::{
-    SPRING_SNAPPY, backdrop_in, chevron_indicator, pop_in, run_beam, spring_phase,
+    SPRING_SNAPPY, backdrop_in, chevron_indicator, pop_in, run_beam, spinning_icon, spring_phase,
 };
 use crate::ui::primitives::{
-    anchored_above_popover, badge, btn, btn_ghost, btn_primary, composer_shell, icon_btn,
-    island_float, section_card, simple_tooltip,
+    anchored_above_popover, badge, btn, btn_danger, btn_ghost, btn_primary, composer_shell,
+    icon_btn, island_float, section_card, simple_tooltip,
 };
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, FontWeight, Hsla, MouseButton, MouseDownEvent,
@@ -21,9 +21,10 @@ use gpui::{
     SharedString, Window, canvas, div, img, point, prelude::*, px, rgba,
 };
 use quorum_core::threed::{BbModelInput, CompiledMesh, compile_bbmodel};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreeDTab {
@@ -38,9 +39,10 @@ pub enum ThreeDTab {
 pub enum ThreeDViewMode {
     Mesh3D,
     Render,
+    Live,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreeDDragKind {
     Orbit,
     Pan,
@@ -55,15 +57,101 @@ pub struct ThreeDDrag {
 }
 
 #[derive(Clone, Debug)]
+pub struct ThreeDWorkfile {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    pub format: Option<String>,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ThreeDTexture {
+    pub name: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub preview_path: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ThreeDAnimation {
+    pub name: String,
+    pub length: f64,
+    pub loop_mode: String,
+    pub frames: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ThreeDHistoryEntry {
+    pub file: String,
+    pub at: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ThreeDToolStatus {
+    pub id: String,
+    pub installed: bool,
+    pub version: Option<String>,
+    pub mcp: bool,
+    pub sandbox: String,
+    pub size: u64,
+    pub path: Option<String>,
+}
+
+pub fn parse_threed_tool_statuses(val: &Value) -> Vec<ThreeDToolStatus> {
+    if let Some(arr) = val.as_array() {
+        return arr
+            .iter()
+            .filter_map(|item| {
+                let id = item["id"].as_str()?.to_owned();
+                Some(ThreeDToolStatus {
+                    id,
+                    installed: item["installed"].as_bool().unwrap_or(false),
+                    version: item["version"].as_str().map(ToOwned::to_owned),
+                    mcp: item["mcp"]
+                        .as_bool()
+                        .or_else(|| item["mcpInstalled"].as_bool())
+                        .unwrap_or(false),
+                    sandbox: item["sandbox"].as_str().unwrap_or("none").to_owned(),
+                    size: item["size"].as_u64().unwrap_or(0),
+                    path: item["path"].as_str().map(ToOwned::to_owned),
+                })
+            })
+            .collect();
+    }
+    let mut out = Vec::new();
+    for id in ["blockbench", "blender"] {
+        if let Some(obj) = val.get(id) {
+            out.push(ThreeDToolStatus {
+                id: id.to_owned(),
+                installed: obj["installed"]
+                    .as_bool()
+                    .or_else(|| obj.as_bool())
+                    .unwrap_or(false),
+                version: obj["version"].as_str().map(ToOwned::to_owned),
+                mcp: obj["mcp"].as_bool().unwrap_or(false),
+                sandbox: obj["sandbox"].as_str().unwrap_or("none").to_owned(),
+                size: obj["size"].as_u64().unwrap_or(0),
+                path: obj["path"].as_str().map(ToOwned::to_owned),
+            });
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
 pub struct ThreeDDetail {
+    pub id: String,
     pub name: String,
     pub dir: String,
-    pub files: Vec<String>,
-    pub textures: Vec<String>,
-    pub animations: Vec<String>,
+    pub files: Vec<ThreeDWorkfile>,
+    pub textures: Vec<ThreeDTexture>,
+    pub animations: Vec<ThreeDAnimation>,
+    pub renders: Vec<String>,
     pub render_path: Option<String>,
     pub mesh: Option<Arc<CompiledMesh>>,
-    pub history: Vec<String>,
+    pub history: Vec<ThreeDHistoryEntry>,
 }
 
 pub struct ThreeDState {
@@ -74,6 +162,10 @@ pub struct ThreeDState {
     pub view_mode: ThreeDViewMode,
     pub running: bool,
     pub log: Vec<String>,
+    pub log_expanded: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub drag_mode: ThreeDDragKind,
     pub yaw: f32,
     pub pitch: f32,
     pub dist: f32,
@@ -86,6 +178,14 @@ pub struct ThreeDState {
     pub render_zoom: f32,
     pub render_pan_x: f32,
     pub render_pan_y: f32,
+    pub anim_selected: usize,
+    pub anim_playing: bool,
+    pub anim_frame: usize,
+    pub anim_last_tick: Instant,
+    pub viewer_open: bool,
+    pub live_frame_path: Option<String>,
+    pub live_frame_seq: u64,
+    pub live_error: Option<String>,
 }
 
 impl ThreeDState {
@@ -98,6 +198,10 @@ impl ThreeDState {
             view_mode: ThreeDViewMode::Mesh3D,
             running: false,
             log: Vec::new(),
+            log_expanded: true,
+            provider: None,
+            model: None,
+            drag_mode: ThreeDDragKind::Orbit,
             yaw: 0.68,
             pitch: 0.42,
             dist: 3.1,
@@ -110,6 +214,14 @@ impl ThreeDState {
             render_zoom: 1.0,
             render_pan_x: 0.0,
             render_pan_y: 0.0,
+            anim_selected: 0,
+            anim_playing: false,
+            anim_frame: 0,
+            anim_last_tick: Instant::now(),
+            viewer_open: false,
+            live_frame_path: None,
+            live_frame_seq: 0,
+            live_error: None,
         }
     }
 
@@ -146,7 +258,16 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         return div()
             .relative()
             .size_full()
-            .child(render_threed_empty_hero(app, cx))
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(render_threed_empty_hero(app, cx)),
+            )
+            .child(render_threed_composer(app, cx))
             .when(app.threed_tools_open, |d| {
                 d.child(render_threed_tools_modal(app, cx))
             })
@@ -181,41 +302,6 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         (ThreeDTab::Animations, "clapperboard", "Animationen"),
         (ThreeDTab::History, "history", "Verlauf"),
     ];
-
-    let active_provider = app
-        .store
-        .active_session()
-        .map(|s| s.provider.clone())
-        .unwrap_or_else(|| app.store.data.settings.default_provider.clone());
-    let custom_models = app
-        .store
-        .data
-        .settings
-        .custom_models
-        .get(&active_provider)
-        .map(Vec::as_slice);
-    let models = all_models_for_provider(&active_provider, &app.store.statuses, custom_models);
-    let active_model_id = app
-        .store
-        .active_session()
-        .and_then(|s| s.options.model.as_deref())
-        .map(|mid| canonical_model(&active_provider, mid))
-        .or_else(|| {
-            default_visible_model(
-                &active_provider,
-                &app.store.statuses,
-                custom_models,
-                &app.store.data.settings.hidden_models,
-                app.store.data.settings.show_older_models.unwrap_or(false),
-            )
-        });
-    let model_label = active_model_id
-        .as_deref()
-        .and_then(|mid| models.iter().find(|m| m.id == mid))
-        .map(model_display_label)
-        .or(active_model_id)
-        .unwrap_or_else(|| provider_meta(&active_provider).name.to_owned());
-    let can_send = app.threed_prompt_has_text;
 
     div()
         .relative()
@@ -299,198 +385,324 @@ pub fn render_threed_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                         })),
                 )
                 .child(
-                    div().flex().items_center().gap(em(6.0)).child(
-                        btn(theme)
-                            .id("3d-open-menu-btn")
-                            .px(em(9.0))
-                            .py(em(4.0))
-                            .text_size(em(11.5))
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.threed_open_menu_open = !this.threed_open_menu_open;
-                                cx.notify();
-                            }))
-                            .child(icon("external-link", 12.5, theme.muted))
-                            .child("Öffnen in")
-                            .child(icon("chevron-down", 11.5, theme.subtle)),
-                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(6.0))
+                        .child(
+                            btn(theme)
+                                .id("3d-tools-header-btn")
+                                .px(em(8.0))
+                                .py(em(4.0))
+                                .text_size(em(11.5))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.open_threed_tools_modal(cx);
+                                }))
+                                .child(icon("wrench", 12.5, theme.muted))
+                                .child(tr(app.lang, "Werkzeuge")),
+                        )
+                        .child(
+                            btn(theme)
+                                .id("3d-open-menu-btn")
+                                .px(em(9.0))
+                                .py(em(4.0))
+                                .text_size(em(11.5))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.threed_open_menu_open = !this.threed_open_menu_open;
+                                    cx.notify();
+                                }))
+                                .child(icon("external-link", 12.5, theme.muted))
+                                .child(tr(app.lang, "Öffnen / Export"))
+                                .child(icon("chevron-down", 11.5, theme.subtle)),
+                        ),
                 ),
         )
         .child(match state.tab {
             ThreeDTab::Viewport => render_viewport_area(app, mesh, has_render, cx),
-            ThreeDTab::Files => render_list_tab(
-                theme,
-                "Projektdateien",
-                state
-                    .active
-                    .as_ref()
-                    .map(|p| p.files.clone())
-                    .unwrap_or_default(),
-            ),
-            ThreeDTab::Textures => render_list_tab(
-                theme,
-                "Texturen",
-                state
-                    .active
-                    .as_ref()
-                    .map(|p| p.textures.clone())
-                    .unwrap_or_default(),
-            ),
-            ThreeDTab::Animations => render_list_tab(
-                theme,
-                "Animationen",
-                state
-                    .active
-                    .as_ref()
-                    .map(|p| p.animations.clone())
-                    .unwrap_or_default(),
-            ),
-            ThreeDTab::History => render_list_tab(
-                theme,
-                "3D-Verlauf & Log",
-                if state.log.is_empty() {
-                    state
-                        .active
-                        .as_ref()
-                        .map(|p| p.history.clone())
-                        .unwrap_or_default()
-                } else {
-                    state.log.clone()
-                },
-            ),
+            ThreeDTab::Files => render_files_tab(app, cx),
+            ThreeDTab::Textures => render_textures_tab(app),
+            ThreeDTab::Animations => render_animations_tab(app, cx),
+            ThreeDTab::History => render_history_tab(app, cx),
         })
-        .child(
-            div()
-                .w_full()
-                .px(em(16.0))
-                .py(em(12.0))
-                .flex()
-                .justify_center()
-                .flex_shrink_0()
-                .child(
-                    composer_shell(theme)
-                        .relative()
-                        .w_full()
-                        .max_w(em(880.0))
-                        .flex()
-                        .flex_col()
-                        .when(state.running, |d| {
-                            d.child(run_beam("threed-composer-run-beam", theme.accent))
-                        })
-                        .child(
-                            div()
-                                .px(em(14.0))
-                                .pt(em(10.0))
-                                .pb(em(4.0))
-                                .child(app.threed_prompt.clone()),
-                        )
-                        .child(
-                            div()
-                                .border_t_1()
-                                .border_color(with_alpha(theme.border, 0.6))
-                                .px(em(10.0))
-                                .py(em(6.0))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .relative()
-                                        .child(
-                                            btn_ghost(theme)
-                                                .id("3d-model-picker-btn")
-                                                .gap(em(6.0))
-                                                .bg(if app.model_picker_open {
-                                                    theme.hover
-                                                } else {
-                                                    gpui::transparent_black()
-                                                })
-                                                .on_click(cx.listener(|this, _ev, win, cx| {
-                                                    this.open_model_picker(win, cx);
-                                                }))
-                                                .child(provider_dot(&active_provider, 7.0))
-                                                .child(
-                                                    div()
-                                                        .max_w(em(192.0))
-                                                        .text_size(em(12.5))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme.text)
-                                                        .truncate()
-                                                        .child(SharedString::from(model_label)),
-                                                )
-                                                .child(chevron_indicator(
-                                                    app.model_picker_open,
-                                                    theme.subtle,
-                                                )),
-                                        )
-                                        .when(app.model_picker_open, |anchor| {
-                                            anchor.child(anchored_above_popover(
-                                                "model-picker-pop",
-                                                app.render_model_picker_card(cx),
-                                            ))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(em(6.0))
-                                        .when(state.running, |row| {
-                                            row.child(
-                                                div()
-                                                    .id("3d-cancel-btn")
-                                                    .h(em(32.0))
-                                                    .w(em(44.0))
-                                                    .rounded_full()
-                                                    .bg(theme.bad_soft)
-                                                    .border_1()
-                                                    .border_color(with_alpha(theme.bad, 0.35))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                        this.cancel_threed_run(cx);
-                                                    }))
-                                                    .child(icon("square", 13.0, theme.bad)),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .id("3d-run-btn")
-                                                .h(em(32.0))
-                                                .w(em(44.0))
-                                                .rounded_full()
-                                                .bg(theme.accent)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                    this.run_threed_prompt(cx);
-                                                }))
-                                                .child(icon("arrow-up", 16.0, theme.accent_fg))
-                                                .with_spring(
-                                                    "3d-run-wake",
-                                                    spring_phase(SPRING_SNAPPY, can_send),
-                                                    |el, phase| {
-                                                        el.opacity(
-                                                            phase.interpolate_clamped(
-                                                                0.38_f32, 1.0_f32,
-                                                            ),
-                                                        )
-                                                    },
-                                                ),
-                                        ),
-                                ),
-                        ),
-                ),
-        )
+        .when(state.running || !state.log.is_empty(), |d| {
+            d.child(render_inline_run_log(app, cx))
+        })
+        .child(render_threed_composer(app, cx))
         .when(app.threed_open_menu_open, |d| {
             d.child(render_open_in_popover(app, cx))
         })
         .when(app.threed_tools_open, |d| {
             d.child(render_threed_tools_modal(app, cx))
         })
+        .into_any_element()
+}
+
+fn render_inline_run_log(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let state = &app.threed;
+    let tail: Vec<String> = state.log.iter().rev().take(6).rev().cloned().collect();
+    div()
+        .w_full()
+        .px(em(16.0))
+        .pt(em(6.0))
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .w_full()
+                .max_w(em(880.0))
+                .rounded(theme.radius_sm)
+                .bg(theme.surface)
+                .border_1()
+                .border_color(if state.running {
+                    with_alpha(theme.accent, 0.45)
+                } else {
+                    theme.border
+                })
+                .px(em(10.0))
+                .py(em(6.0))
+                .flex()
+                .flex_col()
+                .gap(em(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("3d-log-toggle")
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.threed.log_expanded = !this.threed.log_expanded;
+                                    cx.notify();
+                                }))
+                                .child(if state.running {
+                                    spinning_icon(
+                                        "3d-log-spin",
+                                        "loader-circle",
+                                        12.0,
+                                        theme.accent,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    icon("terminal", 12.0, theme.muted)
+                                })
+                                .child(
+                                    div()
+                                        .text_size(em(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(if state.running {
+                                            format!(
+                                                "Modellierung läuft … ({} Einträge)",
+                                                state.log.len()
+                                            )
+                                        } else {
+                                            format!("Laufprotokoll ({} Einträge)", state.log.len())
+                                        })),
+                                ),
+                        )
+                        .when(!state.running, |r| {
+                            r.child(
+                                btn_ghost(theme)
+                                    .id("3d-log-clear")
+                                    .px(em(6.0))
+                                    .py(em(2.0))
+                                    .text_size(em(10.5))
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.threed.log.clear();
+                                        cx.notify();
+                                    }))
+                                    .child("Leeren"),
+                            )
+                        }),
+                )
+                .when(state.log_expanded && !tail.is_empty(), |box_d| {
+                    box_d.child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(em(11.0))
+                            .line_height(em(15.5))
+                            .text_color(theme.muted)
+                            .child(SharedString::from(tail.join("\n"))),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn render_threed_composer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let state = &app.threed;
+    let active_provider = state
+        .provider
+        .clone()
+        .unwrap_or_else(|| app.store.data.settings.default_provider.clone());
+    let custom_models = app
+        .store
+        .data
+        .settings
+        .custom_models
+        .get(&active_provider)
+        .map(Vec::as_slice);
+    let models = all_models_for_provider(&active_provider, &app.store.statuses, custom_models);
+    let active_model_id = state
+        .model
+        .as_deref()
+        .map(|mid| canonical_model(&active_provider, mid))
+        .or_else(|| {
+            app.store
+                .data
+                .settings
+                .provider_defaults
+                .get(&active_provider)
+                .and_then(|d| d.model.as_deref())
+                .map(|mid| canonical_model(&active_provider, mid))
+        })
+        .or_else(|| {
+            default_visible_model(
+                &active_provider,
+                &app.store.statuses,
+                custom_models,
+                &app.store.data.settings.hidden_models,
+                app.store.data.settings.show_older_models.unwrap_or(false),
+            )
+        });
+    let model_label = active_model_id
+        .as_deref()
+        .and_then(|mid| models.iter().find(|m| m.id == mid))
+        .map(model_display_label)
+        .or(active_model_id)
+        .unwrap_or_else(|| provider_meta(&active_provider).name.to_owned());
+    let can_send = app.threed_prompt_has_text;
+
+    div()
+        .w_full()
+        .px(em(16.0))
+        .py(em(12.0))
+        .flex()
+        .justify_center()
+        .flex_shrink_0()
+        .child(
+            composer_shell(theme)
+                .relative()
+                .w_full()
+                .max_w(em(880.0))
+                .flex()
+                .flex_col()
+                .when(state.running, |d| {
+                    d.child(run_beam("threed-composer-run-beam", theme.accent))
+                })
+                .child(
+                    div()
+                        .px(em(14.0))
+                        .pt(em(10.0))
+                        .pb(em(4.0))
+                        .child(app.threed_prompt.clone()),
+                )
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(with_alpha(theme.border, 0.6))
+                        .px(em(10.0))
+                        .py(em(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .relative()
+                                .child(
+                                    btn_ghost(theme)
+                                        .id("3d-model-picker-btn")
+                                        .gap(em(6.0))
+                                        .bg(if app.model_picker_open {
+                                            theme.hover
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .on_click(cx.listener(|this, _ev, win, cx| {
+                                            this.open_model_picker(win, cx);
+                                        }))
+                                        .child(provider_dot(&active_provider, 7.0))
+                                        .child(
+                                            div()
+                                                .max_w(em(192.0))
+                                                .text_size(em(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.text)
+                                                .truncate()
+                                                .child(SharedString::from(model_label)),
+                                        )
+                                        .child(chevron_indicator(
+                                            app.model_picker_open,
+                                            theme.subtle,
+                                        )),
+                                )
+                                .when(app.model_picker_open, |anchor| {
+                                    anchor.child(anchored_above_popover(
+                                        "model-picker-pop",
+                                        app.render_model_picker_card(cx),
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .when(state.running, |row| {
+                                    row.child(
+                                        div()
+                                            .id("3d-cancel-btn")
+                                            .h(em(32.0))
+                                            .w(em(44.0))
+                                            .rounded_full()
+                                            .bg(theme.bad_soft)
+                                            .border_1()
+                                            .border_color(with_alpha(theme.bad, 0.35))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.cancel_threed_run(cx);
+                                            }))
+                                            .child(icon("square", 13.0, theme.bad)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("3d-run-btn")
+                                        .h(em(32.0))
+                                        .w(em(44.0))
+                                        .rounded_full()
+                                        .bg(theme.accent)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.run_threed_prompt(cx);
+                                        }))
+                                        .child(icon("arrow-up", 16.0, theme.accent_fg))
+                                        .with_spring(
+                                            "3d-run-wake",
+                                            spring_phase(SPRING_SNAPPY, can_send),
+                                            |el, phase| {
+                                                el.opacity(
+                                                    phase.interpolate_clamped(0.38_f32, 1.0_f32),
+                                                )
+                                            },
+                                        ),
+                                ),
+                        ),
+                ),
+        )
         .into_any_element()
 }
 
@@ -505,7 +717,6 @@ fn render_threed_empty_hero(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
         .items_center()
         .justify_center()
         .gap(em(14.0))
-        .pb(em(40.0))
         .child(
             div()
                 .w(em(56.0))
@@ -528,17 +739,19 @@ fn render_threed_empty_hero(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
         )
         .child(
             div()
-                .max_w(em(420.0))
+                .max_w(em(440.0))
                 .text_center()
                 .text_size(em(13.0))
                 .text_color(theme.muted)
-                .child("Erzeuge und bearbeite Blockbench- & Blender-Modelle mit nativer Rust-3D-Vorschau."),
+                .child("Erzeuge und bearbeite Blockbench- & Blender-Modelle mit nativer Rust-3D-Vorschau. Beschreibe unten direkt dein Modell oder lege ein Projekt an."),
         )
         .child(
             div()
                 .pt(em(6.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
+                .justify_center()
                 .gap(em(10.0))
                 .child(
                     btn_primary(theme)
@@ -564,6 +777,18 @@ fn render_threed_empty_hero(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
                         }))
                         .child(icon("box", 14.0, theme.muted))
                         .child("Viewport-Vorschau"),
+                )
+                .child(
+                    btn(theme)
+                        .id("3d-hero-tools")
+                        .rounded_full()
+                        .px(em(14.0))
+                        .py(em(8.0))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.open_threed_tools_modal(cx);
+                        }))
+                        .child(icon("wrench", 14.0, theme.muted))
+                        .child("Blender & Blockbench"),
                 ),
         )
         .into_any_element()
@@ -572,6 +797,14 @@ fn render_threed_empty_hero(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
 fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
     let has_project = app.threed.active.is_some();
+    let active_fmt = app
+        .store
+        .data
+        .settings
+        .threed
+        .as_ref()
+        .and_then(|t| t.default_export_format.as_deref())
+        .unwrap_or("glb");
     backdrop_in(
         "3d-open-bg",
         div()
@@ -587,12 +820,12 @@ fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                     "3d-open-pop",
                     island_float(theme)
                         .id("3d-open-card")
-                        .w(em(215.0))
-                        .p(em(5.0))
+                        .w(em(236.0))
+                        .p(em(6.0))
                         .rounded(theme.radius)
                         .flex()
                         .flex_col()
-                        .gap(em(2.0))
+                        .gap(em(3.0))
                         .on_click(|_ev, _win, cx| cx.stop_propagation())
                         .child(
                             btn_ghost(theme)
@@ -639,18 +872,56 @@ fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                 .child(icon("folder-open", 13.5, theme.muted))
                                 .child("Im Ordner zeigen"),
                         )
+                        .child(div().my(em(2.0)).h(px(1.0)).bg(theme.border))
                         .child(
-                            btn_ghost(theme)
+                            div()
+                                .px(em(6.0))
+                                .text_size(em(10.5))
+                                .text_color(theme.subtle)
+                                .child("Export-Format"),
+                        )
+                        .child(div().px(em(4.0)).pb(em(2.0)).flex().gap(em(4.0)).children(
+                            ["glb", "gltf", "obj", "fbx"].into_iter().map(|fmt| {
+                                let is_cur = active_fmt.eq_ignore_ascii_case(fmt);
+                                btn(theme)
+                                    .id(SharedString::from(format!("3d-fmt-{fmt}")))
+                                    .flex_1()
+                                    .px(em(4.0))
+                                    .py(em(3.0))
+                                    .text_size(em(10.5))
+                                    .bg(if is_cur {
+                                        theme.accent_soft
+                                    } else {
+                                        theme.surface
+                                    })
+                                    .text_color(if is_cur { theme.accent } else { theme.muted })
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.store
+                                            .data
+                                            .settings
+                                            .threed
+                                            .get_or_insert_with(Default::default)
+                                            .default_export_format = Some(fmt.to_owned());
+                                        this.store.mark_settings_dirty();
+                                        cx.notify();
+                                    }))
+                                    .child(SharedString::from(fmt.to_ascii_uppercase()))
+                            }),
+                        ))
+                        .child(
+                            btn_primary(theme)
                                 .id("3d-export-btn")
                                 .w_full()
-                                .justify_start()
                                 .when(!has_project, |b| b.opacity(0.45))
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.threed_open_menu_open = false;
                                     this.export_threed_project(cx);
                                 }))
-                                .child(icon("download", 13.5, theme.muted))
-                                .child("Exportieren (GLB)"),
+                                .child(icon("download", 13.5, theme.accent_fg))
+                                .child(SharedString::from(format!(
+                                    "Exportieren ({})",
+                                    active_fmt.to_ascii_uppercase()
+                                ))),
                         ),
                 )),
             ),
@@ -660,27 +931,36 @@ fn render_open_in_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
 
 fn render_threed_tools_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
-    let status = app.threed_tools_status.as_ref();
-    let bb_ok = status
-        .and_then(|v| {
-            v["blockbench"]["installed"]
-                .as_bool()
-                .or_else(|| v["blockbench"].as_bool())
-        })
-        .unwrap_or(false);
-    let bb_path = status
-        .and_then(|v| v["blockbench"]["path"].as_str())
-        .unwrap_or("Nicht erkannt");
-    let bl_ok = status
-        .and_then(|v| {
-            v["blender"]["installed"]
-                .as_bool()
-                .or_else(|| v["blender"].as_bool())
-        })
-        .unwrap_or(false);
-    let bl_path = status
-        .and_then(|v| v["blender"]["path"].as_str())
-        .unwrap_or("Nicht erkannt");
+    let parsed = app
+        .threed_tools_status
+        .as_ref()
+        .map(parse_threed_tool_statuses)
+        .unwrap_or_default();
+    let find_tool = |id: &str| {
+        parsed
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .unwrap_or(ThreeDToolStatus {
+                id: id.to_owned(),
+                installed: false,
+                version: None,
+                mcp: false,
+                sandbox: "none".to_owned(),
+                size: 0,
+                path: None,
+            })
+    };
+    let blender = find_tool("blender");
+    let blockbench = find_tool("blockbench");
+    let preferred_tool = app
+        .store
+        .data
+        .settings
+        .threed
+        .as_ref()
+        .and_then(|t| t.preferred_tool.as_deref())
+        .unwrap_or("blender");
 
     backdrop_in(
         "3d-tools-bg",
@@ -700,7 +980,8 @@ fn render_threed_tools_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                 "3d-tools-pop",
                 island_float(theme)
                     .id("3d-tools-card")
-                    .w(em(460.0))
+                    .w(em(520.0))
+                    .max_w(gpui::relative(0.92))
                     .p(em(18.0))
                     .flex()
                     .flex_col()
@@ -722,82 +1003,303 @@ fn render_threed_tools_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                             .text_size(em(14.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.text)
-                                            .child("Blockbench & Blender"),
+                                            .child("3D-Werkzeuge (Blender & Blockbench)"),
                                     ),
                             )
                             .child(
-                                icon_btn(theme, 26.0)
-                                    .id("3d-tools-close")
-                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                        this.threed_tools_open = false;
-                                        cx.notify();
-                                    }))
-                                    .child(icon("x", 14.0, theme.muted)),
-                            ),
-                    )
-                    .child(
-                        section_card(theme)
-                            .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
+                                    .gap(em(4.0))
                                     .child(
-                                        div()
-                                            .text_size(em(13.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .child("Blockbench"),
+                                        icon_btn(theme, 26.0)
+                                            .id("3d-tools-refresh")
+                                            .tooltip(simple_tooltip(*theme, "Neu prüfen", None))
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.refresh_threed_tools(cx);
+                                            }))
+                                            .child(icon("refresh-cw", 13.0, theme.muted)),
                                     )
-                                    .child(badge(
-                                        theme,
-                                        if bb_ok { "Bereit" } else { "Fehlt" },
-                                        if bb_ok { theme.ok } else { theme.subtle },
-                                        if bb_ok { theme.ok_soft } else { theme.overlay },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .font_family("JetBrains Mono")
-                                    .text_size(em(11.0))
-                                    .text_color(theme.subtle)
-                                    .truncate()
-                                    .child(SharedString::from(bb_path.to_owned())),
+                                    .child(
+                                        icon_btn(theme, 26.0)
+                                            .id("3d-tools-close")
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.threed_tools_open = false;
+                                                cx.notify();
+                                            }))
+                                            .child(icon("x", 14.0, theme.muted)),
+                                    ),
                             ),
                     )
+                    .child(render_tool_card(
+                        app,
+                        &blender,
+                        "Blender",
+                        "Geometrie, Rendern & Export (GLB/OBJ/FBX)",
+                        cx,
+                    ))
+                    .child(render_tool_card(
+                        app,
+                        &blockbench,
+                        "Blockbench",
+                        "Interaktiver Editor & Live-Ansicht",
+                        cx,
+                    ))
                     .child(
-                        section_card(theme)
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(em(4.0))
+                            .border_t_1()
+                            .border_color(theme.border)
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_size(em(13.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .child("Blender"),
-                                    )
-                                    .child(badge(
-                                        theme,
-                                        if bl_ok { "Bereit" } else { "Fehlt" },
-                                        if bl_ok { theme.ok } else { theme.subtle },
-                                        if bl_ok { theme.ok_soft } else { theme.overlay },
-                                    )),
+                                    .text_size(em(12.0))
+                                    .text_color(theme.muted)
+                                    .child("Bevorzugtes Werkzeug"),
                             )
                             .child(
-                                div()
-                                    .font_family("JetBrains Mono")
-                                    .text_size(em(11.0))
-                                    .text_color(theme.subtle)
-                                    .truncate()
-                                    .child(SharedString::from(bl_path.to_owned())),
+                                div().flex().gap(em(6.0)).children(
+                                    [("blender", "Blender"), ("blockbench", "Blockbench")]
+                                        .into_iter()
+                                        .map(|(tid, label)| {
+                                            let active = preferred_tool == tid;
+                                            btn(theme)
+                                                .id(SharedString::from(format!("3d-pref-{tid}")))
+                                                .px(em(10.0))
+                                                .py(em(4.0))
+                                                .text_size(em(11.5))
+                                                .bg(if active {
+                                                    theme.accent_soft
+                                                } else {
+                                                    theme.surface
+                                                })
+                                                .text_color(if active {
+                                                    theme.accent
+                                                } else {
+                                                    theme.muted
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |this, _ev, _win, cx| {
+                                                        this.store
+                                                            .data
+                                                            .settings
+                                                            .threed
+                                                            .get_or_insert_with(Default::default)
+                                                            .preferred_tool = Some(tid.to_owned());
+                                                        this.store.mark_settings_dirty();
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                                .child(label)
+                                        }),
+                                ),
                             ),
                     ),
             )),
     )
     .into_any_element()
+}
+
+fn render_tool_card(
+    app: &QuorumApp,
+    tool: &ThreeDToolStatus,
+    title: &'static str,
+    subtitle: &'static str,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let progress = app.threed_tool_progress.get(&tool.id);
+    let busy = progress.is_some_and(|p| {
+        let st = p["stage"].as_str().unwrap_or_default();
+        !matches!(st, "" | "done" | "error" | "cancelled")
+    });
+    let prog_msg = progress
+        .and_then(|p| {
+            p["message"]
+                .as_str()
+                .or_else(|| p["stage"].as_str())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_default();
+    let pct = progress.and_then(|p| {
+        let r = p["received"].as_f64()?;
+        let t = p["total"].as_f64()?;
+        (t > 0.0).then_some((r / t * 100.0).clamp(0.0, 100.0) as f32)
+    });
+    let size_mb = if tool.size > 0 {
+        format!("{:.0} MB", (tool.size as f64) / (1024.0 * 1024.0))
+    } else {
+        String::new()
+    };
+    let meta_line = [
+        tool.version.clone().map(|v| format!("v{v}")),
+        (!size_mb.is_empty()).then_some(size_mb),
+        Some(format!("Sandbox: {}", tool.sandbox)),
+        tool.path.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let tid_install = tool.id.clone();
+    let tid_cancel = tool.id.clone();
+    let tid_remove = tool.id.clone();
+    let is_bb = tool.id == "blockbench";
+    let mcp_on = tool.mcp;
+
+    section_card(theme)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(em(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(em(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(8.0))
+                                .child(
+                                    div()
+                                        .text_size(em(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(title),
+                                )
+                                .child(badge(
+                                    theme,
+                                    if tool.installed { "Bereit" } else { "Fehlt" },
+                                    if tool.installed {
+                                        theme.ok
+                                    } else {
+                                        theme.subtle
+                                    },
+                                    if tool.installed {
+                                        theme.ok_soft
+                                    } else {
+                                        theme.overlay
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(em(11.0))
+                                .text_color(theme.subtle)
+                                .child(subtitle),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(6.0))
+                        .when(busy, |r| {
+                            r.child(
+                                btn_danger(theme)
+                                    .id(SharedString::from(format!("3d-tool-cancel-{}", tool.id)))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.cancel_threed_tool_install(&tid_cancel, cx);
+                                    }))
+                                    .child(icon("x", 12.0, theme.bad))
+                                    .child("Abbrechen"),
+                            )
+                        })
+                        .when(!busy && !tool.installed, |r| {
+                            r.child(
+                                btn_primary(theme)
+                                    .id(SharedString::from(format!("3d-tool-install-{}", tool.id)))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.install_threed_tool(&tid_install, is_bb, cx);
+                                    }))
+                                    .child(icon("download", 12.5, theme.accent_fg))
+                                    .child("Installieren"),
+                            )
+                        })
+                        .when(!busy && tool.installed, |r| {
+                            r.child(
+                                btn_danger(theme)
+                                    .id(SharedString::from(format!("3d-tool-remove-{}", tool.id)))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.remove_threed_tool(&tid_remove, cx);
+                                    }))
+                                    .child(icon("trash-2", 12.0, theme.bad))
+                                    .child("Entfernen"),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .font_family("JetBrains Mono")
+                .text_size(em(11.0))
+                .text_color(theme.subtle)
+                .truncate()
+                .child(SharedString::from(meta_line)),
+        )
+        .when(is_bb && tool.installed, |card| {
+            card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pt(em(4.0))
+                    .child(
+                        div()
+                            .text_size(em(11.5))
+                            .text_color(theme.muted)
+                            .child("Blockbench MCP-Plugin (Community)"),
+                    )
+                    .child(
+                        btn(theme)
+                            .id("3d-tool-mcp-toggle")
+                            .px(em(8.0))
+                            .py(em(3.0))
+                            .text_size(em(11.0))
+                            .bg(if mcp_on { theme.ok_soft } else { theme.surface })
+                            .text_color(if mcp_on { theme.ok } else { theme.muted })
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                this.toggle_threed_mcp(!mcp_on, cx);
+                            }))
+                            .child(if mcp_on { "Aktiviert" } else { "Aktivieren" }),
+                    ),
+            )
+        })
+        .when(busy || !prog_msg.is_empty(), |card| {
+            card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(em(4.0))
+                    .child(div().text_size(em(11.0)).text_color(theme.accent).child(
+                        SharedString::from(if let Some(p) = pct {
+                            format!("{prog_msg} ({p:.0}%)")
+                        } else {
+                            prog_msg
+                        }),
+                    ))
+                    .when_some(pct, |box_d, p| {
+                        box_d.child(
+                            div()
+                                .w_full()
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(theme.overlay)
+                                .overflow_hidden()
+                                .child(
+                                    div().h_full().w(gpui::relative(p / 100.0)).bg(theme.accent),
+                                ),
+                        )
+                    }),
+            )
+        })
+        .into_any_element()
 }
 
 fn render_viewport_area(
@@ -829,10 +1331,10 @@ fn render_viewport_area(
         .w_full()
         .flex()
         .flex_col()
-        .child(if state.view_mode == ThreeDViewMode::Render {
-            render_movable_render_view(app, cx)
-        } else {
-            div()
+        .child(match state.view_mode {
+            ThreeDViewMode::Render => render_movable_render_view(app, cx),
+            ThreeDViewMode::Live => render_live_viewer_view(app, cx),
+            ThreeDViewMode::Mesh3D => div()
                 .id("3d-interactive-stage")
                 .relative()
                 .flex_1()
@@ -849,7 +1351,7 @@ fn render_viewport_area(
                         let kind = if ev.modifiers.shift {
                             ThreeDDragKind::Pan
                         } else {
-                            ThreeDDragKind::Orbit
+                            this.threed.drag_mode
                         };
                         this.threed.drag = Some(ThreeDDrag {
                             kind,
@@ -946,7 +1448,7 @@ fn render_viewport_area(
                         .text_color(theme.subtle)
                         .child("Ziehen: Drehen · Rechtsklick / Shift: Verschieben · Mausrad: Zoom"),
                 )
-                .into_any_element()
+                .into_any_element(),
         })
         .child(
             div()
@@ -978,6 +1480,9 @@ fn render_viewport_area(
                             theme.muted
                         })
                         .on_click(cx.listener(|this, _ev, _win, cx| {
+                            if this.threed.viewer_open {
+                                this.close_threed_live_viewer(cx);
+                            }
                             this.threed.view_mode = ThreeDViewMode::Mesh3D;
                             cx.notify();
                         }))
@@ -1001,6 +1506,9 @@ fn render_viewport_area(
                             theme.muted
                         })
                         .on_click(cx.listener(|this, _ev, _win, cx| {
+                            if this.threed.viewer_open {
+                                this.close_threed_live_viewer(cx);
+                            }
                             this.threed.view_mode = ThreeDViewMode::Render;
                             cx.notify();
                         }))
@@ -1010,9 +1518,42 @@ fn render_viewport_area(
                             if has_render { theme.ok } else { theme.subtle },
                         ))
                         .child("Render"),
-                ),
+                )
+                .when(state.active.is_some(), |bar| {
+                    bar.child(
+                        btn_ghost(theme)
+                            .id("3d-mode-live")
+                            .rounded_full()
+                            .px(em(9.0))
+                            .py(em(3.0))
+                            .bg(if state.view_mode == ThreeDViewMode::Live {
+                                theme.active
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .text_color(if state.view_mode == ThreeDViewMode::Live {
+                                theme.text
+                            } else {
+                                theme.muted
+                            })
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.open_threed_live_viewer(cx);
+                            }))
+                            .child(icon(
+                                "radio",
+                                12.5,
+                                if state.viewer_open {
+                                    theme.ok
+                                } else {
+                                    theme.subtle
+                                },
+                            ))
+                            .child("Live"),
+                    )
+                }),
         )
         .when(state.view_mode == ThreeDViewMode::Mesh3D, |stage| {
+            let is_pan = state.drag_mode == ThreeDDragKind::Pan;
             stage.child(
                 div()
                     .absolute()
@@ -1026,10 +1567,54 @@ fn render_viewport_area(
                     .flex()
                     .items_center()
                     .gap(em(2.0))
+                    .child(
+                        icon_btn(theme, 26.0)
+                            .id("3d-toggle-drag-mode")
+                            .rounded_full()
+                            .tooltip(simple_tooltip(
+                                *theme,
+                                if is_pan {
+                                    "Modus: Verschieben (klicken für Drehen)"
+                                } else {
+                                    "Modus: Drehen (klicken für Verschieben)"
+                                },
+                                None,
+                            ))
+                            .bg(if is_pan {
+                                theme.accent_soft
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.threed.drag_mode =
+                                    if this.threed.drag_mode == ThreeDDragKind::Pan {
+                                        ThreeDDragKind::Orbit
+                                    } else {
+                                        ThreeDDragKind::Pan
+                                    };
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                if is_pan { "move" } else { "orbit" },
+                                13.0,
+                                if is_pan { theme.accent } else { theme.muted },
+                            )),
+                    )
                     .child(preset_btn("iso", "Iso", theme, cx))
                     .child(preset_btn("front", tr(lang, "Vorne"), theme, cx))
                     .child(preset_btn("side", tr(lang, "Seite"), theme, cx))
                     .child(preset_btn("top", tr(lang, "Oben"), theme, cx))
+                    .child(
+                        icon_btn(theme, 26.0)
+                            .id("3d-focus-reset")
+                            .rounded_full()
+                            .tooltip(simple_tooltip(*theme, "Kamera zurücksetzen", None))
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.threed.set_preset("iso");
+                                cx.notify();
+                            }))
+                            .child(icon("focus", 13.0, theme.muted)),
+                    )
                     .child(
                         icon_btn(theme, 26.0)
                             .id("3d-toggle-grid")
@@ -1107,14 +1692,101 @@ fn render_viewport_area(
         .into_any_element()
 }
 
+fn render_live_viewer_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let state = &app.threed;
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .bg(theme.base)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(em(10.0))
+        .when_some(
+            state
+                .live_frame_path
+                .clone()
+                .filter(|p| cached_image_exists(p)),
+            |d, path| {
+                d.child(
+                    div()
+                        .id(("3d-live-frame", state.live_frame_seq))
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(em(12.0))
+                        .child(
+                            img(PathBuf::from(path))
+                                .max_w(gpui::relative(0.95))
+                                .max_h(gpui::relative(0.95))
+                                .rounded(theme.radius),
+                        ),
+                )
+            },
+        )
+        .when(state.live_frame_path.is_none(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(em(8.0))
+                    .text_color(theme.subtle)
+                    .child(if state.live_error.is_some() {
+                        icon("triangle-alert", 24.0, theme.warn)
+                    } else {
+                        spinning_icon("3d-live-wait", "loader-circle", 22.0, theme.accent)
+                            .into_any_element()
+                    })
+                    .child(SharedString::from(state.live_error.clone().unwrap_or_else(
+                        || "Verbinde mit Blockbench Live-Ansicht …".to_owned(),
+                    ))),
+            )
+        })
+        .child(
+            div().absolute().bottom(em(12.0)).right(em(12.0)).child(
+                btn(theme)
+                    .id("3d-live-close-btn")
+                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                        this.close_threed_live_viewer(cx);
+                        this.threed.view_mode = ThreeDViewMode::Mesh3D;
+                        cx.notify();
+                    }))
+                    .child(icon("x", 12.5, theme.muted))
+                    .child(tr(app.lang, "Live beenden")),
+            ),
+        )
+        .into_any_element()
+}
+
 fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
+    let renders: Vec<String> = app
+        .threed
+        .active
+        .as_ref()
+        .map(|p| {
+            p.renders
+                .iter()
+                .filter(|r| cached_image_exists(r))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
     let render_path = app
         .threed
         .active
         .as_ref()
         .and_then(|p| p.render_path.clone())
-        .filter(|p| cached_image_exists(p));
+        .filter(|p| cached_image_exists(p))
+        .or_else(|| renders.first().cloned());
 
     let Some(path) = render_path else {
         return div()
@@ -1135,6 +1807,7 @@ fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
     let zoom = app.threed.render_zoom;
     let w = 520.0 * zoom;
     let h = 420.0 * zoom;
+    let current_path = path.clone();
 
     div()
         .id("3d-render-stage")
@@ -1150,7 +1823,15 @@ fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
         .cursor_grab()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, ev: &MouseDownEvent, _win, _cx| {
+            cx.listener(|this, ev: &MouseDownEvent, _win, cx| {
+                if ev.click_count >= 2 {
+                    this.threed.render_zoom = 1.0;
+                    this.threed.render_pan_x = 0.0;
+                    this.threed.render_pan_y = 0.0;
+                    this.threed.drag = None;
+                    cx.notify();
+                    return;
+                }
                 let x: f32 = ev.position.x.into();
                 let y: f32 = ev.position.y.into();
                 this.threed.drag = Some(ThreeDDrag {
@@ -1205,6 +1886,51 @@ fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                         .rounded(theme.radius),
                 ),
         )
+        .when(renders.len() > 1, |stage| {
+            stage.child(
+                div()
+                    .absolute()
+                    .top(em(10.0))
+                    .right(em(12.0))
+                    .p(em(3.0))
+                    .rounded_full()
+                    .bg(with_alpha(theme.island, 0.85))
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .gap(em(2.0))
+                    .children(renders.iter().enumerate().map(|(i, rp)| {
+                        let label = std::path::Path::new(rp)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .and_then(|s| s.rsplit('-').next())
+                            .unwrap_or("Ansicht")
+                            .to_owned();
+                        let active = rp == &current_path;
+                        let target = rp.clone();
+                        btn_ghost(theme)
+                            .id(SharedString::from(format!("3d-render-ang-{i}")))
+                            .rounded_full()
+                            .px(em(8.0))
+                            .py(em(3.0))
+                            .text_size(em(11.0))
+                            .bg(if active {
+                                theme.active
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .text_color(if active { theme.text } else { theme.muted })
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                if let Some(det) = this.threed.active.as_mut() {
+                                    det.render_path = Some(target.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(SharedString::from(label))
+                    })),
+            )
+        })
         .child(
             div()
                 .absolute()
@@ -1213,6 +1939,17 @@ fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                 .flex()
                 .items_center()
                 .gap(em(4.0))
+                .child(
+                    btn(theme)
+                        .id("render-zoom-out")
+                        .px(em(8.0))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.threed.render_zoom =
+                                (this.threed.render_zoom - 0.25).clamp(0.4, 5.0);
+                            cx.notify();
+                        }))
+                        .child("−"),
+                )
                 .child(
                     btn(theme)
                         .id("render-reset")
@@ -1227,6 +1964,17 @@ fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                             "{}% · Reset",
                             (zoom * 100.0) as u32
                         ))),
+                )
+                .child(
+                    btn(theme)
+                        .id("render-zoom-in")
+                        .px(em(8.0))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.threed.render_zoom =
+                                (this.threed.render_zoom + 0.25).clamp(0.4, 5.0);
+                            cx.notify();
+                        }))
+                        .child("+"),
                 ),
         )
         .into_any_element()
@@ -1252,9 +2000,32 @@ fn preset_btn(
         .into_any_element()
 }
 
-fn render_list_tab(theme: &Theme, title: &str, items: Vec<String>) -> AnyElement {
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn render_files_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let files = app
+        .threed
+        .active
+        .as_ref()
+        .map(|p| p.files.clone())
+        .unwrap_or_default();
+    let dir = app
+        .threed
+        .active
+        .as_ref()
+        .map(|p| p.dir.clone())
+        .unwrap_or_default();
     div()
-        .id("3d-tab-list-scroll")
+        .id("3d-tab-files-scroll")
         .flex_1()
         .min_h_0()
         .p(em(16.0))
@@ -1264,33 +2035,489 @@ fn render_list_tab(theme: &Theme, title: &str, items: Vec<String>) -> AnyElement
         .gap(em(8.0))
         .child(
             div()
-                .text_size(em(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child(SharedString::from(title.to_owned())),
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(em(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child("Projektdateien"),
+                )
+                .when(!dir.is_empty(), |r| {
+                    let reveal_dir = dir.clone();
+                    r.child(
+                        btn(theme)
+                            .id("3d-files-reveal-dir")
+                            .on_click(cx.listener(move |_this, _ev, _win, _cx| {
+                                let _ = crate::state::backend::Backend::reveal_path(&reveal_dir);
+                            }))
+                            .child(icon("folder-open", 12.5, theme.muted))
+                            .child(tr(app.lang, "Projektordner öffnen")),
+                    )
+                }),
         )
-        .when(items.is_empty(), |d| {
+        .when(files.is_empty(), |d| {
             d.child(
                 div()
                     .text_size(em(12.5))
                     .text_color(theme.subtle)
-                    .child("Keine Einträge vorhanden."),
+                    .child("Keine Projektdateien gefunden."),
             )
         })
-        .children(items.into_iter().map(|entry| {
+        .children(files.into_iter().map(|entry| {
+            let reveal_path = entry.path.clone();
+            let fmt_label = entry.format.clone().unwrap_or_else(|| entry.kind.clone());
             div()
                 .w_full()
-                .px(em(10.0))
-                .py(em(7.0))
+                .px(em(12.0))
+                .py(em(8.0))
                 .rounded(theme.radius_sm)
                 .bg(theme.surface)
                 .border_1()
                 .border_color(theme.border)
-                .font_family("JetBrains Mono")
-                .text_size(em(12.0))
-                .text_color(theme.text)
-                .child(SharedString::from(entry))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(em(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(8.0))
+                        .min_w_0()
+                        .child(badge(
+                            theme,
+                            fmt_label.to_ascii_uppercase(),
+                            theme.accent,
+                            theme.accent_soft,
+                        ))
+                        .child(
+                            div()
+                                .font_family("JetBrains Mono")
+                                .text_size(em(12.0))
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(SharedString::from(entry.name)),
+                        )
+                        .child(
+                            div()
+                                .text_size(em(11.0))
+                                .text_color(theme.subtle)
+                                .child(SharedString::from(format_bytes(entry.size))),
+                        ),
+                )
+                .child(
+                    btn_ghost(theme)
+                        .id(SharedString::from(format!("3d-wf-rev-{}", entry.id)))
+                        .px(em(8.0))
+                        .py(em(3.0))
+                        .text_size(em(11.0))
+                        .on_click(cx.listener(move |_this, _ev, _win, _cx| {
+                            let _ = crate::state::backend::Backend::reveal_path(&reveal_path);
+                        }))
+                        .child(icon("folder-open", 12.0, theme.muted))
+                        .child("Zeigen"),
+                )
         }))
+        .into_any_element()
+}
+
+fn render_textures_tab(app: &QuorumApp) -> AnyElement {
+    let theme = &app.theme;
+    let textures = app
+        .threed
+        .active
+        .as_ref()
+        .map(|p| p.textures.clone())
+        .unwrap_or_default();
+    div()
+        .id("3d-tab-tex-scroll")
+        .flex_1()
+        .min_h_0()
+        .p(em(16.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(em(10.0))
+        .child(
+            div()
+                .text_size(em(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(SharedString::from(format!("Texturen ({})", textures.len()))),
+        )
+        .when(textures.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(em(12.5))
+                    .text_color(theme.subtle)
+                    .child("Keine Texturen im Modell vorhanden."),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(em(12.0))
+                .children(textures.into_iter().map(|tex| {
+                    let dim = match (tex.width, tex.height) {
+                        (Some(w), Some(h)) => format!("{w} × {h} px"),
+                        _ => "Textur".to_owned(),
+                    };
+                    let preview = tex.preview_path.filter(|p| cached_image_exists(p));
+                    div()
+                        .w(em(172.0))
+                        .p(em(10.0))
+                        .rounded(theme.radius_sm)
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .gap(em(6.0))
+                        .child(
+                            div()
+                                .w(em(150.0))
+                                .h(em(150.0))
+                                .rounded(theme.radius_sm)
+                                .bg(theme.base)
+                                .border_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .overflow_hidden()
+                                .when_some(preview, |box_d, p| {
+                                    box_d.child(img(PathBuf::from(p)).w(em(144.0)).h(em(144.0)))
+                                })
+                                .when(tex.width.is_none() && tex.height.is_none(), |b| b),
+                        )
+                        .child(
+                            div()
+                                .text_size(em(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(SharedString::from(tex.name)),
+                        )
+                        .child(
+                            div()
+                                .text_size(em(11.0))
+                                .text_color(theme.subtle)
+                                .child(SharedString::from(dim)),
+                        )
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_animations_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let animations = app
+        .threed
+        .active
+        .as_ref()
+        .map(|p| p.animations.clone())
+        .unwrap_or_default();
+    if animations.is_empty() {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .p(em(24.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(em(8.0))
+            .text_color(theme.subtle)
+            .child(icon("clapperboard", 24.0, theme.subtle))
+            .child("Noch keine gerenderten Animations-Vorschauen vorhanden.")
+            .into_any_element();
+    }
+    let idx = app.threed.anim_selected.min(animations.len() - 1);
+    let anim = &animations[idx];
+    let frame_count = anim.frames.len();
+    let frame_idx = if frame_count > 0 {
+        app.threed.anim_frame % frame_count
+    } else {
+        0
+    };
+    let current_frame = anim
+        .frames
+        .get(frame_idx)
+        .filter(|p| cached_image_exists(p))
+        .cloned();
+
+    div()
+        .id("3d-tab-anim-scroll")
+        .flex_1()
+        .min_h_0()
+        .p(em(16.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(em(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(em(6.0))
+                .children(animations.iter().enumerate().map(|(i, a)| {
+                    let active = i == idx;
+                    btn(theme)
+                        .id(SharedString::from(format!("3d-anim-sel-{i}")))
+                        .bg(if active {
+                            theme.accent_soft
+                        } else {
+                            theme.surface
+                        })
+                        .text_color(if active { theme.accent } else { theme.text })
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.threed.anim_selected = i;
+                            this.threed.anim_frame = 0;
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(format!(
+                            "{} ({:.1}s · {})",
+                            a.name, a.length, a.loop_mode
+                        )))
+                })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h(em(280.0))
+                .rounded(theme.radius)
+                .bg(theme.base)
+                .border_1()
+                .border_color(theme.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(em(12.0))
+                .when_some(current_frame, |d, p| {
+                    d.child(
+                        img(PathBuf::from(p))
+                            .w(em(380.0))
+                            .h(em(300.0))
+                            .rounded(theme.radius_sm),
+                    )
+                })
+                .when(frame_count == 0, |d| {
+                    d.child(
+                        div()
+                            .text_size(em(12.0))
+                            .text_color(theme.subtle)
+                            .child("Keine Frames für diese Animation."),
+                    )
+                }),
+        )
+        .when(frame_count > 0, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(em(8.0))
+                    .child(
+                        btn_primary(theme)
+                            .id("3d-anim-play-toggle")
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.threed.anim_playing = !this.threed.anim_playing;
+                                this.threed.anim_last_tick = Instant::now();
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                if app.threed.anim_playing {
+                                    "pause"
+                                } else {
+                                    "play"
+                                },
+                                13.0,
+                                theme.accent_fg,
+                            ))
+                            .child(if app.threed.anim_playing {
+                                "Pause"
+                            } else {
+                                "Abspielen"
+                            }),
+                    )
+                    .child(
+                        btn(theme)
+                            .id("3d-anim-prev")
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                this.threed.anim_playing = false;
+                                this.threed.anim_frame =
+                                    (this.threed.anim_frame + frame_count - 1) % frame_count;
+                                cx.notify();
+                            }))
+                            .child("←"),
+                    )
+                    .child(
+                        div()
+                            .text_size(em(12.0))
+                            .font_family("JetBrains Mono")
+                            .text_color(theme.muted)
+                            .child(SharedString::from(format!(
+                                "Frame {} / {}",
+                                frame_idx + 1,
+                                frame_count
+                            ))),
+                    )
+                    .child(
+                        btn(theme)
+                            .id("3d-anim-next")
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                this.threed.anim_playing = false;
+                                this.threed.anim_frame = (this.threed.anim_frame + 1) % frame_count;
+                                cx.notify();
+                            }))
+                            .child("→"),
+                    )
+                    .child(div().flex_1().flex().gap(em(3.0)).children(
+                        (0..frame_count.min(24)).map(|fi| {
+                            let cur = fi == frame_idx;
+                            div()
+                                .id(SharedString::from(format!("3d-anim-dot-{fi}")))
+                                .flex_1()
+                                .h(px(8.0))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(if cur { theme.accent } else { theme.overlay })
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.threed.anim_playing = false;
+                                    this.threed.anim_frame = fi;
+                                    cx.notify();
+                                }))
+                        }),
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_history_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let project_id = app
+        .threed
+        .active
+        .as_ref()
+        .map(|p| p.id.clone())
+        .unwrap_or_default();
+    let history = app
+        .threed
+        .active
+        .as_ref()
+        .map(|p| p.history.clone())
+        .unwrap_or_default();
+    let logs = app.threed.log.clone();
+
+    div()
+        .id("3d-tab-hist-scroll")
+        .flex_1()
+        .min_h_0()
+        .p(em(16.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(em(14.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(em(8.0))
+                .child(
+                    div()
+                        .text_size(em(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(SharedString::from(format!(
+                            "Gespeicherte Stände ({})",
+                            history.len()
+                        ))),
+                )
+                .when(history.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(em(12.0))
+                            .text_color(theme.subtle)
+                            .child("Noch keine früheren Modellstände gespeichert."),
+                    )
+                })
+                .children(history.into_iter().enumerate().map(|(idx, entry)| {
+                    let pid = project_id.clone();
+                    let file = entry.file.clone();
+                    let time_label = if entry.at > 0 {
+                        crate::state::usage::format_date_time(entry.at)
+                    } else {
+                        entry.file.clone()
+                    };
+                    div()
+                        .w_full()
+                        .px(em(12.0))
+                        .py(em(8.0))
+                        .rounded(theme.radius_sm)
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(em(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(em(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(time_label)),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(10.5))
+                                        .text_color(theme.subtle)
+                                        .truncate()
+                                        .child(SharedString::from(entry.file)),
+                                ),
+                        )
+                        .child(
+                            btn(theme)
+                                .id(SharedString::from(format!("3d-hist-restore-{idx}")))
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.restore_threed_version(&pid, &file, cx);
+                                }))
+                                .child(icon("history", 12.5, theme.accent))
+                                .child("Wiederherstellen"),
+                        )
+                })),
+        )
+        .when(!logs.is_empty(), |d| {
+            d.child(
+                section_card(theme)
+                    .child(
+                        div()
+                            .text_size(em(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("Laufprotokoll"),
+                    )
+                    .child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(em(11.5))
+                            .line_height(em(16.5))
+                            .text_color(theme.muted)
+                            .child(SharedString::from(logs.join("\n"))),
+                    ),
+            )
+        })
         .into_any_element()
 }
 
@@ -1603,4 +2830,36 @@ fn build_demo_mesh() -> CompiledMesh {
             },
             batches: Vec::new(),
         })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_threed_tools_array_and_legacy_object() {
+        let arr = json!([
+            { "id": "blender", "installed": true, "version": "4.3.2", "sandbox": "bubblewrap", "size": 314572800 },
+            { "id": "blockbench", "installed": true, "version": "4.11.0", "mcp": true, "sandbox": "none", "size": 104857600 }
+        ]);
+        let parsed = parse_threed_tool_statuses(&arr);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "blender");
+        assert!(parsed[0].installed);
+        assert_eq!(parsed[0].version.as_deref(), Some("4.3.2"));
+        assert_eq!(parsed[0].sandbox, "bubblewrap");
+        assert_eq!(parsed[1].id, "blockbench");
+        assert!(parsed[1].mcp);
+
+        let obj = json!({
+            "blockbench": { "installed": false },
+            "blender": { "installed": true, "path": "/usr/bin/blender" }
+        });
+        let legacy = parse_threed_tool_statuses(&obj);
+        assert_eq!(legacy.len(), 2);
+        assert!(!legacy[0].installed);
+        assert!(legacy[1].installed);
+        assert_eq!(legacy[1].path.as_deref(), Some("/usr/bin/blender"));
+    }
 }

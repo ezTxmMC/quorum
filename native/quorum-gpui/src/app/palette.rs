@@ -444,13 +444,24 @@ impl QuorumApp {
                 self.focus_composer(window, cx);
             }
             PaletteAction::ChatSearch => {
+                if self.store.route != Route::Chat {
+                    self.navigate(Route::Chat, cx);
+                }
                 self.open_chat_search(window, cx);
             }
             PaletteAction::OpenModelPicker => {
+                if !matches!(self.store.route, Route::Chat | Route::ThreeD) {
+                    self.navigate(Route::Chat, cx);
+                }
                 self.open_model_picker(window, cx);
             }
             PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
-            PaletteAction::ToggleTerminal => self.toggle_terminal(window, cx),
+            PaletteAction::ToggleTerminal => {
+                if self.store.route != Route::Chat {
+                    self.navigate(Route::Chat, cx);
+                }
+                self.toggle_terminal(window, cx);
+            }
             PaletteAction::ToggleTheme => {
                 let next = if self.store.data.settings.theme == "light" {
                     "dark"
@@ -459,7 +470,12 @@ impl QuorumApp {
                 };
                 self.set_theme_mode(next, cx);
             }
-            PaletteAction::ToggleDock(panel) => self.toggle_dock(panel, cx),
+            PaletteAction::ToggleDock(panel) => {
+                if self.store.route != Route::Chat {
+                    self.navigate(Route::Chat, cx);
+                }
+                self.toggle_dock(panel, cx);
+            }
             PaletteAction::OpenRoute(route) => self.navigate(route, cx),
             PaletteAction::OpenSettings(tab) => {
                 self.open_settings(tab, cx);

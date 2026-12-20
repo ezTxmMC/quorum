@@ -242,7 +242,7 @@ pub fn fallback_models(provider: &str) -> Vec<ModelInfo> {
 pub fn models_for_provider(
     provider: &str,
     statuses: &HashMap<String, ProviderStatus>,
-    custom: Option<&[ModelInfo]>,
+    custom: Option<&[String]>,
 ) -> Vec<ModelInfo> {
     let mut out = Vec::new();
     if let Some(st) = statuses.get(provider)
@@ -254,10 +254,16 @@ pub fn models_for_provider(
         out.extend(fallback_models(provider));
     }
     if let Some(extra) = custom {
-        for item in extra {
-            if !out.iter().any(|m| m.id == item.id) {
-                out.push(item.clone());
+        for raw_id in extra {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty() || out.iter().any(|m| m.id == trimmed) {
+                continue;
             }
+            out.push(ModelInfo {
+                id: trimmed.to_owned(),
+                label: trimmed.to_owned(),
+                ..Default::default()
+            });
         }
     }
     out

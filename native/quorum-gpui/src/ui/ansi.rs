@@ -177,6 +177,10 @@ pub fn primary_terminal_font(raw: Option<&str>) -> String {
     let Some(stack) = raw else {
         return "JetBrains Mono".to_owned();
     };
+    let trimmed = stack.trim();
+    if trimmed.eq_ignore_ascii_case("monospace") || trimmed.eq_ignore_ascii_case("ui-monospace") {
+        return "monospace".to_owned();
+    }
     for part in stack.split(',') {
         let name = part.trim().trim_matches(['\'', '"']).trim();
         if !name.is_empty()
@@ -352,6 +356,10 @@ impl AnsiTerminalBuffer {
         self.scroll_bottom = self.rows.saturating_sub(1);
         self.pending_wrap = false;
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) {
+        (self.cols, self.rows)
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {

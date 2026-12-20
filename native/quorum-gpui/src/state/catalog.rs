@@ -19,10 +19,293 @@ pub struct ModeChoice {
     pub hint: &'static str,
 }
 
+#[derive(Clone, Debug)]
+pub struct ImageEngine {
+    pub id: String,
+    pub label: String,
+    pub via: String,
+    pub provider: String,
+    pub hint: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ApiPreset {
+    pub name: &'static str,
+    pub base_url: &'static str,
+    pub models: &'static [&'static str],
+    pub local: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AcpPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub command: &'static str,
+    pub args: &'static [&'static str],
+}
+
+pub const SANDBOX_PROVIDERS: &[&str] = &["claude", "codex", "antigravity", "kimi", "opencode"];
+pub const HOST_INSTALL_PROVIDERS: &[&str] = &["claude", "codex", "opencode", "kimi"];
+
+pub const API_PRESETS: &[ApiPreset] = &[
+    ApiPreset {
+        name: "OpenRouter",
+        base_url: "https://openrouter.ai/api/v1",
+        models: &[],
+        local: false,
+    },
+    ApiPreset {
+        name: "Groq",
+        base_url: "https://api.groq.com/openai/v1",
+        models: &[],
+        local: false,
+    },
+    ApiPreset {
+        name: "DeepSeek",
+        base_url: "https://api.deepseek.com/v1",
+        models: &[],
+        local: false,
+    },
+    ApiPreset {
+        name: "Mistral",
+        base_url: "https://api.mistral.ai/v1",
+        models: &[],
+        local: false,
+    },
+    ApiPreset {
+        name: "xAI",
+        base_url: "https://api.x.ai/v1",
+        models: &[],
+        local: false,
+    },
+    ApiPreset {
+        name: "Cerebras",
+        base_url: "https://api.cerebras.ai/v1",
+        models: &[],
+        local: false,
+    },
+    ApiPreset {
+        name: "Together",
+        base_url: "https://api.together.xyz/v1",
+        models: &[],
+        local: false,
+    },
+    ApiPreset {
+        name: "Fireworks",
+        base_url: "https://api.fireworks.ai/inference/v1",
+        models: &[],
+        local: false,
+    },
+    ApiPreset {
+        name: "Google Gemini (OpenAI-kompatibel)",
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        models: &[],
+        local: false,
+    },
+    ApiPreset {
+        name: "Kimi AI",
+        base_url: "https://api.moonshot.ai/v1",
+        models: &[
+            "kimi-k3.1-pro",
+            "kimi-k3.1-pro-highspeed",
+            "kimi-k3",
+            "kimi-k3-256k",
+        ],
+        local: false,
+    },
+    ApiPreset {
+        name: "LM Studio",
+        base_url: "http://127.0.0.1:1234/v1",
+        models: &[],
+        local: true,
+    },
+    ApiPreset {
+        name: "llama.cpp server",
+        base_url: "http://127.0.0.1:8080/v1",
+        models: &[],
+        local: true,
+    },
+    ApiPreset {
+        name: "vLLM",
+        base_url: "http://127.0.0.1:8000/v1",
+        models: &[],
+        local: true,
+    },
+    ApiPreset {
+        name: "Jan",
+        base_url: "http://127.0.0.1:1337/v1",
+        models: &[],
+        local: true,
+    },
+    ApiPreset {
+        name: "KoboldCpp",
+        base_url: "http://127.0.0.1:5001/v1",
+        models: &[],
+        local: true,
+    },
+];
+
+pub const ACP_PRESETS: &[AcpPreset] = &[
+    AcpPreset {
+        id: "gemini",
+        name: "Gemini CLI",
+        command: "gemini",
+        args: &["--acp"],
+    },
+    AcpPreset {
+        id: "kimi",
+        name: "Kimi Code",
+        command: "kimi",
+        args: &["acp"],
+    },
+    AcpPreset {
+        id: "copilot",
+        name: "GitHub Copilot CLI",
+        command: "copilot",
+        args: &["--acp"],
+    },
+    AcpPreset {
+        id: "cursor",
+        name: "Cursor Agent",
+        command: "agent",
+        args: &["acp"],
+    },
+    AcpPreset {
+        id: "qwen",
+        name: "Qwen Code",
+        command: "qwen",
+        args: &["--acp"],
+    },
+    AcpPreset {
+        id: "goose",
+        name: "Goose",
+        command: "goose",
+        args: &["acp"],
+    },
+    AcpPreset {
+        id: "kiro",
+        name: "Kiro",
+        command: "kiro-cli",
+        args: &["acp"],
+    },
+    AcpPreset {
+        id: "vibe",
+        name: "Mistral Vibe",
+        command: "vibe-acp",
+        args: &[],
+    },
+    AcpPreset {
+        id: "cline",
+        name: "Cline",
+        command: "cline",
+        args: &["--acp"],
+    },
+    AcpPreset {
+        id: "auggie",
+        name: "Augment (auggie)",
+        command: "auggie",
+        args: &["--acp"],
+    },
+    AcpPreset {
+        id: "kilo",
+        name: "Kilo Code",
+        command: "kilo",
+        args: &["acp"],
+    },
+    AcpPreset {
+        id: "junie",
+        name: "Junie",
+        command: "junie",
+        args: &["--acp=true"],
+    },
+];
+
+const FIXED_IMAGE_ENGINES: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "gpt-image",
+        "GPT Image",
+        "Codex · ChatGPT-Plan",
+        "codex",
+        "Fotos, Illustrationen, Text im Bild, Bearbeiten mit Referenzbildern",
+    ),
+    (
+        "gpt-image-2.5-sunburst",
+        "GPT Image 2.5 · Sunburst",
+        "Codex",
+        "codex",
+        "Version wird angefordert; Modellzugriff über die CLI erforderlich",
+    ),
+    (
+        "gpt-image-2.5-flare",
+        "GPT Image 2.5 · Flare",
+        "Codex",
+        "codex",
+        "Version wird angefordert; Modellzugriff über die CLI erforderlich",
+    ),
+    (
+        "nano-banana-2",
+        "Nano Banana 2",
+        "Antigravity",
+        "antigravity",
+        "Version wird angefordert; Modellzugriff über die CLI erforderlich",
+    ),
+    (
+        "nano-banana",
+        "Nano Banana",
+        "Antigravity · Gemini",
+        "antigravity",
+        "Schnelle Bilder und Bearbeitungen mit Gemini",
+    ),
+];
+
+pub fn image_engines(statuses: &HashMap<String, ProviderStatus>) -> Vec<ImageEngine> {
+    let mut out: Vec<ImageEngine> = FIXED_IMAGE_ENGINES
+        .iter()
+        .filter(|(_, _, _, prov, _)| statuses.get(*prov).is_some_and(|s| s.installed))
+        .map(|(id, label, via, prov, hint)| ImageEngine {
+            id: (*id).to_owned(),
+            label: (*label).to_owned(),
+            via: (*via).to_owned(),
+            provider: (*prov).to_owned(),
+            hint: (*hint).to_owned(),
+        })
+        .collect();
+    if let Some(ollama) = statuses.get("ollama")
+        && ollama.installed
+    {
+        for m in ollama.models.iter().filter(|m| m.image.unwrap_or(false)) {
+            out.push(ImageEngine {
+                id: format!("ollama:{}", m.id),
+                label: m.id.clone(),
+                via: "Ollama · lokal".to_owned(),
+                provider: "ollama".to_owned(),
+                hint: "Lokales Bildmodell".to_owned(),
+            });
+        }
+    }
+    out
+}
+
+pub fn image_engine_label(id: &str) -> String {
+    if id.is_empty() {
+        return String::new();
+    }
+    if let Some((_, label, _, _, _)) = FIXED_IMAGE_ENGINES.iter().find(|(eid, ..)| *eid == id) {
+        return (*label).to_owned();
+    }
+    id.strip_prefix("ollama:").unwrap_or(id).to_owned()
+}
+
+pub fn is_provider_enabled(provider: &str, disabled: &[String]) -> bool {
+    !disabled.iter().any(|d| d == provider)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CliCommandMeta {
     pub id: &'static str,
     pub label: &'static str,
+    pub hint: &'static str,
+    pub icon: &'static str,
     pub args: &'static [&'static str],
 }
 
@@ -268,6 +551,20 @@ pub fn modes_for_provider(provider: &str) -> &'static [ModeChoice] {
                 hint: "Coder-Agent (--agent coder) mit vollem Zugriff",
             },
         ],
+        "acp" => &[
+            ModeChoice {
+                id: "readonly",
+                icon: "map",
+                label: "Nur lesen",
+                hint: "Werkzeugaufrufe werden nicht automatisch freigegeben",
+            },
+            ModeChoice {
+                id: "allow",
+                icon: "sparkles",
+                label: "Freigegeben",
+                hint: "ACP-Agent darf Werkzeuge im Projekt ausführen",
+            },
+        ],
         _ => &[],
     }
 }
@@ -277,8 +574,8 @@ pub fn mode_icon(mode_id: &str) -> &'static str {
         "review" => "clipboard-check",
         "ask" => "message-circle-question",
         "edit" => "file-pen-line",
-        "plan" => "map",
-        "auto" => "sparkles",
+        "plan" | "readonly" => "map",
+        "auto" | "allow" => "sparkles",
         "noask" => "bell-off",
         "full" => "shield-alert",
         _ => "sparkles",
@@ -294,6 +591,8 @@ pub fn mode_label(provider: &str, mode_id: &str) -> &'static str {
         "edit" => "Accept edits",
         "review" => "Request review",
         "plan" => "Plan",
+        "readonly" => "Nur lesen",
+        "allow" => "Freigegeben",
         "noask" => "Nicht fragen",
         _ => "Auto",
     }
@@ -310,7 +609,12 @@ pub fn apply_mode_patch(provider: &str, mode_id: &str, opts: &mut ProviderOption
         ("claude", "edit") => opts.permission = Some("acceptEdits".to_owned()),
         ("claude", "plan") => opts.permission = Some("plan".to_owned()),
         ("claude", "auto") => opts.permission = Some("auto".to_owned()),
+        ("claude", "noask") => opts.permission = Some("dontAsk".to_owned()),
         ("claude", "full") => opts.full_access = Some(true),
+        ("codex", "plan") => {
+            opts.sandbox = Some("read-only".to_owned());
+            opts.approval_policy = Some("on-request".to_owned());
+        }
         ("codex", "auto") => {
             opts.sandbox = Some("workspace-write".to_owned());
             opts.approval_policy = Some("on-request".to_owned());
@@ -326,6 +630,8 @@ pub fn apply_mode_patch(provider: &str, mode_id: &str, opts: &mut ProviderOption
             opts.permission = Some("coder".to_owned());
             opts.full_access = Some(true);
         }
+        ("acp", "readonly") => opts.permission = Some("readonly".to_owned()),
+        ("acp", "allow") => opts.permission = Some("allow".to_owned()),
         _ => {}
     }
 }
@@ -364,6 +670,10 @@ pub fn current_mode_id(provider: &str, opts: &ProviderOptions) -> &'static str {
             "plan" => "plan",
             "coder" => "full",
             _ => "auto",
+        },
+        "acp" => match perm {
+            "allow" => "allow",
+            _ => "readonly",
         },
         _ => "auto",
     }
@@ -662,6 +972,15 @@ pub fn all_models_for_provider(
     statuses: &HashMap<String, ProviderStatus>,
     custom_models: Option<&[String]>,
 ) -> Vec<ModelInfo> {
+    all_models_for_provider_with_images(provider, statuses, custom_models, false)
+}
+
+pub fn all_models_for_provider_with_images(
+    provider: &str,
+    statuses: &HashMap<String, ProviderStatus>,
+    custom_models: Option<&[String]>,
+    include_images: bool,
+) -> Vec<ModelInfo> {
     let detected = statuses
         .get(provider)
         .map(|st| st.models.as_slice())
@@ -742,6 +1061,37 @@ pub fn all_models_for_provider(
         }
     }
 
+    if include_images {
+        for eng in image_engines(statuses)
+            .into_iter()
+            .filter(|e| e.provider == provider)
+        {
+            let id = format!("image:{}", eng.id);
+            if !by_id.contains_key(&id) {
+                ordered_ids.push(id.clone());
+                let label = if eng.hint.is_empty() {
+                    format!("{} · {}", eng.label, eng.via)
+                } else {
+                    format!("{} · {} ({})", eng.label, eng.via, eng.hint)
+                };
+                by_id.insert(
+                    id.clone(),
+                    ModelInfo {
+                        id,
+                        label,
+                        group: Some("__images__".to_owned()),
+                        efforts: Some(Vec::new()),
+                        effort_models: HashMap::new(),
+                        speed_tiers: Vec::new(),
+                        legacy: Some(false),
+                        image: Some(true),
+                        image_engine: Some(eng.id),
+                    },
+                );
+            }
+        }
+    }
+
     ordered_ids
         .into_iter()
         .filter_map(|id| by_id.remove(&id))
@@ -796,37 +1146,95 @@ pub fn default_visible_model(
         .or(preferred)
 }
 
+pub fn provider_features(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "claude" => &[
+            "Live-Nachrichten während des Laufs",
+            "Sitzungen fortsetzen & forken",
+            "Ultracode & Multi-Agenten",
+            "MCP-Server & Plugins",
+            "Plan-, Edit- & Auto-Berechtigungen",
+            "Budget-Limit & Git-Worktrees",
+        ],
+        "codex" => &[
+            "Nativer Git-Review (/review)",
+            "Sandbox & Genehmigungs-Richtlinien",
+            "GPT Image Bildgenerierung",
+            "Priority-Speed & Effort-Stufen",
+            "JSON-Schema & Profile",
+            "Sitzungen fortsetzen",
+        ],
+        "antigravity" => &[
+            "Swarm & Subagenten-Orchestrierung",
+            "Nano Banana Bildgenerierung",
+            "Plan-, Ask-, Auto- & Turbo-Modi",
+            "Sandbox-Terminal & Projekte",
+            "MCP-Server & Agenten",
+            "Sitzungen fortsetzen",
+        ],
+        "kimi" => &[
+            "Plan-, Auto- & Full-Access-Modi",
+            "Denktiefe (Low / High / Max)",
+            "Sitzungen fortsetzen",
+            "Diagnose & Anbieter-Liste",
+        ],
+        "opencode" => &[
+            "Viele freie & gehostete Modelle",
+            "Sitzungen fortsetzen",
+            "Flexible CLI-Optionen",
+        ],
+        "acp" => &[
+            "Agent Client Protocol (JSON-RPC)",
+            "12 Vorlagen & eigene Agenten",
+            "Readonly- & Freigegeben-Modus",
+        ],
+        _ => &[],
+    }
+}
+
 pub fn cli_commands(provider: &str) -> &'static [CliCommandMeta] {
     match provider {
         "claude" => &[
             CliCommandMeta {
                 id: "mcp",
                 label: "MCP-Server",
+                hint: "Konfigurierte MCP-Server anzeigen",
+                icon: "plug",
                 args: &["mcp", "list"],
             },
             CliCommandMeta {
                 id: "plugins",
                 label: "Plugins",
+                hint: "Installierte Claude-Plugins auflisten",
+                icon: "package",
                 args: &["plugin", "list"],
             },
             CliCommandMeta {
                 id: "agents",
                 label: "Agenten",
+                hint: "Verfügbare Subagenten anzeigen",
+                icon: "bot",
                 args: &["agents"],
             },
             CliCommandMeta {
                 id: "auth",
                 label: "Anmeldung",
+                hint: "Anmeldestatus prüfen",
+                icon: "key-round",
                 args: &["auth", "status"],
             },
             CliCommandMeta {
                 id: "doctor",
                 label: "Diagnose",
+                hint: "Umgebung und Installation prüfen",
+                icon: "wrench",
                 args: &["doctor"],
             },
             CliCommandMeta {
                 id: "version",
                 label: "Version",
+                hint: "CLI-Version ausgeben",
+                icon: "info",
                 args: &["--version"],
             },
         ],
@@ -834,21 +1242,29 @@ pub fn cli_commands(provider: &str) -> &'static [CliCommandMeta] {
             CliCommandMeta {
                 id: "mcp",
                 label: "MCP-Server",
+                hint: "Konfigurierte MCP-Server anzeigen",
+                icon: "plug",
                 args: &["mcp", "list"],
             },
             CliCommandMeta {
                 id: "login",
                 label: "Anmeldung",
+                hint: "ChatGPT-/API-Anmeldestatus prüfen",
+                icon: "key-round",
                 args: &["login", "status"],
             },
             CliCommandMeta {
                 id: "doctor",
                 label: "Diagnose",
+                hint: "Codex-Umgebung prüfen",
+                icon: "wrench",
                 args: &["doctor"],
             },
             CliCommandMeta {
                 id: "version",
                 label: "Version",
+                hint: "CLI-Version ausgeben",
+                icon: "info",
                 args: &["--version"],
             },
         ],
@@ -856,21 +1272,29 @@ pub fn cli_commands(provider: &str) -> &'static [CliCommandMeta] {
             CliCommandMeta {
                 id: "models",
                 label: "Modelle",
+                hint: "Verfügbare Modelle abfragen",
+                icon: "cpu",
                 args: &["models"],
             },
             CliCommandMeta {
                 id: "agents",
                 label: "Agenten",
+                hint: "Konfigurierte Agenten anzeigen",
+                icon: "bot",
                 args: &["agents"],
             },
             CliCommandMeta {
                 id: "mcp",
                 label: "MCP-Server",
+                hint: "Konfigurierte MCP-Server anzeigen",
+                icon: "plug",
                 args: &["mcp", "list"],
             },
             CliCommandMeta {
                 id: "version",
                 label: "Version",
+                hint: "CLI-Version ausgeben",
+                icon: "info",
                 args: &["--version"],
             },
         ],
@@ -878,21 +1302,29 @@ pub fn cli_commands(provider: &str) -> &'static [CliCommandMeta] {
             CliCommandMeta {
                 id: "models",
                 label: "Modelle",
+                hint: "Konfigurierte Anbieter und Modelle",
+                icon: "cpu",
                 args: &["provider", "list"],
             },
             CliCommandMeta {
                 id: "sessions",
                 label: "Sitzungen",
+                hint: "Gespeicherte Kimi-Sitzungen",
+                icon: "history",
                 args: &["session", "list"],
             },
             CliCommandMeta {
                 id: "doctor",
                 label: "Diagnose",
+                hint: "Kimi-CLI-Umgebung prüfen",
+                icon: "wrench",
                 args: &["doctor"],
             },
             CliCommandMeta {
                 id: "version",
                 label: "Version",
+                hint: "CLI-Version ausgeben",
+                icon: "info",
                 args: &["--version"],
             },
         ],
@@ -900,16 +1332,22 @@ pub fn cli_commands(provider: &str) -> &'static [CliCommandMeta] {
             CliCommandMeta {
                 id: "models",
                 label: "Modelle",
+                hint: "Verfügbare Modelle abfragen",
+                icon: "cpu",
                 args: &["models"],
             },
             CliCommandMeta {
                 id: "auth",
                 label: "Anmeldung",
+                hint: "Angemeldete Anbieter auflisten",
+                icon: "key-round",
                 args: &["auth", "list"],
             },
             CliCommandMeta {
                 id: "version",
                 label: "Version",
+                hint: "CLI-Version ausgeben",
+                icon: "info",
                 args: &["--version"],
             },
         ],

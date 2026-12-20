@@ -2,7 +2,8 @@
 // Ein Absturz des Servers betrifft nur dieses Modell – die Electron-App läuft weiter.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
-import { existsSync, readFileSync, writeFileSync, promises as fsp } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, promises as fsp } from 'node:fs';
+import { dirname } from 'node:path';
 import type { Backend, Capability, ModelDescriptor, RuntimeDetection } from '../../shared/models';
 import type { ChatHandle, LoadedHandle, LoadOptions, Memory, RuntimeAdapter } from './adapter';
 
@@ -19,7 +20,11 @@ function readPids(): number[] {
   try { return JSON.parse(readFileSync(pidFile, 'utf8')) as number[]; } catch { return []; }
 }
 function writePids(list: number[]): void {
-  if (pidFile) writeFileSync(pidFile, JSON.stringify(list));
+  if (!pidFile) return;
+  try {
+    mkdirSync(dirname(pidFile), { recursive: true });
+    writeFileSync(pidFile, JSON.stringify(list));
+  } catch { /* ignore when data root is read-only */ }
 }
 function trackPid(pid: number): void { writePids([...new Set([...readPids(), pid])]); }
 function untrackPid(pid: number): void { writePids(readPids().filter((p) => p !== pid)); }

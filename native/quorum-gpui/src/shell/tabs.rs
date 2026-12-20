@@ -1,12 +1,14 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
-use crate::state::store::Route;
+use crate::state::catalog::provider_meta;
+use crate::state::store::{Route, short_path};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::motion::pulsing_dot;
+use crate::ui::motion::{backdrop_in, pop_in, pulsing_dot};
 use crate::ui::primitives::{
-    btn_ghost, icon_btn, icon_btn_danger, icon_for_btn, icon_for_danger_btn, simple_tooltip,
+    badge, btn, btn_danger, btn_ghost, icon_btn, icon_btn_danger, icon_for_btn,
+    icon_for_danger_btn, island_float, simple_tooltip,
 };
 use gpui::{
     AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, div, prelude::*,
@@ -201,13 +203,19 @@ pub fn render_process_bar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         .flex_shrink_0()
         .child(
             div()
+                .id("proc-bar-open-modal")
                 .flex()
                 .items_center()
                 .gap(em(8.0))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .on_click(cx.listener(|this, _ev, _win, cx| {
+                    this.open_process_modal(cx);
+                }))
                 .child(pulsing_dot("proc-bar-dot", theme.accent, em(7.0)))
                 .child(div().text_size(em(11.5)).text_color(theme.muted).child(
                     SharedString::from(format!(
-                        "{} aktive Antwort(en) laufen",
+                        "{} aktive Antwort(en) laufen · Details",
                         app.store.runs.len()
                     )),
                 )),
@@ -266,4 +274,239 @@ pub fn render_process_bar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                 }),
         )
         .into_any_element()
+}
+
+pub fn render_process_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    if !app.process_modal_open {
+        return div().into_any_element();
+    }
+    let theme = &app.theme;
+    let lang = app.lang;
+
+    let mut rows: Vec<(String, String, String, Option<u64>, String)> = Vec::new();
+    for run in app.store.runs.values() {
+        let sess = app
+            .store
+            .data
+            .sessions
+            .iter()
+            .find(|s| s.id == run.session_id);
+        let title = sess
+            .map(|s| s.title.clone())
+            .unwrap_or_else(|| "Chat".to_owned());
+        let cwd = sess.map(|s| s.cwd.clone()).unwrap_or_default();
+        let pid = app.process_status_list.iter().find_map(|p| {
+            let match_id = p["runId"].as_str() == Some(run.run_id.as_str())
+                || p["chatId"].as_str() == Some(run.session_id.as_str());
+            match_id.then(|| p["pid"].as_u64()).flatten()
+        });
+        rows.push((
+            run.run_id.clone(),
+            run.session_id.clone(),
+            format!("{} · {title}", provider_meta(&run.provider).name),
+            pid,
+            cwd,
+        ));
+    }
+
+    backdrop_in(
+        "proc-modal-bg",
+        div()
+            .id("proc-modal-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(with_alpha(theme.base, 0.55))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(em(20.0))
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.process_modal_open = false;
+                cx.notify();
+            }))
+            .child(pop_in(
+                "proc-modal-card",
+                island_float(theme)
+                    .id("proc-modal-inner")
+                    .w(em(560.0))
+                    .max_w(gpui::relative(0.92))
+                    .max_h(gpui::relative(0.80))
+                    .rounded(theme.radius)
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .on_click(|_ev, _win, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .px(em(16.0))
+                            .py(em(12.0))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(em(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(8.0))
+                                    .child(icon("activity", 15.0, theme.accent))
+                                    .child(
+                                        div()
+                                            .text_size(em(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(tr(lang, "Laufende Chat-Prozesse")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(6.0))
+                                    .child(
+                                        btn(theme)
+                                            .id("proc-modal-refresh")
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.refresh_process_status(cx);
+                                            }))
+                                            .child(icon("refresh-cw", 12.0, theme.muted))
+                                            .child(tr(lang, "Aktualisieren")),
+                                    )
+                                    .when(!rows.is_empty(), |r| {
+                                        r.child(
+                                            btn_danger(theme)
+                                                .id("proc-modal-stop-all")
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    this.stop_all_chat_processes(cx);
+                                                }))
+                                                .child(icon("square", 11.5, theme.bad))
+                                                .child("Alle stoppen"),
+                                        )
+                                    })
+                                    .child(
+                                        icon_btn(theme, 26.0)
+                                            .id("proc-modal-close")
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.process_modal_open = false;
+                                                cx.notify();
+                                            }))
+                                            .child(icon_for_btn("x", 14.0, theme)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("proc-modal-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(em(14.0))
+                            .flex()
+                            .flex_col()
+                            .gap(em(8.0))
+                            .when(rows.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .p(em(16.0))
+                                        .text_size(em(12.5))
+                                        .text_color(theme.subtle)
+                                        .child("Derzeit laufen keine aktiven Chat-Prozesse."),
+                                )
+                            })
+                            .children(rows.into_iter().map(|(rid, sid, label, pid, cwd)| {
+                                let sid_jump = sid.clone();
+                                let rid_stop = rid.clone();
+                                div()
+                                    .p(em(10.0))
+                                    .rounded(theme.radius_sm)
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(em(10.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(2.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(em(6.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(em(12.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(theme.text)
+                                                            .truncate()
+                                                            .child(SharedString::from(label)),
+                                                    )
+                                                    .when_some(pid, |r, p| {
+                                                        r.child(badge(
+                                                            theme,
+                                                            format!("PID {p}"),
+                                                            theme.subtle,
+                                                            theme.overlay,
+                                                        ))
+                                                    }),
+                                            )
+                                            .when(!cwd.is_empty(), |c| {
+                                                c.child(
+                                                    div()
+                                                        .font_family("JetBrains Mono")
+                                                        .text_size(em(10.5))
+                                                        .text_color(theme.subtle)
+                                                        .truncate()
+                                                        .child(SharedString::from(short_path(
+                                                            &cwd,
+                                                        ))),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(5.0))
+                                            .child(
+                                                btn(theme)
+                                                    .id(SharedString::from(format!("pm-go-{rid}")))
+                                                    .px(em(8.0))
+                                                    .py(em(3.5))
+                                                    .text_size(em(11.5))
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            this.process_modal_open = false;
+                                                            this.select_chat(&sid_jump, true, cx);
+                                                        },
+                                                    ))
+                                                    .child("Öffnen"),
+                                            )
+                                            .child(
+                                                btn_danger(theme)
+                                                    .id(SharedString::from(format!("pm-st-{rid}")))
+                                                    .px(em(8.0))
+                                                    .py(em(3.5))
+                                                    .text_size(em(11.5))
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            this.stop_run(&rid_stop, cx);
+                                                            this.refresh_process_status(cx);
+                                                        },
+                                                    ))
+                                                    .child("Stoppen"),
+                                            ),
+                                    )
+                            })),
+                    ),
+            )),
+    )
+    .into_any_element()
 }

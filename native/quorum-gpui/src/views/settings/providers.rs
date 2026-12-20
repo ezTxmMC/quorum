@@ -1,10 +1,13 @@
+use super::provider_api_acp::{render_acp_agents_section, render_api_connections_section};
+use super::provider_local_ollama::{render_local_runtime_section, render_ollama_manage_section};
+use super::provider_sandbox::render_host_install_and_sandbox_section;
 use super::{field_caption, inline_toggle, tab_header};
 use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::catalog::{
-    all_models_for_provider, apply_mode_patch, canonical_model, current_mode_id,
-    default_options_for_provider, effort_label, model_display_label, model_efforts,
-    modes_for_provider, ordered_providers, provider_meta,
+    all_models_for_provider, all_models_for_provider_with_images, apply_mode_patch,
+    canonical_model, current_mode_id, default_options_for_provider, effort_label, is_model_hidden,
+    model_display_label, model_efforts, modes_for_provider, ordered_providers, provider_meta,
 };
 use crate::state::models::ProviderOptions;
 use crate::theme::{Theme, em, with_alpha};
@@ -21,6 +24,18 @@ pub(super) fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>)
     let lang = app.lang;
     let order = ordered_providers(&app.store.data.settings.provider_order);
     let disabled = &app.store.data.settings.disabled_providers;
+    let enabled_cnt = order
+        .iter()
+        .filter(|&&p| !disabled.iter().any(|d| d == p))
+        .count();
+    let ready_cnt = order
+        .iter()
+        .filter(|&&p| {
+            !disabled.iter().any(|d| d == p)
+                && app.store.statuses.get(p).is_some_and(|s| s.installed)
+        })
+        .count();
+    let has_custom_order = !app.store.data.settings.provider_order.is_empty();
 
     div()
         .flex()
@@ -41,22 +56,53 @@ pub(super) fn render_providers_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>)
                     ),
                 ))
                 .child(
-                    btn(theme)
-                        .id("set-prov-redetect")
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            this.detect_providers(cx);
-                        }))
-                        .child(if app.providers_detecting > 0 {
-                            spinning_icon("prov-refresh-spin", "refresh-cw", 13.0, theme.muted)
-                                .into_any_element()
-                        } else {
-                            icon("refresh-cw", 13.0, theme.muted)
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(6.0))
+                        .child(badge(
+                            theme,
+                            format!("{ready_cnt}/{enabled_cnt} aktiv"),
+                            theme.accent,
+                            theme.accent_soft,
+                        ))
+                        .when(has_custom_order, |row| {
+                            row.child(
+                                btn_ghost(theme)
+                                    .id("set-prov-reset-order")
+                                    .px(em(8.0))
+                                    .py(em(4.0))
+                                    .text_size(em(11.5))
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.reset_provider_order(cx);
+                                    }))
+                                    .child(icon("rotate-ccw", 12.0, theme.muted))
+                                    .child("Reihenfolge zurücksetzen"),
+                            )
                         })
-                        .child(if app.providers_detecting > 0 {
-                            tr(lang, "Prüft …")
-                        } else {
-                            "Anbieter prüfen"
-                        }),
+                        .child(
+                            btn(theme)
+                                .id("set-prov-redetect")
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.detect_providers_force(cx);
+                                }))
+                                .child(if app.providers_detecting > 0 {
+                                    spinning_icon(
+                                        "prov-refresh-spin",
+                                        "refresh-cw",
+                                        13.0,
+                                        theme.muted,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    icon("refresh-cw", 13.0, theme.muted)
+                                })
+                                .child(if app.providers_detecting > 0 {
+                                    tr(lang, "Prüft …")
+                                } else {
+                                    "Anbieter prüfen"
+                                }),
+                        ),
                 ),
         )
         .children(order.iter().enumerate().map(|(idx, &pid)| {
@@ -243,6 +289,7 @@ fn render_provider_card(
                                         .retain(|d| d != &pid_def);
                                     this.store.data.settings.default_provider = pid_def.clone();
                                     this.store.mark_settings_dirty();
+                                    this.detect_single_provider(&pid_def, true, cx);
                                     cx.notify();
                                 }))
                                 .child("Standard"),
@@ -332,6 +379,11 @@ fn render_provider_config_body(
     let show_older = settings.show_older_models.unwrap_or(false);
     let hidden = settings.hidden_models.get(pid);
 
+    let selected_model_canon = opts
+        .model
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .map(|m| canonical_model(pid, m));
     let models: Vec<_> = all_models_for_provider(
         pid,
         &app.store.statuses,
@@ -339,18 +391,16 @@ fn render_provider_config_body(
     )
     .into_iter()
     .filter(|m| m.image_engine.is_none())
-    .filter(|m| show_older || !m.legacy.unwrap_or(false))
     .filter(|m| {
         let canon = canonical_model(pid, &m.id);
-        !hidden.is_some_and(|list| list.iter().any(|h| h == &m.id || h == &canon))
+        let is_selected = selected_model_canon.as_deref() == Some(canon.as_str());
+        if is_selected {
+            return true;
+        }
+        (show_older || !m.legacy.unwrap_or(false))
+            && !hidden.is_some_and(|list| list.iter().any(|h| h == &m.id || h == &canon))
     })
     .collect();
-
-    let selected_model_canon = opts
-        .model
-        .as_deref()
-        .filter(|m| !m.trim().is_empty())
-        .map(|m| canonical_model(pid, m));
     let active_model_info = selected_model_canon
         .as_deref()
         .and_then(|cid| {
@@ -369,8 +419,14 @@ fn render_provider_config_body(
     let text_only = matches!(pid, "ollama" | "local" | "api");
     let is_cli_provider = matches!(
         pid,
-        "claude" | "codex" | "antigravity" | "kimi" | "opencode" | "acp"
+        "claude" | "codex" | "antigravity" | "kimi" | "opencode"
     );
+    let status_err = app
+        .store
+        .statuses
+        .get(pid)
+        .and_then(|s| s.error.clone())
+        .filter(|e| !e.trim().is_empty());
     let active_chat_mode = opts.chat_mode.as_deref().unwrap_or("coding");
     let ultracode_on = opts.ultracode.unwrap_or(false);
 
@@ -388,6 +444,20 @@ fn render_provider_config_body(
         .flex()
         .flex_col()
         .gap(em(14.0))
+        .when_some(status_err, |col, err| {
+            col.child(
+                div()
+                    .px(em(10.0))
+                    .py(em(7.0))
+                    .rounded(theme.radius_sm)
+                    .bg(theme.bad_soft)
+                    .border_1()
+                    .border_color(with_alpha(theme.bad, 0.35))
+                    .text_size(em(11.5))
+                    .text_color(theme.bad)
+                    .child(SharedString::from(err)),
+            )
+        })
         .when(!models.is_empty(), |col| {
             col.child(
                 div()
@@ -421,7 +491,7 @@ fn render_provider_config_body(
                                     },
                                 )),
                             )
-                            .children(models.iter().take(16).map(|m| {
+                            .children(models.iter().map(|m| {
                                 let canon = canonical_model(pid, &m.id);
                                 let selected = selected_model_canon.as_deref()
                                     == Some(canon.as_str());
@@ -688,6 +758,7 @@ fn render_provider_config_body(
                 .child(app.provider_system_prompt_input.clone()),
         )
         .when(is_cli_provider, |col| {
+            let pid_pick = pid.to_owned();
             col.child(
                 div()
                     .w_full()
@@ -708,7 +779,20 @@ fn render_provider_config_body(
                                 theme,
                                 tr(lang, "Benutzerdefinierter Binary-Pfad"),
                             ))
-                            .child(app.provider_binary_input.clone()),
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(em(6.0))
+                                    .child(div().flex_1().child(app.provider_binary_input.clone()))
+                                    .child(
+                                        btn(theme)
+                                            .id(SharedString::from(format!("pcfg-pick-bin-{pid}")))
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.pick_provider_binary(&pid_pick, cx);
+                                            }))
+                                            .child(icon("folder", 12.5, theme.muted)),
+                                    ),
+                            ),
                     ),
             )
         })
@@ -733,10 +817,37 @@ fn render_provider_config_body(
                                 theme,
                                 tr(lang, "Benutzerdefinierter Binary-Pfad"),
                             ))
-                            .child(app.provider_binary_input.clone()),
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(em(6.0))
+                                    .child(div().flex_1().child(app.provider_binary_input.clone()))
+                                    .child(
+                                        btn(theme)
+                                            .id("pcfg-pick-bin-ollama")
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.pick_provider_binary("ollama", cx);
+                                            }))
+                                            .child(icon("folder", 12.5, theme.muted)),
+                                    ),
+                            ),
                     ),
             )
+            .child(render_ollama_manage_section(app, cx))
         })
+        .when(pid == "local", |col| {
+            col.child(render_local_runtime_section(app, cx))
+        })
+        .when(pid == "api", |col| {
+            col.child(render_api_connections_section(app, cx))
+        })
+        .when(pid == "acp", |col| {
+            col.child(render_acp_agents_section(app, cx))
+        })
+        .when_some(render_host_install_and_sandbox_section(app, pid, cx), |col, sec| {
+            col.child(sec)
+        })
+        .child(render_provider_model_catalog(app, pid, cx))
         .child(
             div()
                 .pt(em(2.0))
@@ -828,11 +939,24 @@ fn is_provider_customized(app: &QuorumApp, pid: &str) -> bool {
         return true;
     }
     if pid == "ollama"
-        && settings
+        && (settings
             .ollama
             .host
             .as_deref()
             .is_some_and(|h| !h.trim().is_empty())
+            || settings
+                .ollama
+                .binary
+                .as_deref()
+                .is_some_and(|b| !b.trim().is_empty()))
+    {
+        return true;
+    }
+    if pid == "local"
+        && settings
+            .llama_binary
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty())
     {
         return true;
     }
@@ -857,4 +981,220 @@ fn is_provider_customized(app: &QuorumApp, pid: &str) -> bool {
             .extra_args
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn render_provider_model_catalog(
+    app: &QuorumApp,
+    pid: &'static str,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = &app.theme;
+    let lang = app.lang;
+    let settings = &app.store.data.settings;
+    let custom_list = settings.custom_models.get(pid).cloned().unwrap_or_default();
+    let hidden_count = settings.hidden_models.get(pid).map_or(0, Vec::len);
+    let query = app
+        .provider_ui
+        .model_search
+        .read(cx)
+        .text()
+        .trim()
+        .to_lowercase();
+    let all = all_models_for_provider_with_images(
+        pid,
+        &app.store.statuses,
+        Some(custom_list.as_slice()),
+        true,
+    );
+    let filtered: Vec<_> = all
+        .into_iter()
+        .filter(|m| {
+            if query.is_empty() {
+                return true;
+            }
+            let lbl = model_display_label(m);
+            m.id.to_lowercase().contains(&query) || lbl.to_lowercase().contains(&query)
+        })
+        .collect();
+    let pid_unhide = pid.to_owned();
+    let pid_add_custom = pid.to_owned();
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(em(8.0))
+        .child(h_divider(theme))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(em(8.0))
+                .child(field_caption(
+                    theme,
+                    tr(lang, "Modellkatalog & eigene Modelle"),
+                ))
+                .when(hidden_count > 0, |row| {
+                    row.child(
+                        btn_ghost(theme)
+                            .id(SharedString::from(format!("pcfg-unhide-all-{pid}")))
+                            .px(em(7.0))
+                            .py(em(2.5))
+                            .text_size(em(11.0))
+                            .text_color(theme.accent)
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                this.unhide_all_models_for_provider(&pid_unhide, cx);
+                            }))
+                            .child(icon("eye", 11.5, theme.accent))
+                            .child(SharedString::from(format!(
+                                "Alle einblenden ({hidden_count})"
+                            ))),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(em(8.0))
+                .child(div().flex_1().child(app.provider_ui.model_search.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .gap(em(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(app.provider_ui.custom_model_input.clone()),
+                        )
+                        .child(
+                            btn(theme)
+                                .id(SharedString::from(format!("pcfg-add-custom-{pid}")))
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.add_custom_model_for_provider(&pid_add_custom, cx);
+                                }))
+                                .child(icon("plus", 12.0, theme.accent))
+                                .child("Hinzufügen"),
+                        ),
+                ),
+        )
+        .when(!filtered.is_empty(), |col| {
+            col.child(
+                div()
+                    .id(SharedString::from(format!("pcfg-catalog-scroll-{pid}")))
+                    .max_h(em(192.0))
+                    .overflow_y_scroll()
+                    .rounded(theme.radius_sm)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface)
+                    .p(em(4.0))
+                    .flex()
+                    .flex_col()
+                    .gap(em(2.0))
+                    .children(filtered.into_iter().enumerate().map(|(i, m)| {
+                        let hidden = is_model_hidden(pid, &m.id, &settings.hidden_models);
+                        let is_custom = custom_list.iter().any(|c| c == &m.id);
+                        let is_image = m.image.unwrap_or(false) || m.image_engine.is_some();
+                        let is_legacy = m.legacy.unwrap_or(false);
+                        let lbl = model_display_label(&m);
+                        let mid_hide = m.id.clone();
+                        let mid_rm = m.id.clone();
+                        let pid_h = pid.to_owned();
+                        let pid_r = pid.to_owned();
+                        div()
+                            .px(em(8.0))
+                            .py(em(4.5))
+                            .rounded(theme.radius_sm)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(em(8.0))
+                            .when(hidden, |d| d.opacity(0.55))
+                            .hover(|s| s.bg(theme.hover))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(em(11.5))
+                                            .text_color(theme.text)
+                                            .truncate()
+                                            .child(SharedString::from(lbl)),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(em(10.0))
+                                            .text_color(theme.subtle)
+                                            .truncate()
+                                            .child(SharedString::from(m.id.clone())),
+                                    )
+                                    .when(is_image, |r| {
+                                        r.child(badge(
+                                            theme,
+                                            "Bild",
+                                            theme.accent,
+                                            theme.accent_soft,
+                                        ))
+                                    })
+                                    .when(is_legacy, |r| {
+                                        r.child(badge(theme, "Älter", theme.subtle, theme.overlay))
+                                    })
+                                    .when(is_custom, |r| {
+                                        r.child(badge(theme, "Eigen", theme.ok, theme.ok_soft))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(4.0))
+                                    .child(
+                                        icon_btn(theme, 22.0)
+                                            .id(SharedString::from(format!("cat-hide-{pid}-{i}")))
+                                            .tooltip(simple_tooltip(
+                                                *theme,
+                                                if hidden {
+                                                    tr(lang, "Einblenden")
+                                                } else {
+                                                    tr(lang, "Ausblenden")
+                                                },
+                                                None,
+                                            ))
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.toggle_hide_model_setting(
+                                                    &pid_h, &mid_hide, cx,
+                                                );
+                                            }))
+                                            .child(icon(
+                                                if hidden { "eye" } else { "eye-off" },
+                                                11.5,
+                                                theme.muted,
+                                            )),
+                                    )
+                                    .when(is_custom, |r| {
+                                        r.child(
+                                            icon_btn(theme, 22.0)
+                                                .id(SharedString::from(format!("cat-rm-{pid}-{i}")))
+                                                .on_click(cx.listener(
+                                                    move |this, _ev, _win, cx| {
+                                                        this.remove_custom_model_for_provider(
+                                                            &pid_r, &mid_rm, cx,
+                                                        );
+                                                    },
+                                                ))
+                                                .child(icon("trash-2", 11.5, theme.bad)),
+                                        )
+                                    }),
+                            )
+                    })),
+            )
+        })
+        .into_any_element()
 }

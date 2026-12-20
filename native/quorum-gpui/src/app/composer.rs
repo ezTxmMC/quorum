@@ -1,11 +1,15 @@
 use super::QuorumApp;
 use crate::state::{
-    catalog::apply_mode_patch,
+    catalog::{
+        all_models_for_provider, apply_mode_patch, current_mode_id, enabled_providers,
+        model_display_label, model_efforts, provider_meta,
+    },
+    context::effective_chat_mode,
     models::Block,
-    store::{DockPanel, SettingsTab, ToastTone},
+    store::{DockPanel, SendRequestOptions, SettingsTab, ToastTone},
 };
 use gpui::{ClipboardItem, Context, Image, ImageFormat, KeyDownEvent, Window};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -30,7 +34,7 @@ pub struct AtMentionItem {
     pub hint: Option<String>,
 }
 
-pub fn builtin_slash_commands() -> [(&'static str, &'static str); 15] {
+pub fn builtin_slash_commands() -> [(&'static str, &'static str); 19] {
     [
         (
             "/goal",
@@ -38,22 +42,51 @@ pub fn builtin_slash_commands() -> [(&'static str, &'static str); 15] {
         ),
         ("/agents", "Agenten- & Swarm-Dock umschalten (Ctrl+Shift+A)"),
         ("/swarm", "Swarm- & Agenten-Übersicht öffnen"),
-        ("/new", "Neuen Chat starten"),
-        ("/fork", "Aktiven Chat in neuem Tab duplizieren"),
+        ("/new", "Neuen Chat im selben Projekt starten"),
+        ("/duplicate", "Aktiven Chat in neuem Tab duplizieren"),
+        ("/fork", "CLI-Sitzung abzweigen (--fork-session)"),
+        ("/continue", "Letzte CLI-Sitzung im Ordner fortsetzen"),
+        ("/review", "Änderungen im Projekt prüfen (Codex / Review)"),
+        ("/provider", "Anbieter wechseln (z. B. /provider codex)"),
+        ("/model", "Modell wechseln oder Auswahl öffnen"),
+        ("/plan", "Plan-/Review-Modus umschalten"),
+        (
+            "/effort",
+            "Denktiefe setzen (auto | low | medium | high | max)",
+        ),
+        ("/compact", "Chat-Verlauf kompaktieren (optional: Fokus)"),
+        ("/diff", "Git-Änderungen im Dock anzeigen"),
         ("/copy", "Letzte KI-Antwort in die Zwischenablage kopieren"),
         ("/export", "Gesamten Chat als Markdown kopieren"),
         ("/zip", "Workspace als Sandbox-ZIP exportieren"),
-        ("/plan", "Plan-/Review-Modus aktivieren"),
-        ("/effort", "Effort setzen (low | medium | high | max)"),
-        ("/model", "Modellauswahl öffnen"),
-        ("/diff", "Git-Änderungen im Dock anzeigen"),
-        ("/compact", "Chat-Verlauf kompaktieren"),
         (
             "/settings",
             "Einstellungen öffnen (optional: chat | providers | usage)",
         ),
         ("/clear", "Eingabe und Anhänge leeren"),
     ]
+}
+
+fn is_no_arg_builtin(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "/new"
+            | "/duplicate"
+            | "/agents"
+            | "/swarm"
+            | "/copy"
+            | "/export"
+            | "/zip"
+            | "/plan"
+            | "/diff"
+            | "/clear"
+            | "/model"
+            | "/settings"
+            | "/compact"
+            | "/review"
+            | "/continue"
+            | "/fork"
+    )
 }
 
 impl QuorumApp {
@@ -73,21 +106,28 @@ impl QuorumApp {
                 });
             }
         }
-        for custom in &self.workspace_slash_cmds {
-            let full = if custom.starts_with('/') {
-                custom.clone()
-            } else {
-                format!("/{custom}")
-            };
-            if full.to_lowercase().starts_with(&needle) && !out.iter().any(|item| item.cmd == full)
-            {
-                out.push(SlashSuggestion {
-                    cmd: full,
-                    desc: "Projekt-Befehl".to_owned(),
-                });
+        let is_claude = self
+            .store
+            .active_session()
+            .is_some_and(|s| s.provider == "claude");
+        if is_claude {
+            for custom in &self.workspace_slash_cmds {
+                let full = if custom.starts_with('/') {
+                    custom.clone()
+                } else {
+                    format!("/{custom}")
+                };
+                if full.to_lowercase().starts_with(&needle)
+                    && !out.iter().any(|item| item.cmd == full)
+                {
+                    out.push(SlashSuggestion {
+                        cmd: full,
+                        desc: "Projekt-Befehl".to_owned(),
+                    });
+                }
             }
         }
-        out.truncate(10);
+        out.truncate(12);
         out
     }
 
@@ -264,10 +304,17 @@ impl QuorumApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let mods = event.keystroke.modifiers;
+        let key = event.keystroke.key.to_ascii_lowercase();
+        if mods.alt && !mods.control && !mods.platform && !mods.shift && key == "enter" {
+            let weak = cx.entity().downgrade();
+            window.defer(cx, move |_w, cx| {
+                let _ = weak.update(cx, |app, cx| app.submit_composer_force_queue(cx));
+            });
+            return true;
+        }
         if mods.control || mods.platform || mods.alt {
             return false;
         }
-        let key = event.keystroke.key.to_ascii_lowercase();
 
         if self.composer_slash_open {
             let suggestions = self.slash_suggestions(cx);
@@ -285,7 +332,23 @@ impl QuorumApp {
                         cx.notify();
                         return true;
                     }
-                    "tab" | "enter" if !mods.shift => {
+                    "enter" if !mods.shift => {
+                        let trimmed = value.trim();
+                        if is_no_arg_builtin(trimmed) {
+                            self.composer_slash_open = false;
+                            let weak = cx.entity().downgrade();
+                            window.defer(cx, move |_w, cx| {
+                                let _ = weak.update(cx, |app, cx| app.submit_composer(cx));
+                            });
+                            return true;
+                        }
+                        if let Some(chosen) = suggestions.get(self.composer_slash_idx) {
+                            let cmd = chosen.cmd.clone();
+                            self.apply_slash_suggestion_deferred(cmd, window, cx);
+                            return true;
+                        }
+                    }
+                    "tab" if !mods.shift => {
                         if let Some(chosen) = suggestions.get(self.composer_slash_idx) {
                             let cmd = chosen.cmd.clone();
                             self.apply_slash_suggestion_deferred(cmd, window, cx);
@@ -323,8 +386,9 @@ impl QuorumApp {
             }
         }
 
-        // Up/Down prompt history when on the first/last line and empty or already browsing history.
-        if !mods.shift && !self.prompt_history.is_empty() {
+        // Up/Down prompt history from active session's persisted user messages + session prompt_history.
+        let history = self.active_prompt_history();
+        if !mods.shift && !history.is_empty() {
             let on_first_line = !value[..cursor.min(value.len())].contains('\n');
             let on_last_line = !value[cursor.min(value.len())..].contains('\n');
             if key == "up"
@@ -334,17 +398,18 @@ impl QuorumApp {
                 let next_idx = match self.prompt_history_idx {
                     None => {
                         self.prompt_history_draft = value.to_owned();
-                        self.prompt_history.len() - 1
+                        history.len() - 1
                     }
                     Some(i) => i.saturating_sub(1),
                 };
                 self.prompt_history_idx = Some(next_idx);
-                if let Some(entry) = self.prompt_history.get(next_idx).cloned() {
+                if let Some(entry) = history.get(next_idx).cloned() {
+                    self.composer_has_text = !entry.trim().is_empty();
+                    self.composer_char_count = entry.chars().count();
                     let composer = self.composer.clone();
                     window.defer(cx, move |_w, cx| {
                         composer.update(cx, |i, cx| i.set_text(entry, cx));
                     });
-                    self.composer_has_text = true;
                     cx.notify();
                     return true;
                 }
@@ -353,14 +418,15 @@ impl QuorumApp {
                 && on_last_line
                 && let Some(cur_idx) = self.prompt_history_idx
             {
-                let replacement = if cur_idx + 1 < self.prompt_history.len() {
+                let replacement = if cur_idx + 1 < history.len() {
                     self.prompt_history_idx = Some(cur_idx + 1);
-                    self.prompt_history[cur_idx + 1].clone()
+                    history[cur_idx + 1].clone()
                 } else {
                     self.prompt_history_idx = None;
                     std::mem::take(&mut self.prompt_history_draft)
                 };
                 self.composer_has_text = !replacement.trim().is_empty();
+                self.composer_char_count = replacement.chars().count();
                 let composer = self.composer.clone();
                 window.defer(cx, move |_w, cx| {
                     composer.update(cx, |i, cx| i.set_text(replacement, cx));
@@ -373,14 +439,43 @@ impl QuorumApp {
         false
     }
 
+    fn active_prompt_history(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(sess) = self.store.active_session() {
+            for m in &sess.messages {
+                if m.role == "user" {
+                    let txt = extract_message_plain_text(m);
+                    if !txt.trim().is_empty()
+                        && out.last().map(String::as_str) != Some(txt.as_str())
+                    {
+                        out.push(txt);
+                    }
+                }
+            }
+        }
+        for item in &self.prompt_history {
+            if !item.trim().is_empty() && out.last().map(String::as_str) != Some(item.as_str()) {
+                out.push(item.clone());
+            }
+        }
+        out
+    }
+
     pub fn apply_slash_suggestion(&mut self, cmd: String, cx: &mut Context<Self>) {
         self.composer_slash_open = false;
         self.composer_slash_idx = 0;
-        let next = if cmd == "/effort" || cmd == "/goal" {
-            format!("{cmd} ")
-        } else {
-            cmd
-        };
+        let needs_space = matches!(
+            cmd.as_str(),
+            "/effort"
+                | "/goal"
+                | "/provider"
+                | "/model"
+                | "/compact"
+                | "/continue"
+                | "/fork"
+                | "/review"
+        );
+        let next = if needs_space { format!("{cmd} ") } else { cmd };
         self.composer_has_text = !next.trim().is_empty();
         self.composer_char_count = next.chars().count();
         self.composer.update(cx, |i, cx| i.set_text(next, cx));
@@ -540,15 +635,183 @@ impl QuorumApp {
                 Some(true)
             }
             "/new" => {
-                self.new_chat(None, None, cx);
+                let (cwd, prov) = self
+                    .store
+                    .active_session()
+                    .map(|s| {
+                        (
+                            (!s.cwd.is_empty()).then(|| s.cwd.clone()),
+                            Some(s.provider.clone()),
+                        )
+                    })
+                    .unwrap_or((None, None));
+                self.new_chat(cwd, prov, cx);
                 Some(true)
             }
             "/agents" | "/swarm" => {
                 self.toggle_dock(DockPanel::Agents, cx);
                 Some(true)
             }
-            "/fork" => {
+            "/duplicate" => {
                 self.duplicate_active_chat(cx);
+                Some(true)
+            }
+            "/fork" => {
+                let sid = self
+                    .store
+                    .active_session_id
+                    .clone()
+                    .unwrap_or_else(|| self.store.create_session(None, None));
+                let has_provider_sess = self
+                    .store
+                    .active_session()
+                    .is_some_and(|s| s.provider_sessions.contains_key(&s.provider));
+                if !has_provider_sess && rest_raw.is_empty() {
+                    self.duplicate_active_chat(cx);
+                    return Some(true);
+                }
+                let prompt = if rest_raw.is_empty() {
+                    "Fahre ab diesem Punkt in einem abgezweigten Verlauf fort.".to_owned()
+                } else {
+                    rest_raw.to_owned()
+                };
+                self.dispatch_prepared_send(
+                    &sid,
+                    SendRequestOptions {
+                        visible_text: format!("/fork {prompt}"),
+                        prompt_text: prompt,
+                        fork: true,
+                        lang_en: self.lang == crate::i18n::Lang::En,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                Some(true)
+            }
+            "/continue" => {
+                let sid = self
+                    .store
+                    .active_session_id
+                    .clone()
+                    .unwrap_or_else(|| self.store.create_session(None, None));
+                let prompt = if rest_raw.is_empty() {
+                    "Bitte fahre mit der letzten Sitzung fort.".to_owned()
+                } else {
+                    rest_raw.to_owned()
+                };
+                self.dispatch_prepared_send(
+                    &sid,
+                    SendRequestOptions {
+                        visible_text: if rest_raw.is_empty() {
+                            "/continue".to_owned()
+                        } else {
+                            format!("/continue {rest_raw}")
+                        },
+                        prompt_text: prompt,
+                        continue_last: true,
+                        lang_en: self.lang == crate::i18n::Lang::En,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                Some(true)
+            }
+            "/review" => {
+                let sid = self
+                    .store
+                    .active_session_id
+                    .clone()
+                    .unwrap_or_else(|| self.store.create_session(None, None));
+                let is_codex = self
+                    .store
+                    .active_session()
+                    .is_some_and(|s| s.provider == "codex");
+                let review_payload = if is_codex {
+                    let mut tokens = rest_raw.split_whitespace();
+                    match tokens.next() {
+                        Some("base") => {
+                            let branch = tokens.next().unwrap_or("main");
+                            Some(json!({ "target": "base", "branch": branch }))
+                        }
+                        Some("commit") => {
+                            let sha = tokens.next().unwrap_or("HEAD");
+                            Some(json!({ "target": "commit", "sha": sha }))
+                        }
+                        _ => Some(json!({ "target": "uncommitted" })),
+                    }
+                } else {
+                    None
+                };
+                let prompt = if rest_raw.is_empty() {
+                    "Führe ein gründliches Code-Review der aktuellen Änderungen (git diff) durch und nenne Bugs, Risiken und Verbesserungsvorschläge.".to_owned()
+                } else {
+                    format!("Führe ein Code-Review durch: {rest_raw}")
+                };
+                self.dispatch_prepared_send(
+                    &sid,
+                    SendRequestOptions {
+                        visible_text: if rest_raw.is_empty() {
+                            "/review".to_owned()
+                        } else {
+                            format!("/review {rest_raw}")
+                        },
+                        prompt_text: prompt,
+                        review: review_payload,
+                        lang_en: self.lang == crate::i18n::Lang::En,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                Some(true)
+            }
+            "/provider" => {
+                if rest_raw.is_empty() {
+                    self.set_toast_tone(
+                        "Nutzung: /provider claude | codex | antigravity | opencode | kimi | ollama | local | api | acp",
+                        ToastTone::Info,
+                        cx,
+                    );
+                    return Some(true);
+                }
+                let q = rest_raw.to_ascii_lowercase();
+                let matched = enabled_providers(
+                    &self.store.data.settings.provider_order,
+                    &self.store.data.settings.disabled_providers,
+                )
+                .into_iter()
+                .find(|pid| {
+                    pid.eq_ignore_ascii_case(&q)
+                        || provider_meta(pid).name.to_ascii_lowercase().contains(&q)
+                });
+                if let Some(pid) = matched {
+                    let custom = self
+                        .store
+                        .data
+                        .settings
+                        .custom_models
+                        .get(pid)
+                        .map(Vec::as_slice);
+                    let default_m = crate::state::catalog::default_visible_model(
+                        pid,
+                        &self.store.statuses,
+                        custom,
+                        &self.store.data.settings.hidden_models,
+                        self.store.data.settings.show_older_models.unwrap_or(false),
+                    )
+                    .unwrap_or_default();
+                    self.pick_model(pid.to_owned(), default_m, cx);
+                    self.set_toast_tone(
+                        format!("Anbieter gewechselt: {}", provider_meta(pid).name),
+                        ToastTone::Ok,
+                        cx,
+                    );
+                } else {
+                    self.set_toast_tone(
+                        format!("Unbekannter oder deaktivierter Anbieter: {rest_raw}"),
+                        ToastTone::Warn,
+                        cx,
+                    );
+                }
                 Some(true)
             }
             "/copy" => {
@@ -564,7 +827,61 @@ impl QuorumApp {
                 Some(true)
             }
             "/model" => {
-                self.open_model_picker_state(cx);
+                if rest_raw.is_empty() {
+                    self.open_model_picker_state(cx);
+                    return Some(true);
+                }
+                let q = rest_raw.to_ascii_lowercase();
+                let active_prov = self
+                    .store
+                    .active_session()
+                    .map(|s| s.provider.clone())
+                    .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
+                let mut search_order = vec![active_prov.clone()];
+                for pid in enabled_providers(
+                    &self.store.data.settings.provider_order,
+                    &self.store.data.settings.disabled_providers,
+                ) {
+                    if pid != active_prov {
+                        search_order.push(pid.to_owned());
+                    }
+                }
+                let mut found: Option<(String, String, String)> = None;
+                for pid in search_order {
+                    let custom = self
+                        .store
+                        .data
+                        .settings
+                        .custom_models
+                        .get(&pid)
+                        .map(Vec::as_slice);
+                    for m in all_models_for_provider(&pid, &self.store.statuses, custom) {
+                        let lbl = model_display_label(&m);
+                        if m.id.to_ascii_lowercase().contains(&q)
+                            || lbl.to_ascii_lowercase().contains(&q)
+                        {
+                            found = Some((pid.clone(), m.id, lbl));
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                if let Some((pid, mid, lbl)) = found {
+                    self.pick_model(pid.clone(), mid, cx);
+                    self.set_toast_tone(
+                        format!("Modell gewählt: {} · {lbl}", provider_meta(&pid).name),
+                        ToastTone::Ok,
+                        cx,
+                    );
+                } else {
+                    self.set_toast_tone(
+                        format!("Kein Modell passend zu „{rest_raw}“ gefunden."),
+                        ToastTone::Warn,
+                        cx,
+                    );
+                }
                 Some(true)
             }
             "/settings" => {
@@ -581,33 +898,94 @@ impl QuorumApp {
                 Some(true)
             }
             "/plan" => {
-                if let Some(prov) = self.store.active_session().map(|s| s.provider.clone()) {
-                    let target = if prov == "antigravity" {
+                if let Some((prov, opts)) = self
+                    .store
+                    .active_session()
+                    .map(|s| (s.provider.clone(), s.options.clone()))
+                {
+                    let cur = current_mode_id(&prov, &opts);
+                    let plan_id = if prov == "antigravity" {
                         "review"
                     } else {
                         "plan"
                     };
-                    self.store.update_active_options(|opts| {
-                        apply_mode_patch(&prov, target, opts);
+                    let leaving_plan = cur == plan_id;
+                    let target = if leaving_plan {
+                        match prov.as_str() {
+                            "claude" => "edits",
+                            "codex" => "auto",
+                            "antigravity" => "allow-commands",
+                            _ => "allow",
+                        }
+                    } else {
+                        plan_id
+                    };
+                    self.store.update_active_options(|o| {
+                        apply_mode_patch(&prov, target, o);
                     });
-                    self.set_toast_tone("Plan-Modus aktiviert.", ToastTone::Ok, cx);
+                    self.set_toast_tone(
+                        if leaving_plan {
+                            "Plan-Modus beendet."
+                        } else {
+                            "Plan-Modus aktiviert."
+                        },
+                        ToastTone::Ok,
+                        cx,
+                    );
                 }
                 Some(true)
             }
             "/effort" => {
                 if arg.is_empty() {
                     self.set_toast_tone(
-                        "Nutzung: /effort low | medium | high | max",
+                        "Nutzung: /effort auto | low | medium | high | max",
                         ToastTone::Info,
                         cx,
                     );
                     return Some(true);
                 }
-                let next = arg.to_owned();
+                let val = arg.to_ascii_lowercase();
+                if val == "auto" || val == "default" || val == "reset" {
+                    self.store.update_active_options(|opts| {
+                        opts.effort = None;
+                    });
+                    self.set_toast_tone("Effort auf Auto gesetzt.", ToastTone::Ok, cx);
+                    return Some(true);
+                }
+                let allowed = self
+                    .store
+                    .active_session()
+                    .map(|s| {
+                        let custom = self
+                            .store
+                            .data
+                            .settings
+                            .custom_models
+                            .get(&s.provider)
+                            .map(Vec::as_slice);
+                        let info = s.options.model.as_deref().and_then(|mid| {
+                            all_models_for_provider(&s.provider, &self.store.statuses, custom)
+                                .into_iter()
+                                .find(|m| m.id == mid)
+                        });
+                        model_efforts(&s.provider, info.as_ref())
+                    })
+                    .unwrap_or_default();
+                if !allowed.is_empty() && !allowed.iter().any(|e| e.eq_ignore_ascii_case(&val)) {
+                    self.set_toast_tone(
+                        format!(
+                            "Erlaubte Stufen für dieses Modell: auto | {}",
+                            allowed.join(" | ")
+                        ),
+                        ToastTone::Warn,
+                        cx,
+                    );
+                    return Some(true);
+                }
                 self.store.update_active_options(|opts| {
-                    opts.effort = Some(next);
+                    opts.effort = Some(val.clone());
                 });
-                self.set_toast_tone(format!("Effort gesetzt: {arg}"), ToastTone::Ok, cx);
+                self.set_toast_tone(format!("Effort gesetzt: {val}"), ToastTone::Ok, cx);
                 Some(true)
             }
             "/diff" => {
@@ -615,7 +993,10 @@ impl QuorumApp {
                 Some(true)
             }
             "/compact" => {
-                self.compact_active_chat(cx);
+                if let Some(sid) = self.store.active_session_id.clone() {
+                    let focus = (!rest_raw.is_empty()).then(|| rest_raw.to_owned());
+                    let _ = self.compact_chat_with_focus(&sid, focus, true, cx);
+                }
                 Some(true)
             }
             "/clear" => {
@@ -652,7 +1033,7 @@ impl QuorumApp {
             return;
         }
         self.ensure_session_hydrated_sync(session_id);
-        let prompt = {
+        let (prompt, images, attachments, files) = {
             let Some(session) = self
                 .store
                 .data
@@ -671,17 +1052,35 @@ impl QuorumApp {
             let Some(u_idx) = user_pos else {
                 return;
             };
-            let prompt_text = extract_message_plain_text(&session.messages[u_idx]);
-            if prompt_text.is_empty() {
+            let u_msg = session.messages[u_idx].clone();
+            let prompt_text = extract_message_plain_text(&u_msg);
+            if prompt_text.is_empty()
+                && u_msg.images.is_empty()
+                && u_msg.attachments.is_empty()
+                && u_msg.files.is_empty()
+            {
                 return;
             }
             // Drop from the user message onward so prepare_send re-creates the turn cleanly.
             session.messages.truncate(u_idx);
             session.provider_sessions.clear();
-            prompt_text
+            (prompt_text, u_msg.images, u_msg.attachments, u_msg.files)
         };
+        let _ = effective_chat_mode;
         self.store.mark_session_dirty(session_id);
-        self.send_to_session(session_id, prompt, Vec::new(), cx);
+        self.dispatch_prepared_send(
+            session_id,
+            SendRequestOptions {
+                visible_text: prompt.clone(),
+                prompt_text: prompt,
+                images,
+                attachments,
+                files,
+                lang_en: self.lang == crate::i18n::Lang::En,
+                ..Default::default()
+            },
+            cx,
+        );
     }
 
     pub fn edit_user_message(

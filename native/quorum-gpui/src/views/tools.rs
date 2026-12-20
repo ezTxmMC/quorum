@@ -1,6 +1,6 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
-use crate::state::catalog::{cli_commands, ordered_providers, provider_meta};
+use crate::state::catalog::{cli_commands, ordered_providers, provider_features, provider_meta};
 use crate::state::store::ToastTone;
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
@@ -11,10 +11,31 @@ use crate::ui::primitives::{
 };
 use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*};
 
+const CLI_PROVIDERS: &[&str] = &["claude", "codex", "antigravity", "kimi", "opencode"];
+
+fn provider_bin(id: &str) -> &'static str {
+    match id {
+        "claude" => "claude",
+        "codex" => "codex",
+        "antigravity" => "agy",
+        "kimi" => "kimi",
+        "opencode" => "opencode",
+        _ => "cli",
+    }
+}
+
 pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
     let lang = app.lang;
-    let active_provider = app.tools_provider.as_str();
+    let providers: Vec<&'static str> = ordered_providers(&app.store.data.settings.provider_order)
+        .into_iter()
+        .filter(|p| CLI_PROVIDERS.contains(p))
+        .collect();
+    let active_provider = if CLI_PROVIDERS.contains(&app.tools_provider.as_str()) {
+        app.tools_provider.as_str()
+    } else {
+        providers.first().copied().unwrap_or("claude")
+    };
     let meta = provider_meta(active_provider);
     let status = app.store.statuses.get(active_provider);
     let installed = status.is_some_and(|s| s.installed);
@@ -24,9 +45,14 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
     let path = status
         .and_then(|s| s.path.clone())
         .unwrap_or_else(|| "Nicht gefunden".to_owned());
+    let detected_models: Vec<String> = status
+        .map(|s| s.models.iter().map(|m| m.label.clone()).collect())
+        .unwrap_or_default();
+    let bin_name = provider_bin(active_provider);
+    let features = provider_features(active_provider);
     let commands = cli_commands(active_provider);
-    let providers = ordered_providers(&app.store.data.settings.provider_order);
     let detecting = app.providers_detecting > 0;
+    let active_cwd = app.active_tools_cwd();
 
     div()
         .id("tools-view-scroll")
@@ -69,7 +95,11 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                             .text_color(if selected { theme.accent } else { theme.text })
                             .when(!is_installed && !selected, |b| b.opacity(0.65))
                             .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                this.tools_provider = pid.to_owned();
+                                if this.tools_provider != pid {
+                                    this.tools_provider = pid.to_owned();
+                                    this.tools_output.clear();
+                                    this.tools_last_exit_code = None;
+                                }
                                 cx.notify();
                             }))
                             .child(provider_dot(pid, 7.0))
@@ -98,6 +128,12 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                         )
                                         .child(badge(
                                             theme,
+                                            bin_name,
+                                            theme.muted,
+                                            theme.overlay,
+                                        ))
+                                        .child(badge(
+                                            theme,
                                             if installed {
                                                 tr(lang, "Installiert")
                                             } else {
@@ -115,7 +151,7 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                     btn(theme)
                                         .id("tools-redetect")
                                         .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.detect_providers(cx);
+                                            this.detect_providers_force(cx);
                                         }))
                                         .child(if detecting {
                                             spinning_icon(
@@ -144,23 +180,78 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                     "Version: {version} · Pfad: {path}"
                                 ))),
                         )
+                        .child(
+                            div()
+                                .font_family("JetBrains Mono")
+                                .text_size(em(11.0))
+                                .text_color(theme.subtle)
+                                .truncate()
+                                .child(SharedString::from(format!(
+                                    "Arbeitsordner: {}",
+                                    if active_cwd.is_empty() {
+                                        "–"
+                                    } else {
+                                        active_cwd.as_str()
+                                    }
+                                ))),
+                        )
+                        .when(!features.is_empty(), |card| {
+                            card.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(em(5.0))
+                                    .child(
+                                        div()
+                                            .text_size(em(11.0))
+                                            .text_color(theme.subtle)
+                                            .child("Hub-Funktionen:"),
+                                    )
+                                    .children(features.iter().map(|feat| {
+                                        badge(theme, *feat, theme.accent, theme.accent_soft)
+                                    })),
+                            )
+                        })
+                        .when(!detected_models.is_empty(), |card| {
+                            card.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(em(5.0))
+                                    .child(
+                                        div()
+                                            .text_size(em(11.0))
+                                            .text_color(theme.subtle)
+                                            .child(SharedString::from(format!(
+                                                "Erkannte Modelle ({}):",
+                                                detected_models.len()
+                                            ))),
+                                    )
+                                    .children(detected_models.into_iter().take(12).map(|m| {
+                                        badge(theme, m, theme.muted, theme.overlay)
+                                    })),
+                            )
+                        })
                         .child(div().flex().flex_wrap().gap(em(6.0)).children(
                             commands.iter().map(|cmd| {
                                 let args: Vec<String> =
                                     cmd.args.iter().map(|s| (*s).to_owned()).collect();
                                 let prov = active_provider.to_owned();
+                                let disabled = !installed || app.tools_running;
+                                let tip = if !installed {
+                                    "CLI nicht installiert".to_owned()
+                                } else {
+                                    format!("{} {} — {}", bin_name, cmd.args.join(" "), cmd.hint)
+                                };
                                 btn(theme)
                                     .id(SharedString::from(format!(
                                         "cli-quick-{active_provider}-{}",
                                         cmd.id
                                     )))
-                                    .when(!installed, |b| {
-                                        b.opacity(0.55).tooltip(simple_tooltip(
-                                            *theme,
-                                            "CLI nicht installiert",
-                                            None,
-                                        ))
-                                    })
+                                    .tooltip(simple_tooltip(*theme, tip, None))
+                                    .when(disabled, |b| b.opacity(0.55))
                                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                                         if !installed {
                                             this.set_toast_tone(
@@ -170,9 +261,12 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                             );
                                             return;
                                         }
+                                        if this.tools_running {
+                                            return;
+                                        }
                                         this.run_cli_tool(&prov, args.clone(), cx);
                                     }))
-                                    .child(icon("terminal", 12.5, theme.muted))
+                                    .child(icon(cmd.icon, 12.5, theme.muted))
                                     .child(cmd.label)
                             }),
                         )),
@@ -197,7 +291,20 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(theme.text)
                                                 .child("Eigener CLI-Befehl & Ausgabe"),
-                                        ),
+                                        )
+                                        .when_some(app.tools_last_exit_code, |row, (ok, code)| {
+                                            let lbl = match code {
+                                                Some(c) => format!("Exit {c}"),
+                                                None if ok => "OK".to_owned(),
+                                                None => "Fehler".to_owned(),
+                                            };
+                                            row.child(badge(
+                                                theme,
+                                                lbl,
+                                                if ok { theme.ok } else { theme.bad },
+                                                if ok { theme.ok_soft } else { theme.bad_soft },
+                                            ))
+                                        }),
                                 )
                                 .when(!app.tools_output.is_empty(), |row| {
                                     let out_copy = app.tools_output.clone();
@@ -237,6 +344,7 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                                                     .text_size(em(11.5))
                                                     .on_click(cx.listener(|this, _ev, _win, cx| {
                                                         this.tools_output.clear();
+                                                        this.tools_last_exit_code = None;
                                                         cx.notify();
                                                     }))
                                                     .child(icon("trash-2", 12.0, theme.subtle))
@@ -248,13 +356,38 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                         .child(
                             div()
                                 .flex()
+                                .items_center()
                                 .gap(em(8.0))
+                                .child(
+                                    div()
+                                        .px(em(8.0))
+                                        .py(em(5.0))
+                                        .rounded(theme.radius_sm)
+                                        .bg(theme.overlay)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(12.0))
+                                        .text_color(theme.accent)
+                                        .child(bin_name),
+                                )
                                 .child(div().flex_1().child(app.tools_cmd_input.clone()))
                                 .child(
                                     btn_primary(theme)
                                         .id("tools-run-custom")
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.run_tools_command(cx);
+                                        .when(!installed || app.tools_running, |b| b.opacity(0.55))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            if !installed {
+                                                this.set_toast_tone(
+                                                    "Diese CLI ist auf diesem System nicht installiert.",
+                                                    ToastTone::Warn,
+                                                    cx,
+                                                );
+                                                return;
+                                            }
+                                            if !this.tools_running {
+                                                this.run_tools_command(cx);
+                                            }
                                         }))
                                         .child(if app.tools_running {
                                             spinning_icon(

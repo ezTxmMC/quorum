@@ -68,6 +68,20 @@ pub fn render_topbar(
         .and_then(|id| app.store.terminal_by_chat.get(id))
         .is_some_and(|t| t.open);
     let panels_active = app.panels_menu_open || app.store.active_dock.is_some();
+    let fallback_badge = if is_chat {
+        let fb_count = app
+            .store
+            .active_session()
+            .map(|s| crate::state::context::effective_fallbacks(s, &app.store.data.settings).len())
+            .unwrap_or(app.store.data.settings.fallbacks.len());
+        let lim_pct = app
+            .store
+            .active_session()
+            .and_then(|s| s.limit.as_ref().map(|l| l.percent.round() as u32));
+        Some((fb_count, lim_pct))
+    } else {
+        None
+    };
     let agents_pill = if is_chat && app.store.active_dock != Some(DockPanel::Agents) {
         let summary = app.store.active_session_agents();
         if summary.active_count > 0 {
@@ -92,11 +106,24 @@ pub fn render_topbar(
     };
 
     let update_badge = match app.store.updater.status.as_str() {
-        "ready" => Some((tr(lang, "Update bereit"), theme.ok, theme.ok_soft)),
+        "ready" => Some((
+            tr(lang, "Update bereit").to_owned(),
+            theme.ok,
+            theme.ok_soft,
+        )),
         "available" => Some((
-            tr(lang, "Update verfügbar"),
+            tr(lang, "Update verfügbar").to_owned(),
             theme.accent,
             theme.accent_soft,
+        )),
+        "downloading" => {
+            let pct = app.store.updater.progress.unwrap_or(0.0).round() as u32;
+            Some((format!("Update {pct}%"), theme.accent, theme.accent_soft))
+        }
+        "installing" => Some((
+            tr(lang, "Installiert Update …").to_owned(),
+            theme.warn,
+            theme.warn_soft,
         )),
         _ => None,
     };
@@ -124,6 +151,7 @@ pub fn render_topbar(
                 .items_center()
                 .h_full()
                 .on_mouse_down(MouseButton::Left, |_ev, _win, cx| cx.stop_propagation())
+                .when(cfg!(target_os = "macos"), |d| d.child(div().w(em(72.0))))
                 .when(!is_remote, |d| {
                     d.child(
                         div().pl(em(8.0)).child(
@@ -351,7 +379,7 @@ pub fn render_topbar(
                                         this.open_settings(SettingsTab::Updates, cx);
                                     }))
                                     .child(icon("sparkles", 12.0, tone))
-                                    .child(label),
+                                    .child(SharedString::from(label)),
                             ))
                         })
                         .child(
@@ -430,6 +458,55 @@ pub fn render_topbar(
                                         .child(SharedString::from(lbl)),
                                 )
                             })
+                            .when_some(fallback_badge, |r, (fb_count, lim_pct)| {
+                                let hot = fb_count > 0 || lim_pct.is_some();
+                                let badge_txt = match (fb_count, lim_pct) {
+                                    (c, Some(pct)) if c > 0 => Some(format!("{c} · {pct}%")),
+                                    (_, Some(pct)) => Some(format!("{pct}%")),
+                                    (c, None) if c > 0 => Some(c.to_string()),
+                                    _ => None,
+                                };
+                                r.child(
+                                    btn_ghost(theme)
+                                        .id("topbar-fallback-btn")
+                                        .h(em(32.0))
+                                        .px(if badge_txt.is_some() {
+                                            em(8.0)
+                                        } else {
+                                            em(7.0)
+                                        })
+                                        .gap(em(5.0))
+                                        .bg(if app.fallback_dialog_open {
+                                            theme.active
+                                        } else if hot {
+                                            theme.accent_soft
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(lang, "Fallback-Modelle & Nutzungslimit"),
+                                            None,
+                                        ))
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.open_fallback_dialog(false, cx);
+                                        }))
+                                        .child(icon(
+                                            "life-buoy",
+                                            15.0,
+                                            if hot { theme.accent } else { theme.muted },
+                                        ))
+                                        .when_some(badge_txt, |b, txt| {
+                                            b.child(
+                                                div()
+                                                    .text_size(em(11.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.accent)
+                                                    .child(SharedString::from(txt)),
+                                            )
+                                        }),
+                                )
+                            })
                             .child(
                                 icon_btn(theme, 32.0)
                                     .id("topbar-terminal-toggle")
@@ -502,45 +579,54 @@ pub fn render_topbar(
                                 .child(icon_for_btn("settings-2", 15.0, theme)),
                         ),
                 )
-                .child(
-                    div()
-                        .ml(em(4.0))
-                        .h_full()
-                        .border_l_1()
-                        .border_color(with_alpha(theme.border, 0.8))
-                        .flex()
-                        .items_center()
-                        .child(window_btn(
-                            "win-min",
-                            "minus",
-                            14.0,
-                            theme,
-                            false,
-                            |_ev, win, _cx| {
-                                win.minimize_window();
-                            },
-                        ))
-                        .child(window_btn(
-                            "win-max",
-                            if is_maximized { "copy" } else { "square" },
-                            if is_maximized { 12.0 } else { 11.0 },
-                            theme,
-                            false,
-                            |_ev, win, _cx| {
-                                win.zoom_window();
-                            },
-                        ))
-                        .child(window_btn(
-                            "win-close",
-                            "x",
-                            15.0,
-                            theme,
-                            true,
-                            |_ev, win, _cx| {
-                                win.remove_window();
-                            },
-                        )),
-                ),
+                .when(!cfg!(target_os = "macos"), |row| {
+                    row.child(
+                        div()
+                            .ml(em(4.0))
+                            .h_full()
+                            .border_l_1()
+                            .border_color(with_alpha(theme.border, 0.8))
+                            .flex()
+                            .items_center()
+                            .child(window_btn(
+                                "win-min",
+                                "minus",
+                                14.0,
+                                tr(lang, "Minimieren"),
+                                theme,
+                                false,
+                                |_ev, win, _cx| {
+                                    win.minimize_window();
+                                },
+                            ))
+                            .child(window_btn(
+                                "win-max",
+                                if is_maximized { "copy" } else { "square" },
+                                if is_maximized { 12.0 } else { 11.0 },
+                                if is_maximized {
+                                    tr(lang, "Wiederherstellen")
+                                } else {
+                                    tr(lang, "Maximieren")
+                                },
+                                theme,
+                                false,
+                                |_ev, win, _cx| {
+                                    win.zoom_window();
+                                },
+                            ))
+                            .child(window_btn(
+                                "win-close",
+                                "x",
+                                15.0,
+                                tr(lang, "Schließen"),
+                                theme,
+                                true,
+                                |_ev, win, _cx| {
+                                    win.remove_window();
+                                },
+                            )),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -787,6 +873,7 @@ fn window_btn(
     id: &'static str,
     ico: &'static str,
     ico_size: f32,
+    tip: &'static str,
     theme: &crate::theme::Theme,
     danger: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -811,6 +898,7 @@ fn window_btn(
         .justify_center()
         .text_color(theme.muted)
         .cursor_pointer()
+        .tooltip(simple_tooltip(*theme, tip, None))
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .on_click(on_click)
         .child(icon_hover(ico, ico_size, theme.muted, hover_fg, id))

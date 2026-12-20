@@ -1,17 +1,24 @@
 use crate::i18n::{Lang, tr};
 use crate::state::catalog::{
-    all_models_for_provider, canonical_model, default_visible_model, is_model_hidden,
+    all_models_for_provider_with_images, canonical_model, default_visible_model, is_model_hidden,
     model_display_label, ordered_providers, provider_meta,
 };
 use crate::state::models::{ModelInfo, ProviderStatus};
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::provider_dot_dimmed;
 use crate::ui::icons::icon;
-use crate::ui::primitives::{btn, icon_btn, island_float, kbd_chip, status_dot};
+use crate::ui::primitives::{btn, icon_btn, island_float, kbd_chip, simple_tooltip, status_dot};
 use crate::ui::text_input::TextInput;
 use gpui::{AnyElement, App, Entity, FontWeight, SharedString, Window, div, prelude::*};
 use std::collections::HashMap;
 use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ModelPickerKind {
+    #[default]
+    Text,
+    Image,
+}
 
 pub struct ModelPickerFilter<'a> {
     pub selected_provider: &'a str,
@@ -24,6 +31,8 @@ pub struct ModelPickerFilter<'a> {
     pub statuses: &'a HashMap<String, ProviderStatus>,
     pub show_older: bool,
     pub show_hidden: bool,
+    pub kind: ModelPickerKind,
+    pub only_provider: Option<&'a str>,
     pub query: &'a str,
 }
 
@@ -76,6 +85,14 @@ pub fn selectable_models(filter: &ModelPickerFilter<'_>) -> Vec<(String, String)
         }
     }
     out
+}
+
+pub fn picker_two_pane_providers(filter: &ModelPickerFilter<'_>) -> Vec<&'static str> {
+    let data = build_picker_data(filter);
+    if !data.two_pane {
+        return Vec::new();
+    }
+    data.groups.iter().map(|g| g.provider).collect()
 }
 
 pub fn render_model_picker_popover(
@@ -140,6 +157,11 @@ fn build_picker_data(filter: &ModelPickerFilter<'_>) -> PickerData {
 
     let mut groups = Vec::new();
     for pid in ordered_providers(filter.provider_order) {
+        if let Some(only) = filter.only_provider
+            && pid != only
+        {
+            continue;
+        }
         let disabled = filter.disabled_providers.iter().any(|d| d == pid);
         let installed = filter.statuses.get(pid).is_some_and(|s| s.installed);
         let keep_candidate =
@@ -149,7 +171,21 @@ fn build_picker_data(filter: &ModelPickerFilter<'_>) -> PickerData {
         }
 
         let custom = filter.custom_models.get(pid).map(Vec::as_slice);
-        let base = all_models_for_provider(pid, filter.statuses, custom);
+        let include_images = filter.kind == ModelPickerKind::Image;
+        let base: Vec<ModelInfo> =
+            all_models_for_provider_with_images(pid, filter.statuses, custom, include_images)
+                .into_iter()
+                .filter(|m| {
+                    if filter.kind == ModelPickerKind::Image {
+                        m.image.unwrap_or(false) || m.image_engine.is_some()
+                    } else {
+                        !m.image.unwrap_or(false) && m.image_engine.is_none()
+                    }
+                })
+                .collect();
+        if filter.kind == ModelPickerKind::Image && base.is_empty() {
+            continue;
+        }
         let legacy_count = base.iter().filter(|m| m.legacy.unwrap_or(false)).count();
         let hidden_count = base
             .iter()
@@ -160,8 +196,10 @@ fn build_picker_data(filter: &ModelPickerFilter<'_>) -> PickerData {
         let models: Vec<ModelInfo> = base
             .into_iter()
             .filter(|entry| {
+                let match_id = entry.image_engine.as_deref().unwrap_or(entry.id.as_str());
                 let is_selected = pid == filter.active_provider
-                    && selected_canonical.as_deref() == Some(entry.id.as_str());
+                    && (selected_canonical.as_deref() == Some(entry.id.as_str())
+                        || filter.active_model == Some(match_id));
                 let hidden = is_model_hidden(pid, &entry.id, filter.hidden_models);
                 if !filter.show_hidden && hidden && !is_selected {
                     return false;
@@ -673,12 +711,14 @@ fn render_model_group(
                 .children(list.into_iter().map(|model| {
                     let row_idx = *row_cursor;
                     *row_cursor += 1;
+                    let match_id = model.image_engine.as_deref().unwrap_or(model.id.as_str());
                     let is_active = group.provider == filter.active_provider
-                        && data
-                            .selected_canonical
-                            .as_deref()
-                            .or(provider_default.as_deref())
-                            == Some(model.id.as_str());
+                        && (data.selected_canonical.as_deref().or_else(|| {
+                            (filter.kind == ModelPickerKind::Text)
+                                .then_some(provider_default.as_deref())
+                                .flatten()
+                        }) == Some(model.id.as_str())
+                            || filter.active_model == Some(match_id));
                     let is_kbd_focus = highlighted_cursor == Some(row_idx);
                     let hidden = is_model_hidden(group.provider, &model.id, filter.hidden_models);
                     render_model_row(
@@ -783,6 +823,7 @@ fn render_model_row(props: ModelRowProps<'_>, callbacks: &ModelPickerCallbacks) 
                 .justify_between()
                 .gap(em(6.0))
                 .cursor_pointer()
+                .tooltip(simple_tooltip(*theme, model.id.clone(), None))
                 .on_click(move |_ev, win, cx| select_cb(prov.clone(), mid.clone(), win, cx))
                 .child(
                     div()
@@ -1008,6 +1049,8 @@ mod tests {
             statuses: &statuses,
             show_older: false,
             show_hidden: false,
+            kind: ModelPickerKind::Text,
+            only_provider: None,
             query: "",
         };
         let data = build_picker_data(&idle);

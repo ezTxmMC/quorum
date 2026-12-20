@@ -1,4 +1,5 @@
 mod chat;
+mod compaction_fallback;
 mod composer;
 mod palette;
 mod remote;
@@ -6,7 +7,9 @@ mod settings;
 mod terminal;
 mod workspace;
 
+use compaction_fallback::CompactionJob;
 pub use composer::AtMentionKind;
+pub use settings::ProviderManageUi;
 pub use terminal::{PopoutTermEvent, TermOp};
 
 use crate::i18n::{Lang, tr};
@@ -16,7 +19,9 @@ use crate::state::{
     models::{PersistedData, RemoteHostStatus, SharedSession},
     queue::{EventReceiver, EventSender, event_channel},
     remote_client::{RemoteClientController, RemoteClientEvent},
-    store::{AppStore, DockPanel, Route, SettingsTab, ToastState, ToastTone, now_ms},
+    store::{
+        AppStore, DockPanel, Route, SettingsTab, ToastState, ToastTone, ToastUndoAction, now_ms,
+    },
     usage::{UsageRange, prime_local_utc_offset},
 };
 use crate::theme::{Theme, ThemeMode, em, rem_size_for_scale, with_alpha};
@@ -28,13 +33,14 @@ use crate::ui::{
     text_input::TextInput,
 };
 use crate::views::{
-    chat::{render_chat_view, render_import_modal},
-    models::render_models_view,
+    chat::{render_chat_view, render_import_modal, render_lightbox_modal},
+    fallback_dialog::render_fallback_dialog,
+    models::{ModelsUiState, render_models_view},
     remote::{RemoteSubTab, RemoteUiState, render_pair_banner, render_remote_view},
     settings::render_settings_modal,
     threed::{ThreeDState, ThreeDTab, ThreeDViewMode, render_threed_view},
     tools::render_tools_view,
-    workflows::render_workflows_view,
+    workflows::{WorkflowUiState, render_workflows_view},
 };
 use gpui::{
     Context, CursorStyle, DragMoveEvent, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
@@ -55,6 +61,33 @@ use std::{
 };
 use terminal::spawn_terminal_worker;
 
+#[derive(Clone, Debug)]
+pub enum LightboxItem {
+    ImagePath {
+        path: String,
+        engine: Option<String>,
+    },
+    TextFile {
+        name: String,
+        path: Option<String>,
+        content: String,
+    },
+}
+
+pub struct ChatOptionInputs {
+    pub allowed_tools: Entity<TextInput>,
+    pub disallowed_tools: Entity<TextInput>,
+    pub mcp_config: Entity<TextInput>,
+    pub agents_json: Entity<TextInput>,
+    pub max_budget: Entity<TextInput>,
+    pub profile: Entity<TextInput>,
+    pub local_provider: Entity<TextInput>,
+    pub config_overrides: Entity<TextInput>,
+    pub json_schema: Entity<TextInput>,
+    pub project: Entity<TextInput>,
+    pub agent: Entity<TextInput>,
+}
+
 pub struct QuorumApp {
     pub store: AppStore,
     pub backend: Arc<Backend>,
@@ -70,7 +103,16 @@ pub struct QuorumApp {
     pub sidebar_anim_until: Option<Instant>,
     pub dock_last_panel: Option<DockPanel>,
     pub dock_anim_until: Option<Instant>,
+    pub dock_width: f32,
+    pub dock_resizing: bool,
+    pub dock_left: bool,
+    pub dock_maximized: bool,
+    pub dock_expanded_dirs: HashSet<String>,
+    pub dock_files_error: Option<String>,
+    pub dock_git_selected_file: Option<String>,
     pub terminal_anim_until: Option<Instant>,
+    pub terminal_sel_anchor: Option<usize>,
+    pub terminal_sel_head: Option<usize>,
     pub sidebar_search: Entity<TextInput>,
     pub sidebar_view_menu_open: bool,
     pub tools_menu_open: bool,
@@ -119,6 +161,13 @@ pub struct QuorumApp {
     pub picker_search: Entity<TextInput>,
     pub picker_selected: usize,
     pub picker_show_hidden: bool,
+    pub picker_show_older: bool,
+    pub fallback_dialog_open: bool,
+    pub fallback_scope_global: bool,
+    pub fallback_picker_search: Entity<TextInput>,
+    pub compaction_collectors: HashMap<String, CompactionJob>,
+    pub pending_auto_compact_sends: HashMap<String, crate::state::store::SendRequestOptions>,
+    pub fallback_retried_msg_ids: HashSet<String>,
     pub chat_mode_popover_open: bool,
     pub mode_popover_open: bool,
     pub effort_popover_open: bool,
@@ -130,6 +179,9 @@ pub struct QuorumApp {
     pub goal_verifying_chat_id: Option<String>,
     pub system_prompt_input: Entity<TextInput>,
     pub extra_args_input: Entity<TextInput>,
+    pub opt_inputs: ChatOptionInputs,
+    pub options_advanced_open: bool,
+    pub lightbox: Option<LightboxItem>,
     pub terminal_height: f32,
     pub terminal_cols: usize,
     pub terminal_rows: usize,
@@ -167,6 +219,7 @@ pub struct QuorumApp {
     pub wf_input: Entity<TextInput>,
     pub wf_node_label_input: Entity<TextInput>,
     pub wf_node_prompt_input: Entity<TextInput>,
+    pub wf_ui: WorkflowUiState,
     pub wf_running_id: Option<String>,
     pub wf_events: Vec<String>,
     pub wf_dirty: bool,
@@ -178,11 +231,13 @@ pub struct QuorumApp {
     pub hf_searched: bool,
     pub local_models: Vec<Value>,
     pub models_busy: bool,
+    pub models_ui: ModelsUiState,
 
     pub tools_provider: String,
     pub tools_cmd_input: Entity<TextInput>,
     pub tools_output: String,
     pub tools_running: bool,
+    pub tools_last_exit_code: Option<(bool, Option<i64>)>,
 
     pub settings_cwd_input: Entity<TextInput>,
     pub settings_shell_input: Entity<TextInput>,
@@ -193,6 +248,7 @@ pub struct QuorumApp {
     pub provider_extra_args_input: Entity<TextInput>,
     pub provider_binary_input: Entity<TextInput>,
     pub provider_ollama_host_input: Entity<TextInput>,
+    pub provider_ui: ProviderManageUi,
     pub providers_detecting: usize,
     pub usage_loading: bool,
     pub usage_error: Option<String>,
@@ -205,6 +261,12 @@ pub struct QuorumApp {
 
     pub import_loading: bool,
     pub import_error: Option<String>,
+    pub import_filter_provider: String,
+    pub import_search: Entity<TextInput>,
+    pub import_selected: HashSet<String>,
+    pub process_modal_open: bool,
+    pub process_status_list: Vec<Value>,
+    pub confirm_hide_project: Option<String>,
     pub expanded_dock_tools: HashSet<String>,
     pub agent_dock_filter: crate::shell::dock::AgentDockFilter,
     pub dock_preview_file: Option<(String, String)>,
@@ -227,6 +289,17 @@ pub struct QuorumApp {
     pub cli_theme_override: Option<String>,
     pub cli_view_override: Option<String>,
     pub cli_scale_override: Option<f32>,
+    pub cli_folder_override: Option<String>,
+    pub last_auto_import_at: Instant,
+    pub last_limit_check_at: Instant,
+    pub last_periodic_usage_at: Instant,
+    pub ollama_pulls: HashMap<String, Value>,
+    pub cli_install_progress: HashMap<String, Value>,
+    pub sandbox_progress: HashMap<String, Value>,
+    pub model_downloads: HashMap<String, Value>,
+    pub py_logs: Vec<String>,
+    pub threed_tool_progress: HashMap<String, Value>,
+    pub threed_live_frame: Option<String>,
 }
 
 impl QuorumApp {
@@ -246,6 +319,7 @@ impl QuorumApp {
             Some(Ok(loaded)) => {
                 initial_active_id = loaded.active_session_id;
                 initial_warning = loaded.warning;
+                initial_read_only = loaded.read_only;
                 loaded.data
             }
             Some(Err(err)) => {
@@ -306,14 +380,23 @@ impl QuorumApp {
             .clone()
             .unwrap_or_default();
         let initial_provider = persisted.settings.default_provider.clone();
+        let initial_zoom = persisted.settings.ui_zoom.unwrap_or(1.0).clamp(0.75, 1.8);
+        let remember_last_sync = persisted.settings.remember_last_chat.unwrap_or(true);
 
         let mut store = AppStore::new(persisted);
         store.profile_read_only = initial_read_only;
-        if let Some(active_id) = initial_active_id
-            && store.data.sessions.iter().any(|s| s.id == active_id)
-        {
+        let sync_target = if remember_last_sync {
+            initial_active_id
+                .or_else(|| store.data.settings.last_active_chat_id.clone())
+                .filter(|id| store.data.sessions.iter().any(|s| &s.id == id))
+        } else {
+            store.data.sessions.first().map(|s| s.id.clone())
+        };
+        if let Some(active_id) = sync_target {
             store.active_session_id = Some(active_id.clone());
-            store.open_tabs = vec![active_id];
+            if !store.open_tabs.iter().any(|t| t == &active_id) {
+                store.open_tabs.insert(0, active_id);
+            }
         }
         let (remote_tx, remote_rx) = event_channel();
         let weak = cx.entity().downgrade();
@@ -432,7 +515,7 @@ impl QuorumApp {
                 .on_submit(move |_t, win, cx| {
                     let _ = weak_submit.update(cx, |app, cx| app.pick_selected_model(win, cx));
                 })
-                .on_key_intercept(move |ev, _val, _cur, win, cx| {
+                .on_key_intercept(move |ev, val, _cur, win, cx| {
                     let k = ev.keystroke.key.to_ascii_lowercase();
                     match k.as_str() {
                         "up" => {
@@ -444,6 +527,14 @@ impl QuorumApp {
                             let _ = weak_key.update(cx, |app, cx| app.move_picker_selection(1, cx));
                             true
                         }
+                        "left" if val.is_empty() => {
+                            let _ = weak_key.update(cx, |app, cx| app.move_picker_provider(-1, cx));
+                            true
+                        }
+                        "right" if val.is_empty() => {
+                            let _ = weak_key.update(cx, |app, cx| app.move_picker_provider(1, cx));
+                            true
+                        }
                         "escape" => {
                             let _ = weak_key.update(cx, |app, cx| {
                                 app.close_composer_popovers(cx);
@@ -453,6 +544,15 @@ impl QuorumApp {
                         }
                         _ => false,
                     }
+                })
+        });
+        let fallback_picker_search = cx.new(|cx| {
+            let weak_fb = weak.clone();
+            TextInput::new(cx, theme, "Fallback-Modell suchen …")
+                .font_size(em(12.5))
+                .min_height(em(28.0))
+                .on_change(move |_t, _w, cx| {
+                    let _ = weak_fb.update(cx, |_app, cx| cx.notify());
                 })
         });
         let composer = cx.new(|cx| {
@@ -495,11 +595,72 @@ impl QuorumApp {
         let goal_verify_input =
             cx.new(|cx| TextInput::new(cx, theme, "Optional: z. B. npm test && cargo test"));
         let system_prompt_input = cx.new(|cx| {
+            let weak_sp = weak.clone();
             TextInput::new(cx, theme, "Optionaler System-Prompt für diesen Chat …")
                 .multiline(true)
                 .min_height(em(68.0))
+                .on_change(move |text, _win, cx| {
+                    let next = (!text.trim().is_empty()).then(|| text.to_owned());
+                    let _ = weak_sp.update(cx, |app, _cx| {
+                        app.store.update_active_options(|opts| {
+                            opts.system_prompt = next.clone();
+                        });
+                    });
+                })
         });
-        let extra_args_input = cx.new(|cx| TextInput::new(cx, theme, "z. B. --verbose"));
+        let extra_args_input = cx.new(|cx| {
+            let weak_ea = weak.clone();
+            TextInput::new(cx, theme, "z. B. --verbose").on_change(move |text, _win, cx| {
+                let next = (!text.trim().is_empty()).then(|| text.to_owned());
+                let _ = weak_ea.update(cx, |app, _cx| {
+                    app.store.update_active_options(|opts| {
+                        opts.extra_args = next.clone();
+                    });
+                });
+            })
+        });
+        let make_opt_input =
+            |cx: &mut Context<Self>,
+             placeholder: &'static str,
+             apply: fn(&mut crate::state::models::ProviderOptions, Option<String>)| {
+                let weak_o = weak.clone();
+                cx.new(move |cx| {
+                    TextInput::new(cx, theme, placeholder).on_change(move |text, _win, cx| {
+                        let next = (!text.trim().is_empty()).then(|| text.trim().to_owned());
+                        let _ = weak_o.update(cx, |app, _cx| {
+                            app.store
+                                .update_active_options(|opts| apply(opts, next.clone()));
+                        });
+                    })
+                })
+            };
+        let opt_inputs = ChatOptionInputs {
+            allowed_tools: make_opt_input(cx, "z. B. Bash,Read,Edit", |o, v| o.allowed_tools = v),
+            disallowed_tools: make_opt_input(cx, "z. B. WebFetch", |o, v| o.disallowed_tools = v),
+            mcp_config: make_opt_input(cx, "/pfad/zu/mcp.json", |o, v| o.mcp_config = v),
+            agents_json: make_opt_input(cx, "{\"reviewer\": {...}}", |o, v| o.agents_json = v),
+            max_budget: make_opt_input(cx, "z. B. 5.0", |o, v| {
+                o.max_budget_usd = v.and_then(|s| s.replace(',', ".").parse::<f64>().ok());
+            }),
+            profile: make_opt_input(cx, "Codex-Profilname", |o, v| o.profile = v),
+            local_provider: make_opt_input(cx, "z. B. ollama / lmstudio", |o, v| {
+                o.local_provider = v
+            }),
+            config_overrides: make_opt_input(cx, "key=value (kommagetrennt)", |o, v| {
+                o.config_overrides = v
+                    .map(|s| {
+                        s.split([',', '\n'])
+                            .map(str::trim)
+                            .filter(|x| !x.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }),
+            json_schema: make_opt_input(cx, "/pfad/zu/schema.json", |o, v| o.json_schema = v),
+            project: make_opt_input(cx, "Projektname / ID", |o, v| o.project = v),
+            agent: make_opt_input(cx, "Agent-Name", |o, v| o.agent = v),
+        };
         let term_tx = spawn_terminal_worker(Arc::clone(&backend));
         let threed_prompt = cx.new(|cx| {
             let weak_3 = weak.clone();
@@ -571,6 +732,28 @@ impl QuorumApp {
                     let _ = weak_pw.update(cx, |app, cx| app.save_remote_password(cx));
                 })
         });
+        let remote_ui = RemoteUiState::new(
+            cx.new(|cx| {
+                let weak_rs = weak.clone();
+                TextInput::new(cx, theme, "Remote-Chats suchen …")
+                    .font_size(em(12.0))
+                    .min_height(em(24.0))
+                    .on_change(move |_t, _w, cx| {
+                        let _ = weak_rs.update(cx, |_app, cx| cx.notify());
+                    })
+            }),
+            cx.new(|cx| {
+                let weak_rcwd = weak.clone();
+                TextInput::new(cx, theme, "/pfad/auf/host").on_submit(move |text, _w, cx| {
+                    let owned = text.to_owned();
+                    let _ = weak_rcwd.update(cx, |app, cx| {
+                        if let Some(sid) = app.remote_ui.client_session_id.clone() {
+                            app.send_remote_set_cwd(&sid, &owned, cx);
+                        }
+                    });
+                })
+            }),
+        );
 
         let wf_input = cx.new(|cx| TextInput::new(cx, theme, "Eingabetext für Workflow-Start …"));
         let wf_node_label_input = cx.new(|cx| {
@@ -583,7 +766,7 @@ impl QuorumApp {
         });
         let wf_node_prompt_input = cx.new(|cx| {
             let weak_pr = weak.clone();
-            TextInput::new(cx, theme, "Prompt / Template (z. B. {{input}}) …")
+            TextInput::new(cx, theme, "Prompt / Template (z. B. {{in}}) …")
                 .multiline(true)
                 .min_height(em(58.0))
                 .on_change(move |text, _w, cx| {
@@ -593,6 +776,49 @@ impl QuorumApp {
                     });
                 })
         });
+        let wf_ui = WorkflowUiState {
+            name_input: cx.new(|cx| {
+                let weak_wn = weak.clone();
+                TextInput::new(cx, theme, "Workflow-Name").on_change(move |text, _w, cx| {
+                    let owned = text.to_owned();
+                    let _ = weak_wn.update(cx, |app, cx| app.rename_active_workflow(&owned, cx));
+                })
+            }),
+            image_negative_input: cx.new(|cx| {
+                let weak_neg = weak.clone();
+                TextInput::new(cx, theme, "Was im Bild vermieden werden soll …").on_change(
+                    move |text, _w, cx| {
+                        let owned = text.to_owned();
+                        let _ = weak_neg.update(cx, |app, cx| {
+                            app.update_selected_wf_node_image_param(
+                                "negative",
+                                Value::String(owned),
+                                cx,
+                            );
+                        });
+                    },
+                )
+            }),
+            node_statuses: HashMap::new(),
+            last_artifacts: Vec::new(),
+            history_open: false,
+            run_inputs: HashMap::new(),
+            active_run_input_node: None,
+        };
+        let models_ui = ModelsUiState {
+            hf_filter: "all".to_owned(),
+            inspected_repo: None,
+            selected_files: HashSet::new(),
+            inspect_loading: false,
+            loaded_ids: HashSet::new(),
+            config_open_id: None,
+            test_model_id: None,
+            test_prompt_input: cx.new(|cx| TextInput::new(cx, theme, "Test-Prompt eingeben …")),
+            test_running_id: None,
+            test_output: String::new(),
+            test_image_path: None,
+            py_logs_open: false,
+        };
         let hf_query_input = cx.new(|cx| {
             let weak_hf = weak.clone();
             TextInput::new(cx, theme, "z. B. Qwen2.5-Coder GGUF").on_submit(move |_t, _w, cx| {
@@ -651,6 +877,15 @@ impl QuorumApp {
                 .min_height(em(20.0))
                 .on_change(move |_t, _w, cx| {
                     let _ = weak_ss.update(cx, |_app, cx| cx.notify());
+                })
+        });
+        let import_search = cx.new(|cx| {
+            let weak_is = weak.clone();
+            TextInput::new(cx, theme, "Sitzungen suchen …")
+                .font_size(em(12.5))
+                .min_height(em(28.0))
+                .on_change(move |_t, _w, cx| {
+                    let _ = weak_is.update(cx, |_app, cx| cx.notify());
                 })
         });
         let global_system_prompt_input = cx.new(|cx| {
@@ -728,6 +963,59 @@ impl QuorumApp {
                 },
             )
         });
+        let initial_quick_hotkey = store.data.settings.quick_hotkey.clone().unwrap_or_default();
+        let quick_hotkey_input = cx.new(|cx| {
+            let weak_hk = weak.clone();
+            let mut input =
+                TextInput::new(cx, theme, "z. B. Ctrl+Alt+Q").on_change(move |text, _w, cx| {
+                    let next = (!text.trim().is_empty()).then(|| text.trim().to_owned());
+                    let _ = weak_hk.update(cx, |app, _cx| {
+                        app.store.data.settings.quick_hotkey = next;
+                        app.store.mark_settings_dirty();
+                    });
+                });
+            input.set_text(initial_quick_hotkey, cx);
+            input
+        });
+        let provider_ui = ProviderManageUi {
+            quick_hotkey_input,
+            model_search: cx.new(|cx| {
+                let weak_ms = weak.clone();
+                TextInput::new(cx, theme, "Modelle im Katalog suchen …").on_change(
+                    move |_t, _w, cx| {
+                        let _ = weak_ms.update(cx, |_app, cx| cx.notify());
+                    },
+                )
+            }),
+            custom_model_input: cx
+                .new(|cx| TextInput::new(cx, theme, "Eigene Modell-ID hinzufügen …")),
+            api_name_input: cx.new(|cx| TextInput::new(cx, theme, "Name (z. B. OpenRouter)")),
+            api_url_input: cx.new(|cx| TextInput::new(cx, theme, "https://api.example.com/v1")),
+            api_key_input: cx.new(|cx| {
+                TextInput::new(cx, theme, "API-Key (optional, verschlüsselt)").password(true)
+            }),
+            api_models_input: cx
+                .new(|cx| TextInput::new(cx, theme, "Modelle (kommagetrennt, optional)")),
+            api_key_status: HashMap::new(),
+            api_discovered: Vec::new(),
+            api_busy: false,
+            acp_name_input: cx.new(|cx| TextInput::new(cx, theme, "Agent-Name (z. B. Gemini CLI)")),
+            acp_cmd_input: cx.new(|cx| TextInput::new(cx, theme, "Befehl (z. B. gemini)")),
+            acp_args_input: cx.new(|cx| TextInput::new(cx, theme, "Argumente (z. B. --acp)")),
+            ollama_pull_input: cx.new(|cx| {
+                TextInput::new(cx, theme, "Modell laden (z. B. llama3.2, qwen2.5-coder)")
+            }),
+            ollama_models: Vec::new(),
+            ollama_running: None,
+            ollama_confirm_delete: None,
+            local_resources: None,
+            local_runtime_info: None,
+            sandbox_statuses: HashMap::new(),
+            host_install_plans: HashMap::new(),
+            hw_accel_restart_needed: false,
+            host_password_visible: false,
+            remote_password_visible: false,
+        };
         let provider_ollama_host_input = cx.new(|cx| {
             let weak_oh = weak.clone();
             TextInput::new(cx, theme, "http://127.0.0.1:11434").on_change(move |text, _w, cx| {
@@ -760,7 +1048,16 @@ impl QuorumApp {
             sidebar_anim_until: None,
             dock_last_panel: None,
             dock_anim_until: None,
+            dock_width: 310.0,
+            dock_resizing: false,
+            dock_left: false,
+            dock_maximized: false,
+            dock_expanded_dirs: HashSet::new(),
+            dock_files_error: None,
+            dock_git_selected_file: None,
             terminal_anim_until: None,
+            terminal_sel_anchor: None,
+            terminal_sel_head: None,
             sidebar_search,
             sidebar_view_menu_open: false,
             tools_menu_open: false,
@@ -806,6 +1103,13 @@ impl QuorumApp {
             picker_search,
             picker_selected: 0,
             picker_show_hidden: false,
+            picker_show_older: false,
+            fallback_dialog_open: false,
+            fallback_scope_global: false,
+            fallback_picker_search,
+            compaction_collectors: HashMap::new(),
+            pending_auto_compact_sends: HashMap::new(),
+            fallback_retried_msg_ids: HashSet::new(),
             chat_mode_popover_open: false,
             mode_popover_open: false,
             effort_popover_open: false,
@@ -817,6 +1121,9 @@ impl QuorumApp {
             goal_verifying_chat_id: None,
             system_prompt_input,
             extra_args_input,
+            opt_inputs,
+            options_advanced_open: false,
+            lightbox: None,
             terminal_height,
             terminal_cols: 110,
             terminal_rows: 16,
@@ -835,7 +1142,7 @@ impl QuorumApp {
             threed_open_menu_open: false,
             threed_tools_open: false,
             threed_tools_status: None,
-            remote_ui: RemoteUiState::new(),
+            remote_ui,
             remote_host_input,
             remote_port_input,
             remote_relay_url_input,
@@ -851,6 +1158,7 @@ impl QuorumApp {
             wf_input,
             wf_node_label_input,
             wf_node_prompt_input,
+            wf_ui,
             wf_running_id: None,
             wf_events: Vec::new(),
             wf_dirty: false,
@@ -861,10 +1169,12 @@ impl QuorumApp {
             hf_searched: false,
             local_models: Vec::new(),
             models_busy: false,
+            models_ui,
             tools_provider: "claude".to_owned(),
             tools_cmd_input,
             tools_output: String::new(),
             tools_running: false,
+            tools_last_exit_code: None,
             settings_cwd_input,
             settings_shell_input,
             settings_search,
@@ -874,6 +1184,7 @@ impl QuorumApp {
             provider_extra_args_input,
             provider_binary_input,
             provider_ollama_host_input,
+            provider_ui,
             providers_detecting: 0,
             usage_loading: false,
             usage_error: None,
@@ -885,6 +1196,12 @@ impl QuorumApp {
             limits_last_tried: HashMap::new(),
             import_loading: false,
             import_error: None,
+            import_filter_provider: "all".to_owned(),
+            import_search,
+            import_selected: HashSet::new(),
+            process_modal_open: false,
+            process_status_list: Vec::new(),
+            confirm_hide_project: None,
             expanded_dock_tools: HashSet::new(),
             agent_dock_filter: crate::shell::dock::AgentDockFilter::All,
             dock_preview_file: None,
@@ -901,14 +1218,25 @@ impl QuorumApp {
             last_remote_pushed_rev: 0,
             toast_until: None,
             toast_seq: 0,
-            ui_zoom: 1.0,
+            ui_zoom: initial_zoom,
             cli_theme_override: None,
             cli_view_override: None,
             cli_scale_override: None,
+            cli_folder_override: None,
+            last_auto_import_at: Instant::now(),
+            last_limit_check_at: Instant::now(),
+            last_periodic_usage_at: Instant::now(),
+            ollama_pulls: HashMap::new(),
+            cli_install_progress: HashMap::new(),
+            sandbox_progress: HashMap::new(),
+            model_downloads: HashMap::new(),
+            py_logs: Vec::new(),
+            threed_tool_progress: HashMap::new(),
+            threed_live_frame: None,
         };
 
         if !app.profile_loading {
-            app.sync_option_inputs_from_active(cx);
+            app.localize_input_placeholders(cx);
             app.schedule_chat_scroll_bottom();
             if let Some(active_id) = app.store.active_session_id.clone()
                 && app.store.is_session_deferred(&active_id)
@@ -968,8 +1296,13 @@ impl QuorumApp {
 
     fn hydrate_loaded_profile(&mut self, loaded: LoadedBootProfile, cx: &mut Context<Self>) {
         let mut persisted = loaded.data;
+        crate::state::store::migrate_loaded_data(&mut persisted);
+        self.store.profile_read_only = loaded.read_only;
         if let Some(warn) = loaded.warning {
             self.set_toast_tone(warn, ToastTone::Warn, cx);
+        }
+        if let Some(z) = persisted.settings.ui_zoom {
+            self.ui_zoom = z.clamp(0.75, 1.8);
         }
         if persisted.settings.default_cwd.is_empty()
             && let Some(home) = env::var_os("HOME")
@@ -1056,6 +1389,17 @@ impl QuorumApp {
         self.store
             .open_tabs
             .retain(|id| self.store.data.sessions.iter().any(|s| &s.id == id));
+        if self.store.open_tabs.is_empty() {
+            self.store.open_tabs = self
+                .store
+                .data
+                .settings
+                .open_tabs
+                .iter()
+                .filter(|id| self.store.data.sessions.iter().any(|s| &s.id == *id))
+                .cloned()
+                .collect();
+        }
         if let Some(active) = self.store.active_session_id.as_deref()
             && !self.store.data.sessions.iter().any(|s| s.id == active)
         {
@@ -1065,7 +1409,9 @@ impl QuorumApp {
             && let Some(fid) = initial_id
         {
             self.store.active_session_id = Some(fid.clone());
-            self.store.open_tabs = vec![fid];
+            if !self.store.open_tabs.iter().any(|t| t == &fid) {
+                self.store.open_tabs.insert(0, fid);
+            }
         }
         self.store.updater.channel = self.store.data.settings.update_channel.clone();
 
@@ -1082,7 +1428,7 @@ impl QuorumApp {
         self.host_relay_code_input
             .update(cx, |i, cx| i.set_text(host_relay_code, cx));
         self.sync_expanded_provider_inputs(cx);
-        self.sync_option_inputs_from_active(cx);
+        self.localize_input_placeholders(cx);
         self.propagate_theme_to_inputs(cx);
         self.schedule_chat_scroll_bottom();
 
@@ -1092,6 +1438,10 @@ impl QuorumApp {
             self.hydrate_session_async(active_id, cx);
         }
         self.recover_background_chat_jobs(cx);
+        self.drain_inbox_async(cx);
+        if let Some(folder) = self.cli_folder_override.take() {
+            self.new_chat(Some(folder), None, cx);
+        }
 
         if self.store.data.settings.remote.enabled == Some(true) {
             self.refresh_remote_host(cx);
@@ -1167,6 +1517,21 @@ impl QuorumApp {
                         && let Ok(parsed) = val.parse::<f32>()
                     {
                         self.cli_scale_override = Some(parsed);
+                    }
+                }
+                other if !other.starts_with('-') => {
+                    let path = std::path::Path::new(other);
+                    if path.is_dir() {
+                        let resolved = path
+                            .canonicalize()
+                            .unwrap_or_else(|_| path.to_path_buf())
+                            .to_string_lossy()
+                            .into_owned();
+                        if self.profile_loading {
+                            self.cli_folder_override = Some(resolved);
+                        } else {
+                            self.new_chat(Some(resolved), None, cx);
+                        }
                     }
                 }
                 _ => {}
@@ -1247,7 +1612,17 @@ impl QuorumApp {
     }
 
     pub fn flush_profile_on_close(&mut self) {
-        if !self.store.dirty_profile || self.store.profile_read_only {
+        if self.store.profile_read_only {
+            return;
+        }
+        // Wait briefly if a background save thread is finishing so our final write never races.
+        let wait_start = Instant::now();
+        while self.save_in_flight.load(Ordering::SeqCst)
+            && wait_start.elapsed() < Duration::from_millis(1500)
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        if !self.store.dirty_profile && self.store.pending_ack_runs.is_empty() {
             return;
         }
         self.store.dirty_profile = false;
@@ -1371,6 +1746,14 @@ impl QuorumApp {
             self.threed.yaw += 0.015;
             dirty = true;
         }
+        let playing_anim_3d = self.threed.anim_playing
+            && self.store.route == Route::ThreeD
+            && self.threed.tab == ThreeDTab::Animations;
+        if playing_anim_3d && self.threed.anim_last_tick.elapsed() >= Duration::from_millis(120) {
+            self.threed.anim_last_tick = Instant::now();
+            self.threed.anim_frame = self.threed.anim_frame.wrapping_add(1);
+            dirty = true;
+        }
 
         if let Some(until) = self.toast_until
             && Instant::now() >= until
@@ -1381,19 +1764,28 @@ impl QuorumApp {
             dirty = true;
         }
 
-        // Wait until drags/runs settle and debounce 1.5s from the last mutation so background
-        // SQLite writes never fight each other or interrupt gestures.
+        // Debounce 1.5s from the last mutation. Settings changes always save promptly even if a
+        // chat run is active; during active runs, also checkpoint dirty sessions every 15s so a
+        // crash never loses minutes of work.
         if self.store.dirty_profile && self.store.dirty_since.is_none() {
             self.store.dirty_since = Some(Instant::now());
         }
+        let settings_dirty = self.store.settings_rev != self.last_saved_settings_rev;
+        if settings_dirty {
+            self.broadcast_popout_terminal_style();
+        }
+        let save_wait = if self.store.runs.is_empty() || settings_dirty {
+            Duration::from_millis(1500)
+        } else {
+            Duration::from_secs(15)
+        };
         let save_due = self
             .store
             .dirty_since
-            .is_some_and(|t| t.elapsed() >= Duration::from_millis(1500));
+            .is_some_and(|t| t.elapsed() >= save_wait);
         if self.store.dirty_profile
             && save_due
             && !self.store.profile_read_only
-            && self.store.runs.is_empty()
             && !self.sidebar_resizing
             && !self.terminal_resizing
             && self
@@ -1403,7 +1795,7 @@ impl QuorumApp {
         {
             self.store.dirty_profile = false;
             self.store.dirty_since = None;
-            let adopt_settings = self.store.settings_rev != self.last_saved_settings_rev;
+            let adopt_settings = settings_dirty;
             self.last_saved_settings_rev = self.store.settings_rev;
             let acks = std::mem::take(&mut self.store.pending_ack_runs);
             let snapshot = self.store.take_incremental_save_snapshot();
@@ -1458,12 +1850,56 @@ impl QuorumApp {
             self.refresh_limits_if_stale(&prov, cx);
         }
 
+        // Proactive 90-second chat limit check when active chat has a limit configured.
+        if self.started_at.elapsed() >= Duration::from_secs(10)
+            && self.last_limit_check_at.elapsed() >= Duration::from_secs(90)
+            && self
+                .store
+                .active_session()
+                .is_some_and(|s| s.limit.is_some())
+        {
+            self.last_limit_check_at = Instant::now();
+            self.check_active_chat_limit(cx);
+        }
+
+        // Periodic auto-import every 60s when enabled & idle.
+        if self.store.data.settings.auto_import
+            && self.store.runs.is_empty()
+            && self.started_at.elapsed() >= Duration::from_secs(8)
+            && self.last_auto_import_at.elapsed() >= Duration::from_secs(60)
+        {
+            self.last_auto_import_at = Instant::now();
+            self.run_auto_import(cx);
+        }
+
+        // Periodic 10-minute /usage refresh for all enabled metered providers.
+        if self.started_at.elapsed() >= Duration::from_secs(20)
+            && self.last_periodic_usage_at.elapsed() >= Duration::from_secs(600)
+        {
+            self.last_periodic_usage_at = Instant::now();
+            let metered: Vec<String> = crate::state::catalog::enabled_providers(
+                &self.store.data.settings.provider_order,
+                &self.store.data.settings.disabled_providers,
+            )
+            .into_iter()
+            .filter(|p| matches!(*p, "claude" | "codex" | "antigravity" | "kimi"))
+            .filter(|p| self.store.statuses.get(*p).is_some_and(|s| s.installed))
+            .map(ToOwned::to_owned)
+            .collect();
+            for p in metered {
+                self.refresh_limits_if_stale(&p, cx);
+            }
+        }
+
         if dirty {
             cx.notify();
         }
 
         if rotating_3d {
             return Duration::from_millis(16);
+        }
+        if playing_anim_3d {
+            return Duration::from_millis(60);
         }
         if (has_remote_clients && remote_changed)
             || self.store.dirty_profile
@@ -1489,6 +1925,7 @@ impl QuorumApp {
                 Ok(_) => {
                     let _ = this.update(cx, |app, cx| {
                         app.recover_background_chat_jobs(cx);
+                        app.drain_inbox_async(cx);
                     });
                 }
                 Err(err) => {
@@ -1564,6 +2001,10 @@ impl QuorumApp {
                 if let Some(arr) = ev.payload.as_array() {
                     for item in arr {
                         if let Some(run_id) = item["runId"].as_str() {
+                            if self.compaction_collectors.contains_key(run_id) {
+                                self.handle_compaction_event(run_id, &item["event"], cx);
+                                continue;
+                            }
                             if let Some(run_sid) =
                                 self.store.runs.get(run_id).map(|r| r.session_id.clone())
                             {
@@ -1591,6 +2032,10 @@ impl QuorumApp {
                             item
                         };
                         if !run_id.is_empty() {
+                            if self.compaction_collectors.contains_key(run_id) {
+                                self.handle_compaction_event(run_id, inner, cx);
+                                continue;
+                            }
                             if let Some(run_sid) =
                                 self.store.runs.get(run_id).map(|r| r.session_id.clone())
                             {
@@ -1618,6 +2063,9 @@ impl QuorumApp {
                 let Some(run_id) = ev.payload["runId"].as_str() else {
                     return false;
                 };
+                if self.compaction_collectors.contains_key(run_id) {
+                    return self.handle_compaction_event(run_id, &ev.payload["event"], cx);
+                }
                 let mut is_active = false;
                 if let Some(run_sid) = self.store.runs.get(run_id).map(|r| r.session_id.clone()) {
                     self.ensure_session_hydrated_sync(&run_sid);
@@ -1769,7 +2217,13 @@ impl QuorumApp {
                 true
             }
             "3d:event" => {
+                if let Some(pid) = ev.payload["projectId"].as_str()
+                    && self.store.active_threed_id.as_deref() != Some(pid)
+                {
+                    return false;
+                }
                 let inner = &ev.payload["event"];
+                let ev_type = inner["type"].as_str().unwrap_or_default();
                 let line = inner["text"]
                     .as_str()
                     .or_else(|| inner["delta"].as_str())
@@ -1778,8 +2232,9 @@ impl QuorumApp {
                     .or_else(|| inner["reason"].as_str())
                     .map(ToOwned::to_owned)
                     .or_else(|| {
-                        inner["iteration"]
+                        inner["n"]
                             .as_u64()
+                            .or_else(|| inner["iteration"].as_u64())
                             .map(|it| format!("Iteration {it} …"))
                     });
                 if let Some(text) = line {
@@ -1788,7 +2243,12 @@ impl QuorumApp {
                     }
                     self.threed.log.push(text);
                 }
-                if inner["type"].as_str() == Some("done") {
+                if ev_type == "render"
+                    && let Some(id) = self.store.active_threed_id.clone()
+                {
+                    self.load_threed_project(&id, cx);
+                }
+                if ev_type == "done" {
                     self.threed.running = false;
                     if let Some(reason) = inner["reason"].as_str()
                         && !inner["ok"].as_bool().unwrap_or(true)
@@ -1802,20 +2262,43 @@ impl QuorumApp {
                 true
             }
             "wf:event" => {
+                if let (Some(active_run), Some(ev_run)) =
+                    (self.wf_running_id.as_deref(), ev.payload["runId"].as_str())
+                    && active_run != ev_run
+                {
+                    return false;
+                }
                 let ev_type = ev.payload["type"].as_str().unwrap_or_default();
+                if ev_type == "node"
+                    && let Some(nid) = ev.payload["nodeId"].as_str()
+                {
+                    self.wf_ui
+                        .node_statuses
+                        .insert(nid.to_owned(), ev.payload["state"].clone());
+                }
+                if ev_type == "run" {
+                    if let Some(nodes_obj) = ev.payload["record"]["nodes"].as_object() {
+                        for (k, v) in nodes_obj {
+                            self.wf_ui.node_statuses.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if let Some(arts) = ev.payload["record"]["artifacts"].as_array() {
+                        self.wf_ui.last_artifacts = arts.clone();
+                    }
+                }
                 let summary = format_wf_event_summary(&ev.payload);
                 if self.wf_events.len() >= 400 {
                     self.wf_events.drain(..100);
                 }
                 self.wf_events.push(summary);
+                let run_status = ev.payload["status"]
+                    .as_str()
+                    .or_else(|| ev.payload["record"]["status"].as_str());
                 let run_finished = ev_type == "done"
                     || (ev_type == "run"
-                        && matches!(
-                            ev.payload["status"].as_str(),
-                            Some("done" | "failed" | "stopped")
-                        ));
+                        && matches!(run_status, Some("done" | "failed" | "stopped")));
                 if run_finished {
-                    let status = ev.payload["status"].as_str().unwrap_or("done");
+                    let status = run_status.unwrap_or("done");
                     self.wf_running_id = None;
                     let (msg, tone) = match status {
                         "failed" => ("Workflow fehlgeschlagen.", ToastTone::Bad),
@@ -1839,6 +2322,15 @@ impl QuorumApp {
                 if let Some(v) = ev.payload["latestVersion"].as_str() {
                     self.store.updater.latest_version = Some(v.to_owned());
                 }
+                if let Some(tag) = ev.payload["tag"].as_str() {
+                    self.store.updater.tag = Some(tag.to_owned());
+                }
+                if let Some(sz) = ev.payload["assetSize"].as_u64() {
+                    self.store.updater.asset_size = Some(sz);
+                }
+                if let Some(pub_at) = ev.payload["publishedAt"].as_str() {
+                    self.store.updater.published_at = Some(pub_at.to_owned());
+                }
                 if let Some(p) = ev.payload["progress"]["percent"]
                     .as_f64()
                     .or_else(|| ev.payload["percent"].as_f64())
@@ -1857,6 +2349,221 @@ impl QuorumApp {
                 if let Some(p) = ev.payload["percent"].as_f64() {
                     self.store.updater.status = "downloading".to_owned();
                     self.store.updater.progress = Some(p as f32);
+                    if let Some(t) = ev.payload["transferred"].as_u64() {
+                        self.store.updater.transferred = Some(t);
+                    }
+                    if let Some(tot) = ev.payload["total"].as_u64() {
+                        self.store.updater.total_bytes = Some(tot);
+                    }
+                    if let Some(bps) = ev.payload["bytesPerSecond"].as_u64() {
+                        self.store.updater.bytes_per_second = Some(bps);
+                    }
+                    return true;
+                }
+                false
+            }
+            "inbox:changed" => {
+                self.drain_inbox_async(cx);
+                false
+            }
+            "remote:settings-patch" => {
+                let mut changed = false;
+                if let Some(raw_devs) = ev.payload.get("trustedDevices")
+                    && let Ok(devs) = serde_json::from_value(raw_devs.clone())
+                {
+                    self.store.data.settings.remote.trusted_devices = devs;
+                    changed = true;
+                }
+                if let Some(code_val) = ev.payload.get("relayCode") {
+                    self.store.data.settings.remote.relay_code =
+                        code_val.as_str().map(ToOwned::to_owned);
+                    let code_str = self
+                        .store
+                        .data
+                        .settings
+                        .remote
+                        .relay_code
+                        .clone()
+                        .unwrap_or_default();
+                    self.host_relay_code_input
+                        .update(cx, |i, cx| i.set_text(code_str, cx));
+                    changed = true;
+                }
+                if let Some(hash_val) = ev.payload.get("passwordHash") {
+                    self.store.data.settings.remote.password_hash =
+                        hash_val.as_str().map(ToOwned::to_owned);
+                    changed = true;
+                }
+                if changed {
+                    self.store.mark_settings_dirty();
+                }
+                changed
+            }
+            "usage:report" => {
+                if let Ok(report) =
+                    serde_json::from_value::<crate::state::models::UsageReport>(ev.payload)
+                {
+                    self.store.usage_report = Some(report);
+                    self.store.usage_report_rev = self.store.usage_report_rev.wrapping_add(1);
+                    self.store.codex_limits_at = now_ms();
+                    return true;
+                }
+                false
+            }
+            "ollama:progress" => {
+                if let Some(model) = ev.payload["model"].as_str() {
+                    if ev.payload["done"].as_bool().unwrap_or(false)
+                        || ev.payload["error"].as_str().is_some()
+                    {
+                        self.ollama_pulls.remove(model);
+                    } else {
+                        self.ollama_pulls.insert(model.to_owned(), ev.payload);
+                    }
+                    return true;
+                }
+                false
+            }
+            "cli:install-progress" => {
+                if let Some(prov) = ev.payload["provider"].as_str() {
+                    self.cli_install_progress
+                        .insert(prov.to_owned(), ev.payload);
+                    return true;
+                }
+                false
+            }
+            "sandbox:progress" => {
+                if let Some(prov) = ev.payload["provider"].as_str() {
+                    self.sandbox_progress.insert(prov.to_owned(), ev.payload);
+                    return true;
+                }
+                false
+            }
+            "models:download" | "models:progress" => {
+                if let Some(id) = ev.payload["id"]
+                    .as_str()
+                    .or_else(|| ev.payload["repoId"].as_str())
+                {
+                    self.model_downloads.insert(id.to_owned(), ev.payload);
+                    return true;
+                }
+                false
+            }
+            "models:registry" => {
+                if let Some(arr) = ev.payload.as_array() {
+                    self.local_models = arr.clone();
+                    return true;
+                }
+                self.refresh_local_models(cx);
+                false
+            }
+            "models:event" => {
+                if let Some(mid) = ev.payload["id"]
+                    .as_str()
+                    .or_else(|| ev.payload["modelId"].as_str())
+                {
+                    match ev.payload["type"].as_str() {
+                        Some("loaded") => {
+                            self.models_ui.loaded_ids.insert(mid.to_owned());
+                            return true;
+                        }
+                        Some("unloaded" | "error") => {
+                            self.models_ui.loaded_ids.remove(mid);
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+                false
+            }
+            "models:chat-event" => {
+                let run_id = ev.payload["runId"].as_str().unwrap_or_default();
+                if self.models_ui.test_running_id.as_deref() != Some(run_id) {
+                    return false;
+                }
+                let inner = &ev.payload["event"];
+                match inner["type"].as_str() {
+                    Some("text") => {
+                        if let Some(d) = inner["delta"].as_str() {
+                            self.models_ui.test_output.push_str(d);
+                            return true;
+                        }
+                    }
+                    Some("done") => {
+                        self.models_ui.test_running_id = None;
+                        if let Some(err) = inner["error"].as_str() {
+                            self.models_ui
+                                .test_output
+                                .push_str(&format!("\n[Fehler: {err}]"));
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+                false
+            }
+            "py:log" => {
+                let line = ev.payload["line"]
+                    .as_str()
+                    .or_else(|| ev.payload["text"].as_str())
+                    .or_else(|| ev.payload.as_str())
+                    .map(ToOwned::to_owned);
+                if let Some(text) = line {
+                    if self.py_logs.len() >= 300 {
+                        self.py_logs.drain(..100);
+                    }
+                    self.py_logs.push(text);
+                    return true;
+                }
+                false
+            }
+            "3d:tool-progress" => {
+                if let Some(tool) = ev.payload["tool"]
+                    .as_str()
+                    .or_else(|| ev.payload["id"].as_str())
+                {
+                    let done = matches!(
+                        ev.payload["stage"].as_str(),
+                        Some("done" | "error" | "cancelled")
+                    );
+                    self.threed_tool_progress
+                        .insert(tool.to_owned(), ev.payload);
+                    if done {
+                        self.refresh_threed_tools(cx);
+                    }
+                    return true;
+                }
+                false
+            }
+            "3d:frame" => {
+                if let Some(pid) = ev.payload["projectId"].as_str()
+                    && self.store.active_threed_id.as_deref() != Some(pid)
+                {
+                    return false;
+                }
+                if let Some(err) = ev.payload["error"].as_str() {
+                    self.threed.live_error = Some(err.to_owned());
+                    self.threed.viewer_open = false;
+                    return true;
+                }
+                if let Some(b64) = ev.payload["jpeg"]
+                    .as_str()
+                    .or_else(|| ev.payload["data"].as_str())
+                    .or_else(|| ev.payload["png"].as_str())
+                {
+                    self.threed_live_frame = Some(b64.to_owned());
+                    if let Some(bytes) = crate::state::store::decode_base64(b64) {
+                        self.threed.live_frame_seq = self.threed.live_frame_seq.wrapping_add(1);
+                        let pid = self.store.active_threed_id.as_deref().unwrap_or("live");
+                        let slot = self.threed.live_frame_seq % 2;
+                        let path =
+                            std::env::temp_dir().join(format!("quorum-3d-live-{pid}-{slot}.jpg"));
+                        if std::fs::write(&path, bytes).is_ok()
+                            && let Some(p_str) = path.to_str()
+                        {
+                            self.threed.live_frame_path = Some(p_str.to_owned());
+                            self.threed.live_error = None;
+                        }
+                    }
                     return true;
                 }
                 false
@@ -1888,6 +2595,7 @@ impl QuorumApp {
             message: message.into(),
             tone,
             undo_label: None,
+            undo_action: None,
         });
         self.toast_until = Some(Instant::now() + Duration::from_secs(4));
         self.toast_seq = self.toast_seq.wrapping_add(1);
@@ -1900,10 +2608,21 @@ impl QuorumApp {
         undo_label: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
+        self.set_undo_toast_action(message, undo_label, ToastUndoAction::DeleteChat, cx);
+    }
+
+    pub fn set_undo_toast_action(
+        &mut self,
+        message: impl Into<String>,
+        undo_label: impl Into<String>,
+        action: ToastUndoAction,
+        cx: &mut Context<Self>,
+    ) {
         self.store.toast = Some(ToastState {
             message: message.into(),
             tone: ToastTone::Warn,
             undo_label: Some(undo_label.into()),
+            undo_action: Some(action),
         });
         self.toast_until = Some(Instant::now() + Duration::from_secs(6));
         self.toast_seq = self.toast_seq.wrapping_add(1);
@@ -1956,22 +2675,81 @@ impl QuorumApp {
         cx.notify();
     }
 
-    fn sync_option_inputs_from_active(&mut self, cx: &mut Context<Self>) {
-        let (sp, ea, prov_name) = self
+    pub(super) fn sync_option_inputs_from_active(&mut self, cx: &mut Context<Self>) {
+        let (opts, prov_name, chat_mode) = self
             .store
             .active_session()
             .map(|s| {
                 (
-                    s.options.system_prompt.clone().unwrap_or_default(),
-                    s.options.extra_args.clone().unwrap_or_default(),
+                    s.options.clone(),
                     crate::state::catalog::provider_meta(&s.provider).name,
+                    crate::state::context::effective_chat_mode(&s.options),
                 )
             })
-            .unwrap_or_else(|| (String::new(), String::new(), "Claude Code"));
-        self.system_prompt_input
-            .update(cx, |i, cx| i.set_text(sp, cx));
-        self.extra_args_input.update(cx, |i, cx| i.set_text(ea, cx));
-        let placeholder = format!("Nachricht an {prov_name} …   (/ für Befehle, @ für Dateien)");
+            .unwrap_or_else(|| (Default::default(), "Claude Code", "coding"));
+        self.system_prompt_input.update(cx, |i, cx| {
+            i.set_text(opts.system_prompt.clone().unwrap_or_default(), cx)
+        });
+        self.extra_args_input.update(cx, |i, cx| {
+            i.set_text(opts.extra_args.clone().unwrap_or_default(), cx)
+        });
+        self.opt_inputs.allowed_tools.update(cx, |i, cx| {
+            i.set_text(opts.allowed_tools.clone().unwrap_or_default(), cx)
+        });
+        self.opt_inputs.disallowed_tools.update(cx, |i, cx| {
+            i.set_text(opts.disallowed_tools.clone().unwrap_or_default(), cx)
+        });
+        self.opt_inputs.mcp_config.update(cx, |i, cx| {
+            i.set_text(opts.mcp_config.clone().unwrap_or_default(), cx)
+        });
+        self.opt_inputs.agents_json.update(cx, |i, cx| {
+            i.set_text(opts.agents_json.clone().unwrap_or_default(), cx)
+        });
+        self.opt_inputs.max_budget.update(cx, |i, cx| {
+            i.set_text(
+                opts.max_budget_usd
+                    .map(|v| format!("{v}"))
+                    .unwrap_or_default(),
+                cx,
+            )
+        });
+        self.opt_inputs.profile.update(cx, |i, cx| {
+            i.set_text(opts.profile.clone().unwrap_or_default(), cx)
+        });
+        self.opt_inputs.local_provider.update(cx, |i, cx| {
+            i.set_text(opts.local_provider.clone().unwrap_or_default(), cx)
+        });
+        self.opt_inputs
+            .config_overrides
+            .update(cx, |i, cx| i.set_text(opts.config_overrides.join(", "), cx));
+        self.opt_inputs.json_schema.update(cx, |i, cx| {
+            i.set_text(opts.json_schema.clone().unwrap_or_default(), cx)
+        });
+        self.opt_inputs.project.update(cx, |i, cx| {
+            i.set_text(opts.project.clone().unwrap_or_default(), cx)
+        });
+        self.opt_inputs.agent.update(cx, |i, cx| {
+            i.set_text(opts.agent.clone().unwrap_or_default(), cx)
+        });
+        let lang = self.lang;
+        let placeholder = match chat_mode {
+            "image" => tr(lang, "Bild beschreiben …").to_owned(),
+            "model" => tr(lang, "3D-Modell beschreiben …").to_owned(),
+            "text" => {
+                if lang == Lang::En {
+                    format!("Message {prov_name} …")
+                } else {
+                    format!("Nachricht an {prov_name} …")
+                }
+            }
+            _ => {
+                if lang == Lang::En {
+                    format!("Message {prov_name} …   (/ for commands, @ for files)")
+                } else {
+                    format!("Nachricht an {prov_name} …   (/ für Befehle, @ für Dateien)")
+                }
+            }
+        };
         self.composer.update(cx, |i, cx| {
             i.set_placeholder(placeholder);
             cx.notify();
@@ -1987,9 +2765,21 @@ impl QuorumApp {
             &self.chat_search_input,
             &self.composer,
             &self.picker_search,
+            &self.fallback_picker_search,
             &self.goal_verify_input,
             &self.system_prompt_input,
             &self.extra_args_input,
+            &self.opt_inputs.allowed_tools,
+            &self.opt_inputs.disallowed_tools,
+            &self.opt_inputs.mcp_config,
+            &self.opt_inputs.agents_json,
+            &self.opt_inputs.max_budget,
+            &self.opt_inputs.profile,
+            &self.opt_inputs.local_provider,
+            &self.opt_inputs.config_overrides,
+            &self.opt_inputs.json_schema,
+            &self.opt_inputs.project,
+            &self.opt_inputs.agent,
             &self.threed_prompt,
             &self.remote_host_input,
             &self.remote_port_input,
@@ -1999,6 +2789,8 @@ impl QuorumApp {
             &self.remote_pair_code_input,
             &self.remote_pair_password_input,
             &self.remote_chat_input,
+            &self.remote_ui.sidebar_search,
+            &self.remote_ui.cwd_input,
             &self.host_port_input,
             &self.host_relay_url_input,
             &self.host_relay_code_input,
@@ -2006,16 +2798,31 @@ impl QuorumApp {
             &self.wf_input,
             &self.wf_node_label_input,
             &self.wf_node_prompt_input,
+            &self.wf_ui.name_input,
+            &self.wf_ui.image_negative_input,
             &self.hf_query_input,
+            &self.models_ui.test_prompt_input,
             &self.tools_cmd_input,
             &self.settings_cwd_input,
             &self.settings_shell_input,
             &self.settings_search,
+            &self.import_search,
             &self.global_system_prompt_input,
             &self.provider_system_prompt_input,
             &self.provider_extra_args_input,
             &self.provider_binary_input,
             &self.provider_ollama_host_input,
+            &self.provider_ui.quick_hotkey_input,
+            &self.provider_ui.model_search,
+            &self.provider_ui.custom_model_input,
+            &self.provider_ui.api_name_input,
+            &self.provider_ui.api_url_input,
+            &self.provider_ui.api_key_input,
+            &self.provider_ui.api_models_input,
+            &self.provider_ui.acp_name_input,
+            &self.provider_ui.acp_cmd_input,
+            &self.provider_ui.acp_args_input,
+            &self.provider_ui.ollama_pull_input,
         ];
         for entity in all {
             entity.update(cx, |input, cx| {
@@ -2035,6 +2842,26 @@ impl QuorumApp {
         let primary = mods.control || mods.platform;
         let plain_primary = primary && !mods.shift && !mods.alt;
         let key_lower = event.keystroke.key.to_ascii_lowercase();
+        if self.palette_open && !primary && !mods.alt {
+            match key_lower.as_str() {
+                "up" => {
+                    self.move_palette_selection(-1, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "down" => {
+                    self.move_palette_selection(1, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "enter" => {
+                    self.submit_palette_selection(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match key_lower.as_str() {
             "escape" => self.handle_escape_layered(window, cx),
             "k" if plain_primary => {
@@ -2065,7 +2892,7 @@ impl QuorumApp {
                 }
             }
             "c" if primary && mods.shift && !mods.alt => {
-                if !self.terminal_focus.is_focused(window) {
+                if !self.terminal_focus.is_focused(window) && self.store.route == Route::Chat {
                     self.copy_last_assistant_reply(cx);
                 }
             }
@@ -2090,7 +2917,11 @@ impl QuorumApp {
                     self.focus_composer(window, cx);
                 }
             }
-            "m" if plain_primary => self.open_model_picker(window, cx),
+            "m" if plain_primary => {
+                if matches!(self.store.route, Route::Chat | Route::ThreeD) {
+                    self.open_model_picker(window, cx);
+                }
+            }
             "l" if plain_primary => {
                 self.store.route = Route::Chat;
                 self.focus_composer(window, cx);
@@ -2104,13 +2935,21 @@ impl QuorumApp {
                 window.focus(&focus, cx);
             }
             "f" if primary && mods.shift && !mods.alt => {
-                self.open_chat_search(window, cx);
+                if self.store.route == Route::Chat {
+                    self.open_chat_search(window, cx);
+                }
             }
             "a" if primary && mods.shift && !mods.alt => {
-                self.toggle_dock(DockPanel::Agents, cx);
+                if self.store.route == Route::Chat {
+                    self.toggle_dock(DockPanel::Agents, cx);
+                }
             }
             "b" if plain_primary => self.toggle_sidebar(cx),
-            "`" if plain_primary => self.toggle_terminal(window, cx),
+            "`" | "^" | "dead" | "°" if plain_primary => {
+                if self.store.route == Route::Chat {
+                    self.toggle_terminal(window, cx);
+                }
+            }
             "," if plain_primary => {
                 if self.store.settings_tab.is_some() {
                     self.store.settings_tab = None;
@@ -2123,16 +2962,30 @@ impl QuorumApp {
                 }
             }
             "=" | "+" if primary && !mods.alt => {
-                self.ui_zoom = (self.ui_zoom + 0.1).clamp(0.75, 1.8);
-                cx.notify();
+                self.ui_zoom = ((self.ui_zoom + 0.1) * 100.0).round() / 100.0;
+                self.ui_zoom = self.ui_zoom.clamp(0.75, 1.8);
+                self.store.data.settings.ui_zoom = Some(self.ui_zoom);
+                self.store.mark_settings_dirty();
+                self.set_toast(
+                    format!("Zoom: {}%", (self.ui_zoom * 100.0).round() as u32),
+                    cx,
+                );
             }
             "-" if plain_primary => {
-                self.ui_zoom = (self.ui_zoom - 0.1).clamp(0.75, 1.8);
-                cx.notify();
+                self.ui_zoom = ((self.ui_zoom - 0.1) * 100.0).round() / 100.0;
+                self.ui_zoom = self.ui_zoom.clamp(0.75, 1.8);
+                self.store.data.settings.ui_zoom = Some(self.ui_zoom);
+                self.store.mark_settings_dirty();
+                self.set_toast(
+                    format!("Zoom: {}%", (self.ui_zoom * 100.0).round() as u32),
+                    cx,
+                );
             }
             "0" if plain_primary => {
                 self.ui_zoom = 1.0;
-                cx.notify();
+                self.store.data.settings.ui_zoom = Some(1.0);
+                self.store.mark_settings_dirty();
+                self.set_toast("Zoom: 100%", cx);
             }
             _ => {}
         }
@@ -2178,16 +3031,30 @@ impl QuorumApp {
             cx.notify();
             return;
         }
+        if self.lightbox.is_some() {
+            self.lightbox = None;
+            cx.notify();
+            return;
+        }
         if self.store.settings_tab.is_some()
             || self.store.options_open
             || self.store.import_modal_open
+            || self.fallback_dialog_open
+            || self.process_modal_open
             || self.threed_tools_open
         {
             self.store.settings_tab = None;
             self.store.options_open = false;
             self.store.import_modal_open = false;
+            self.fallback_dialog_open = false;
+            self.process_modal_open = false;
             self.threed_tools_open = false;
             self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.dock_maximized {
+            self.dock_maximized = false;
             cx.notify();
             return;
         }
@@ -2198,7 +3065,8 @@ impl QuorumApp {
             cx.notify();
             return;
         }
-        if let Some(sid) = self.store.active_session_id.clone()
+        if self.store.route == Route::Chat
+            && let Some(sid) = self.store.active_session_id.clone()
             && let Some(run_id) = self.store.active_run_id(&sid)
         {
             self.stop_run(&run_id, cx);
@@ -2310,16 +3178,19 @@ impl Render for QuorumApp {
             .size_full()
             .text_color(theme.text)
             .font_family(".SystemUIFont")
-            .when(self.sidebar_resizing, |d| d.cursor_col_resize())
+            .when(self.sidebar_resizing || self.dock_resizing, |d| {
+                d.cursor_col_resize()
+            })
             .when(self.terminal_resizing, |d| d.cursor_row_resize())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_global_keys))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
-                    if this.sidebar_resizing || this.terminal_resizing {
+                    if this.sidebar_resizing || this.terminal_resizing || this.dock_resizing {
                         this.sidebar_resizing = false;
                         this.terminal_resizing = false;
+                        this.dock_resizing = false;
                         this.store.mark_dirty();
                         cx.notify();
                     }
@@ -2329,9 +3200,10 @@ impl Render for QuorumApp {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
-                    if this.sidebar_resizing || this.terminal_resizing {
+                    if this.sidebar_resizing || this.terminal_resizing || this.dock_resizing {
                         this.sidebar_resizing = false;
                         this.terminal_resizing = false;
+                        this.dock_resizing = false;
                         this.store.mark_dirty();
                         cx.notify();
                     }
@@ -2367,7 +3239,37 @@ impl Render for QuorumApp {
                             cx.notify();
                         },
                     ))
+                    .on_drag_move(cx.listener(
+                        |this, ev: &DragMoveEvent<dock::DockResizeDrag>, window, cx| {
+                            cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
+                            let scale = this
+                                .cli_scale_override
+                                .unwrap_or_else(|| cx.text_scale_factor())
+                                .clamp(0.75, 3.0);
+                            let body_w: f32 = ev.bounds.size.width.into();
+                            let rel_x: f32 = (ev.event.position.x - ev.bounds.origin.x).into();
+                            let right_edge: f32 =
+                                (ev.bounds.origin.x + ev.bounds.size.width).into();
+                            let mouse_x: f32 = ev.event.position.x.into();
+                            let max_w = ((body_w / scale) * 0.55).clamp(280.0, 640.0);
+                            let next_w = if this.dock_left {
+                                let sb = if this.sidebar_open {
+                                    this.sidebar_width + 8.0
+                                } else {
+                                    0.0
+                                };
+                                ((rel_x / scale) - sb - 12.0).clamp(240.0, max_w)
+                            } else {
+                                ((right_edge - mouse_x) / scale - 12.0).clamp(240.0, max_w)
+                            };
+                            this.dock_width = next_w;
+                            this.dock_maximized = false;
+                            this.dock_resizing = true;
+                            cx.notify();
+                        },
+                    ))
                     .child(sidebar::render_sidebar(self, cx))
+                    .when(self.dock_left, |d| d.child(dock::render_dock(self, cx)))
                     .child(
                         island(&theme)
                             .relative()
@@ -2414,7 +3316,7 @@ impl Render for QuorumApp {
                             .child(shell_terminal::render_terminal_drawer(self, window, cx))
                             .child(tabs::render_process_bar(self, cx)),
                     )
-                    .child(dock::render_dock(self, cx)),
+                    .when(!self.dock_left, |d| d.child(dock::render_dock(self, cx))),
             )
             .child(topbar::render_panels_popover(self, cx))
             .child(sidebar::render_sidebar_overlays(self, cx))
@@ -2435,6 +3337,9 @@ impl Render for QuorumApp {
                 )
             })
             .child(render_import_modal(self, cx))
+            .child(render_fallback_dialog(self, cx))
+            .child(tabs::render_process_modal(self, cx))
+            .child(render_lightbox_modal(self, cx))
             .child(render_settings_modal(self, cx))
             .child(render_command_palette(self, cx))
             .when_some(self.store.toast.clone(), |d, toast| {
@@ -2465,12 +3370,19 @@ impl Render for QuorumApp {
                                     .child(SharedString::from(toast.message)),
                             )
                             .when_some(toast.undo_label, |row, undo_text| {
+                                let undo_action = toast.undo_action.clone();
                                 row.child(
                                     btn_ghost(&theme)
                                         .id("toast-undo-btn")
                                         .text_color(theme.accent)
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.undo_delete_chat(cx);
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            match undo_action.as_ref() {
+                                                Some(ToastUndoAction::CompactChat(sid)) => {
+                                                    this.undo_compact(sid, cx);
+                                                    this.dismiss_toast(cx);
+                                                }
+                                                _ => this.undo_delete_chat(cx),
+                                            }
                                         }))
                                         .child(icon("undo-2", 12.0, theme.accent))
                                         .child(SharedString::from(undo_text)),
@@ -2515,14 +3427,25 @@ fn format_wf_event_summary(payload: &Value) -> String {
     let ev_type = payload["type"].as_str().unwrap_or("event");
     if ev_type == "node" {
         let node = payload["nodeId"].as_str().unwrap_or("node");
-        let status = payload["status"].as_str().unwrap_or("...");
-        if let Some(err) = payload["error"].as_str() {
+        let st = &payload["state"];
+        let status = st["status"]
+            .as_str()
+            .or_else(|| payload["status"].as_str())
+            .unwrap_or("...");
+        let err = st["error"].as_str().or_else(|| payload["error"].as_str());
+        if let Some(err) = err {
             return format!("[{node}] {status}: {err}");
+        }
+        if let Some(ms) = st["ms"].as_u64() {
+            return format!("[{node}] {status} ({ms} ms)");
         }
         return format!("[{node}] {status}");
     }
     if ev_type == "run" {
-        let status = payload["status"].as_str().unwrap_or("done");
+        let status = payload["status"]
+            .as_str()
+            .or_else(|| payload["record"]["status"].as_str())
+            .unwrap_or("done");
         return format!("Laufstatus: {status}");
     }
     if let Some(text) = payload["text"]

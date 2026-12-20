@@ -65,6 +65,26 @@ impl QuorumApp {
                         self.remote_client.send_select_session(&id);
                     }
                 }
+                let next_count = state
+                    .get("selectedDetail")
+                    .and_then(|d| d["messages"].as_array())
+                    .map_or(0, Vec::len);
+                let any_running = self
+                    .remote_ui
+                    .client_session_id
+                    .as_deref()
+                    .and_then(|sid| {
+                        state["sessions"]
+                            .as_array()?
+                            .iter()
+                            .find(|s| s["id"].as_str() == Some(sid))
+                    })
+                    .and_then(|s| s["running"].as_bool())
+                    .unwrap_or(false);
+                if next_count != self.remote_ui.last_msg_count || any_running {
+                    self.remote_ui.last_msg_count = next_count;
+                    self.remote_ui.messages_scroll.scroll_to_bottom();
+                }
                 self.remote_ui.client_state = Some(state);
             }
             RemoteClientEvent::ProfileUpdated(profile) => {
@@ -220,7 +240,10 @@ impl QuorumApp {
                 .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
                 self.export_workspace_zip_for_cwd(cwd, cx);
             }
-            "dismiss_banner" => {}
+            "dismiss_banner" if !sid.is_empty() && self.store.banners.remove(sid).is_some() => {
+                self.store.remote_rev = self.store.remote_rev.wrapping_add(1);
+                cx.notify();
+            }
             _ => {}
         }
     }
@@ -253,6 +276,9 @@ impl QuorumApp {
                 .push(QueuedMessage {
                     id: Uuid::new_v4().to_string(),
                     text,
+                    images: Vec::new(),
+                    attachments: Vec::new(),
+                    files: Vec::new(),
                 });
             self.store.remote_rev = self.store.remote_rev.wrapping_add(1);
             cx.notify();
@@ -518,19 +544,36 @@ impl QuorumApp {
             },
         };
         let device_name = self.remote_device_name_input.read(cx).text().to_owned();
-        let (code, password) = match self.remote_ui.auth_mode {
-            RemoteAuthMode::Password => (
-                None,
-                Some(self.remote_pair_password_input.read(cx).text().to_owned()),
-            ),
-            RemoteAuthMode::Code => {
-                let c = self
-                    .remote_pair_code_input
-                    .read(cx)
-                    .text()
-                    .trim()
-                    .to_owned();
-                (if c.is_empty() { None } else { Some(c) }, None)
+        let (code, password) = if self.remote_ui.conn_mode == RemoteConnMode::Relay {
+            let pw = self.remote_pair_password_input.read(cx).text().to_owned();
+            if !pw.trim().is_empty() {
+                self.remote_pair_password_input
+                    .update(cx, |i, cx| i.clear(cx));
+                (None, Some(pw))
+            } else {
+                (None, None)
+            }
+        } else {
+            match self.remote_ui.auth_mode {
+                RemoteAuthMode::Password => {
+                    let pw = self.remote_pair_password_input.read(cx).text().to_owned();
+                    if pw.trim().is_empty() {
+                        self.set_toast_tone("Bitte Passwort eingeben.", ToastTone::Warn, cx);
+                        return;
+                    }
+                    self.remote_pair_password_input
+                        .update(cx, |i, cx| i.clear(cx));
+                    (None, Some(pw))
+                }
+                RemoteAuthMode::Code => {
+                    let c = self
+                        .remote_pair_code_input
+                        .read(cx)
+                        .text()
+                        .trim()
+                        .to_owned();
+                    (if c.is_empty() { None } else { Some(c) }, None)
+                }
             }
         };
 
@@ -585,12 +628,21 @@ impl QuorumApp {
         if text.is_empty() {
             return;
         }
+        let is_running = self
+            .remote_ui
+            .client_state
+            .as_ref()
+            .and_then(|st| st["sessions"].as_array())
+            .and_then(|arr| arr.iter().find(|s| s["id"].as_str() == Some(sid.as_str())))
+            .and_then(|s| s["running"].as_bool())
+            .unwrap_or(false);
+        let send_mode = if is_running { "queue" } else { "direct" };
         self.remote_chat_input.update(cx, |i, cx| i.clear(cx));
         self.remote_client.send_command(json!({
             "type": "send_message",
             "sessionId": sid,
             "text": text,
-            "mode": "direct",
+            "mode": send_mode,
         }));
     }
 
@@ -692,11 +744,11 @@ impl QuorumApp {
     pub fn save_remote_network_settings(&mut self, cx: &mut Context<Self>) {
         let port_raw = self.host_port_input.read(cx).text().trim().to_owned();
         let Ok(port) = port_raw.parse::<u16>() else {
-            self.set_toast_tone("Ungültiger Host-Port (1–65535).", ToastTone::Warn, cx);
+            self.set_toast_tone("Ungültiger Host-Port (1024–65535).", ToastTone::Warn, cx);
             return;
         };
-        if port == 0 {
-            self.set_toast_tone("Ungültiger Host-Port (1–65535).", ToastTone::Warn, cx);
+        if port < 1024 {
+            self.set_toast_tone("Ungültiger Host-Port (1024–65535).", ToastTone::Warn, cx);
             return;
         }
         let relay_url = self.host_relay_url_input.read(cx).text().trim().to_owned();
@@ -734,7 +786,12 @@ impl QuorumApp {
         cx.spawn(async move |this, cx| {
             let res = backend.call_async("remote:set-password", &[arg]).await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok(_) => {
+                Ok(val) => {
+                    if let Some(hash) = val.get("passwordHash") {
+                        app.store.data.settings.remote.password_hash =
+                            hash.as_str().map(ToOwned::to_owned);
+                        app.store.mark_settings_dirty();
+                    }
                     app.refresh_remote_host(cx);
                     app.set_toast_tone("Host-Passwort aktualisiert.", ToastTone::Ok, cx);
                 }
@@ -744,6 +801,114 @@ impl QuorumApp {
             });
         })
         .detach();
+    }
+
+    pub fn edit_saved_remote_host(&mut self, host: &SavedRemoteHost, cx: &mut Context<Self>) {
+        match &host.mode {
+            RemoteClientMode::Direct { host: h, port } => {
+                self.remote_ui.conn_mode = RemoteConnMode::Direct;
+                let h_owned = h.clone();
+                let port_str = port.to_string();
+                self.remote_host_input
+                    .update(cx, |i, cx| i.set_text(h_owned, cx));
+                self.remote_port_input
+                    .update(cx, |i, cx| i.set_text(port_str, cx));
+            }
+            RemoteClientMode::Relay { url, code } => {
+                self.remote_ui.conn_mode = RemoteConnMode::Relay;
+                let u_owned = url.clone();
+                let c_owned = code.clone();
+                self.remote_relay_url_input
+                    .update(cx, |i, cx| i.set_text(u_owned, cx));
+                self.remote_relay_code_input
+                    .update(cx, |i, cx| i.set_text(c_owned, cx));
+            }
+        }
+        let dev_name = host.device_name.clone();
+        self.remote_device_name_input
+            .update(cx, |i, cx| i.set_text(dev_name, cx));
+        self.set_toast_tone("Host-Daten in Formular geladen.", ToastTone::Info, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_remote_pair_password_visibility(&mut self, cx: &mut Context<Self>) {
+        self.provider_ui.remote_password_visible = !self.provider_ui.remote_password_visible;
+        let masked = !self.provider_ui.remote_password_visible;
+        self.remote_pair_password_input.update(cx, |i, cx| {
+            i.set_password(masked);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn send_remote_set_model(&mut self, session_id: &str, provider: &str, model: &str) {
+        self.remote_client.send_command(json!({
+            "type": "set_model",
+            "sessionId": session_id,
+            "provider": provider,
+            "model": model,
+        }));
+    }
+
+    pub fn send_remote_set_effort(&mut self, session_id: &str, effort: &str) {
+        self.remote_client.send_command(json!({
+            "type": "set_effort",
+            "sessionId": session_id,
+            "effort": effort,
+        }));
+    }
+
+    pub fn send_remote_set_speed(&mut self, session_id: &str, speed: &str) {
+        self.remote_client.send_command(json!({
+            "type": "set_speed",
+            "sessionId": session_id,
+            "speed": speed,
+        }));
+    }
+
+    pub fn send_remote_set_ultracode(&mut self, session_id: &str, enabled: bool) {
+        self.remote_client.send_command(json!({
+            "type": "set_ultracode",
+            "sessionId": session_id,
+            "ultracode": enabled,
+        }));
+    }
+
+    pub fn send_remote_set_chat_mode(&mut self, session_id: &str, chat_mode: &str) {
+        self.remote_client.send_command(json!({
+            "type": "set_chat_mode",
+            "sessionId": session_id,
+            "chatMode": chat_mode,
+        }));
+    }
+
+    pub fn send_remote_set_permission_mode(&mut self, session_id: &str, mode: &str) {
+        self.remote_client.send_command(json!({
+            "type": "set_permission_mode",
+            "sessionId": session_id,
+            "mode": mode,
+        }));
+    }
+
+    pub fn send_remote_set_cwd(&mut self, session_id: &str, cwd: &str, cx: &mut Context<Self>) {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.remote_client.send_command(json!({
+            "type": "set_cwd",
+            "sessionId": session_id,
+            "cwd": trimmed,
+        }));
+        self.remote_ui.cwd_editing = false;
+        self.set_toast_tone("Arbeitsordner auf Host aktualisiert.", ToastTone::Ok, cx);
+    }
+
+    pub fn send_remote_dismiss_banner(&mut self, session_id: &str) {
+        self.remote_client.send_command(json!({
+            "type": "dismiss_banner",
+            "sessionId": session_id,
+        }));
     }
 
     pub fn revoke_remote_device(&mut self, dev_id: &str, cx: &mut Context<Self>) {

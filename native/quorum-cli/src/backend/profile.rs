@@ -74,12 +74,26 @@ impl ProfileHandle {
             },
             "messages": messages,
         });
-        let Ok(line) = serde_json::to_string(&entry) else {
+        let Ok(payload) = serde_json::to_string(&entry) else {
             return;
         };
+        let dir = self.root.join("inbox");
+        if fs::create_dir_all(&dir).is_ok() {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let name = format!("{now_ms}-{}-{}.json", std::process::id(), session.id);
+            let tmp = dir.join(format!(".{name}"));
+            let target = dir.join(name);
+            if fs::write(&tmp, &payload).is_ok() && fs::rename(&tmp, &target).is_ok() {
+                return;
+            }
+            let _ = fs::remove_file(&tmp);
+        }
         let path = self.root.join("inbox.jsonl");
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(file, "{line}");
+            let _ = writeln!(file, "{payload}");
         }
     }
 }

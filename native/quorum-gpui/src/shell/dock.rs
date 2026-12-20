@@ -6,12 +6,19 @@ use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
 use crate::ui::motion::{SPRING_SMOOTH, pulsing_dot, spring_phase};
 use crate::ui::primitives::{
-    badge, btn_danger, h_divider, icon_btn, icon_btn_danger, icon_for_btn, icon_for_danger_btn,
-    island, simple_tooltip,
+    badge, btn_danger, btn_ghost, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
+    icon_for_danger_btn, island, simple_tooltip,
 };
-use gpui::{AnimationExt, AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use gpui::{
+    AnimationExt, AnyElement, Context, Empty, FontWeight, MouseButton, MouseDownEvent,
+    SharedString, div, prelude::*, px,
+};
 use quorum_core::agents::{AgentKind, AgentStatus, DetectedAgent, SwarmOverview};
+use std::collections::HashSet;
+use std::path::Path;
 use std::time::Instant;
+
+pub struct DockResizeDrag;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentDockFilter {
@@ -81,12 +88,15 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
         None
     });
     let Some(panel) = panel_opt else {
+        let base_w = app.dock_width + 8.0;
         return div()
             .flex_shrink_0()
             .overflow_hidden()
-            .with_spring("dock-slide", spring_phase(SPRING_SMOOTH, false), |el, p| {
-                el.w(em(318.0 * p.0.max(0.0)))
-            })
+            .with_spring(
+                "dock-slide",
+                spring_phase(SPRING_SMOOTH, false),
+                move |el, p| el.w(em(base_w * p.0.max(0.0))),
+            )
             .into_any_element();
     };
     if app.store.route != Route::Chat {
@@ -95,6 +105,14 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
 
     let theme = &app.theme;
     let lang = app.lang;
+    let dock_w = if app.dock_maximized {
+        680.0
+    } else {
+        app.dock_width
+    };
+    let dock_left = app.dock_left;
+    let accent = theme.accent;
+    let resizing = app.dock_resizing;
     let agents_summary = app.store.active_session_agents();
     let agent_tab_count = agents_summary.total_agent_count();
     let agent_tab_active = agents_summary.active_count > 0;
@@ -104,13 +122,49 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
         (DockPanel::Changes, "git-compare", tr(lang, "Git")),
     ];
 
+    let resize_handle = div()
+        .id("dock-resize-handle")
+        .group("dock-resize-edge")
+        .w(px(6.0))
+        .h_full()
+        .flex_shrink_0()
+        .cursor_col_resize()
+        .flex()
+        .justify_center()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, ev: &MouseDownEvent, _win, cx| {
+                cx.stop_propagation();
+                if ev.click_count >= 2 {
+                    this.dock_width = 310.0;
+                    this.dock_maximized = false;
+                    this.dock_resizing = false;
+                    cx.notify();
+                    return;
+                }
+                this.dock_resizing = true;
+                cx.notify();
+            }),
+        )
+        .on_drag(DockResizeDrag, |_drag, _offset, _win, cx| cx.new(|_| Empty))
+        .child(
+            div()
+                .w(px(2.0))
+                .h_full()
+                .bg(if resizing {
+                    with_alpha(accent, 0.75)
+                } else {
+                    gpui::transparent_black()
+                })
+                .group_hover("dock-resize-edge", move |s| s.bg(with_alpha(accent, 0.65))),
+        );
+
     let card = island(theme)
-        .ml(em(8.0))
-        .w(em(310.0))
+        .flex_1()
+        .min_w_0()
         .h_full()
         .flex()
         .flex_col()
-        .flex_shrink_0()
         .overflow_hidden()
         .child(
             div()
@@ -212,9 +266,62 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
                         })
                         .child(
                             icon_btn(theme, 24.0)
+                                .id("dock-pos-toggle")
+                                .tooltip(simple_tooltip(
+                                    *theme,
+                                    if dock_left {
+                                        "Dock nach rechts verschieben"
+                                    } else {
+                                        "Dock nach links verschieben"
+                                    },
+                                    None,
+                                ))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.dock_left = !this.dock_left;
+                                    cx.notify();
+                                }))
+                                .child(icon_for_btn(
+                                    if dock_left {
+                                        "panel-right"
+                                    } else {
+                                        "panel-left"
+                                    },
+                                    12.5,
+                                    theme,
+                                )),
+                        )
+                        .child(
+                            icon_btn(theme, 24.0)
+                                .id("dock-max-toggle")
+                                .tooltip(simple_tooltip(
+                                    *theme,
+                                    if app.dock_maximized {
+                                        "Normale Breite"
+                                    } else {
+                                        "Maximieren"
+                                    },
+                                    None,
+                                ))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.dock_maximized = !this.dock_maximized;
+                                    cx.notify();
+                                }))
+                                .child(icon_for_btn(
+                                    if app.dock_maximized {
+                                        "minimize-2"
+                                    } else {
+                                        "maximize-2"
+                                    },
+                                    12.0,
+                                    theme,
+                                )),
+                        )
+                        .child(
+                            icon_btn(theme, 24.0)
                                 .id("dock-close")
                                 .tooltip(simple_tooltip(*theme, tr(lang, "Schließen"), Some("Esc")))
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.dock_maximized = false;
                                     this.toggle_dock(panel, cx);
                                 }))
                                 .child(icon_for_btn("x", 13.0, theme)),
@@ -227,16 +334,66 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
             DockPanel::Changes => render_changes_dock(app, cx),
         });
 
-    div()
-        .h_full()
-        .flex_shrink_0()
-        .overflow_hidden()
-        .child(card)
-        .with_spring("dock-slide", spring_phase(SPRING_SMOOTH, open), |el, p| {
-            let phase = p.0.clamp(0.0, 1.0);
-            el.w(em(318.0 * phase)).opacity(phase)
-        })
+    let total_w = dock_w + 8.0;
+    let shell = if dock_left {
+        div()
+            .h_full()
+            .flex()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(card)
+            .child(resize_handle)
+    } else {
+        div()
+            .h_full()
+            .flex()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(resize_handle)
+            .child(card)
+    };
+
+    shell
+        .with_spring(
+            "dock-slide",
+            spring_phase(SPRING_SMOOTH, open),
+            move |el, p| {
+                let phase = p.0.clamp(0.0, 1.0);
+                el.w(em(total_w * phase)).opacity(phase)
+            },
+        )
         .into_any_element()
+}
+
+fn collect_tree_rows(
+    app: &QuorumApp,
+    dir: &str,
+    depth: usize,
+    out: &mut Vec<(String, String, bool, usize, bool)>,
+) {
+    if depth > 6 {
+        return;
+    }
+    let Some(entries) = app.store.files_cache.get(dir) else {
+        return;
+    };
+    for entry in entries {
+        let full = Path::new(dir)
+            .join(&entry.name)
+            .to_string_lossy()
+            .into_owned();
+        let expanded = entry.is_dir && app.dock_expanded_dirs.contains(&full);
+        out.push((
+            full.clone(),
+            entry.name.clone(),
+            entry.is_dir,
+            depth,
+            expanded,
+        ));
+        if expanded {
+            collect_tree_rows(app, &full, depth + 1, out);
+        }
+    }
 }
 
 fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -246,7 +403,18 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
         .active_session()
         .map(|s| s.cwd.clone())
         .unwrap_or_default();
-    let entries = app.store.files_cache.get(&cwd).cloned().unwrap_or_default();
+    if cwd.trim().is_empty() {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .p(em(16.0))
+            .text_size(em(12.0))
+            .text_color(theme.subtle)
+            .child(tr(app.lang, "Kein Ordner gewählt."))
+            .into_any_element();
+    }
+    let mut rows = Vec::new();
+    collect_tree_rows(app, &cwd, 0, &mut rows);
     let reveal_cwd = cwd.clone();
 
     div()
@@ -386,7 +554,18 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                     ),
             )
         })
-        .when(entries.is_empty(), |d| {
+        .when_some(app.dock_files_error.clone(), |d, err| {
+            d.child(
+                div()
+                    .p(em(8.0))
+                    .rounded(theme.radius_sm)
+                    .bg(theme.bad_soft)
+                    .text_size(em(11.5))
+                    .text_color(theme.bad)
+                    .child(SharedString::from(err)),
+            )
+        })
+        .when(rows.is_empty() && app.dock_files_error.is_none(), |d| {
             d.child(
                 div()
                     .p(em(8.0))
@@ -395,42 +574,74 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                     .child(tr(app.lang, "Keine Einträge geladen.")),
             )
         })
-        .children(entries.into_iter().map(|entry| {
-            let full = format!("{}/{}", cwd.trim_end_matches('/'), entry.name);
-            let is_dir = entry.is_dir;
-            div()
-                .id(SharedString::from(format!("fs-entry-{}", entry.name)))
-                .w_full()
-                .px(em(8.0))
-                .py(em(5.0))
-                .rounded(theme.radius_sm)
-                .flex()
-                .items_center()
-                .gap(em(7.0))
-                .text_size(em(12.0))
-                .text_color(if is_dir { theme.text } else { theme.muted })
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.hover))
-                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                    if is_dir {
-                        let _ = crate::state::backend::Backend::reveal_path(&full);
-                    } else {
-                        this.preview_dock_file(full.clone(), cx);
-                    }
-                }))
-                .child(icon(
-                    if is_dir { "folder" } else { "file" },
-                    13.5,
-                    if is_dir { theme.accent } else { theme.subtle },
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(entry.name)),
-                )
-        }))
+        .children(rows.into_iter().enumerate().map(
+            |(idx, (full, name, is_dir, depth, expanded))| {
+                let reveal_path = full.clone();
+                let toggle_path = full.clone();
+                let indent = em((depth as f32) * 14.0 + 6.0);
+                div()
+                    .id(SharedString::from(format!("fs-entry-{idx}-{name}")))
+                    .w_full()
+                    .pl(indent)
+                    .pr(em(6.0))
+                    .py(em(4.5))
+                    .rounded(theme.radius_sm)
+                    .flex()
+                    .items_center()
+                    .gap(em(6.0))
+                    .text_size(em(12.0))
+                    .text_color(if is_dir { theme.text } else { theme.muted })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                        if is_dir {
+                            this.toggle_dock_dir(toggle_path.clone(), cx);
+                        } else {
+                            this.preview_dock_file(toggle_path.clone(), cx);
+                        }
+                    }))
+                    .when(is_dir, |row| {
+                        row.child(icon(
+                            if expanded {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            11.0,
+                            theme.subtle,
+                        ))
+                    })
+                    .child(icon(
+                        if is_dir {
+                            if expanded { "folder-open" } else { "folder" }
+                        } else {
+                            "file"
+                        },
+                        13.0,
+                        if is_dir { theme.accent } else { theme.subtle },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(name)),
+                    )
+                    .when(is_dir, |row| {
+                        row.child(
+                            icon_btn(theme, 18.0)
+                                .id(SharedString::from(format!("fs-rev-{idx}")))
+                                .tooltip(simple_tooltip(*theme, "Im Dateimanager zeigen", None))
+                                .on_click(cx.listener(move |_this, _ev, _win, cx| {
+                                    cx.stop_propagation();
+                                    let _ =
+                                        crate::state::backend::Backend::reveal_path(&reveal_path);
+                                }))
+                                .child(icon("external-link", 10.5, theme.subtle)),
+                        )
+                    })
+            },
+        ))
         .into_any_element()
 }
 
@@ -955,6 +1166,22 @@ fn render_agents_dock(
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
+    let mut owned_tool_ids: HashSet<&str> = HashSet::new();
+    for ag in &summary.agents {
+        owned_tool_ids.insert(ag.id.as_str());
+        for st in &ag.steps {
+            owned_tool_ids.insert(st.id.as_str());
+        }
+    }
+    if let Some(ref sw) = summary.swarm {
+        for w in &sw.workers {
+            owned_tool_ids.insert(w.id.as_str());
+            for st in &w.steps {
+                owned_tool_ids.insert(st.id.as_str());
+            }
+        }
+    }
+    let owned_ref = &owned_tool_ids;
     let tools: Vec<DockToolRow> = app
         .store
         .active_session()
@@ -971,9 +1198,15 @@ fn render_agents_dock(
                             output,
                             running,
                             is_error,
+                            parent_id,
                             ..
                         } = b
                         {
+                            if parent_id.is_some()
+                                || (!id.is_empty() && owned_ref.contains(id.as_str()))
+                            {
+                                return None;
+                            }
                             let key = if id.is_empty() {
                                 format!("{mi}-{bi}")
                             } else {
@@ -1355,9 +1588,12 @@ fn render_agents_dock(
         .into_any_element()
 }
 
-fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElement {
+fn render_changes_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
     let git = &app.store.git_changes;
+    let selected_file = app.dock_git_selected_file.as_deref();
+    let total_diff_lines = git.diff.lines().count();
+    let truncated = total_diff_lines > 240;
 
     div()
         .id("dock-changes-body")
@@ -1373,16 +1609,36 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap(em(6.0))
-                    .child(icon("git-branch", 13.0, theme.accent))
                     .child(
                         div()
-                            .font_family("JetBrains Mono")
-                            .text_size(em(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(SharedString::from(git.branch.clone())),
-                    ),
+                            .flex()
+                            .items_center()
+                            .gap(em(6.0))
+                            .child(icon("git-branch", 13.0, theme.accent))
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(em(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(SharedString::from(git.branch.clone())),
+                            ),
+                    )
+                    .when(selected_file.is_some(), |row| {
+                        row.child(
+                            btn_ghost(theme)
+                                .id("dock-git-all-diff")
+                                .px(em(7.0))
+                                .py(em(2.0))
+                                .text_size(em(10.5))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.select_git_diff_file(None, cx);
+                                }))
+                                .child(tr(app.lang, "Alle Änderungen")),
+                        )
+                    }),
             )
         })
         .when_some(git.error.clone(), |d, err| {
@@ -1401,18 +1657,40 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
                     .child(tr(app.lang, "Arbeitsverzeichnis ist sauber.")),
             )
         })
-        .children(git.files.iter().map(|(status, path)| {
+        .children(git.files.iter().enumerate().map(|(idx, (status, path))| {
             let status_color = match status.trim() {
                 "A" | "??" => theme.ok,
                 "D" => theme.bad,
                 _ => theme.warn,
             };
+            let is_sel = selected_file == Some(path.as_str());
+            let click_path = path.clone();
             div()
+                .id(SharedString::from(format!("dock-git-file-{idx}")))
                 .w_full()
                 .px(em(8.0))
-                .py(em(4.0))
+                .py(em(4.5))
                 .rounded(theme.radius_sm)
-                .bg(theme.surface)
+                .bg(if is_sel {
+                    theme.accent_soft
+                } else {
+                    theme.surface
+                })
+                .border_1()
+                .border_color(if is_sel {
+                    with_alpha(theme.accent, 0.45)
+                } else {
+                    gpui::transparent_black()
+                })
+                .hover(|s| s.bg(theme.hover))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                    if this.dock_git_selected_file.as_deref() == Some(click_path.as_str()) {
+                        this.select_git_diff_file(None, cx);
+                    } else {
+                        this.select_git_diff_file(Some(click_path.clone()), cx);
+                    }
+                }))
                 .flex()
                 .items_center()
                 .gap(em(8.0))
@@ -1468,7 +1746,18 @@ fn render_changes_dock(app: &QuorumApp, _cx: &mut Context<QuorumApp>) -> AnyElem
                             .bg(bg)
                             .text_color(fg)
                             .child(SharedString::from(line))
-                    })),
+                    }))
+                    .when(truncated, |col| {
+                        col.child(
+                            div()
+                                .pt(em(6.0))
+                                .text_size(em(10.5))
+                                .text_color(theme.warn)
+                                .child(SharedString::from(format!(
+                                    "… Diff gekürzt (240 von {total_diff_lines} Zeilen angezeigt)"
+                                ))),
+                        )
+                    }),
             )
         })
         .into_any_element()

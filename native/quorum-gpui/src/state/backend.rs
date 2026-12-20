@@ -28,6 +28,7 @@ pub struct LoadedBootProfile {
     pub data: PersistedData,
     pub active_session_id: Option<String>,
     pub warning: Option<String>,
+    pub read_only: bool,
 }
 
 pub struct IncrementalSaveSnapshot {
@@ -156,6 +157,7 @@ pub struct Backend {
     profile_state: ProfileStateSlot,
     profile_reader: Mutex<Option<ProfileReaderHandle>>,
     profile_warning: Mutex<Option<String>>,
+    profile_read_only: std::sync::atomic::AtomicBool,
     session_loader: Arc<(Mutex<SessionLoadQueue>, Condvar)>,
 }
 
@@ -186,6 +188,7 @@ impl Backend {
             profile_state: Arc::new((Mutex::new(None), Condvar::new())),
             profile_reader: Mutex::new(None),
             profile_warning: Mutex::new(None),
+            profile_read_only: std::sync::atomic::AtomicBool::new(false),
             session_loader: Arc::new((
                 Mutex::new(SessionLoadQueue {
                     jobs: VecDeque::new(),
@@ -264,15 +267,40 @@ impl Backend {
     fn load_boot_profile_blocking(&self) -> Result<LoadedBootProfile, String> {
         let db_arc = self.wait_profile_db()?;
         let warning = self.profile_warning.lock().ok().and_then(|g| g.clone());
+        let read_only = self
+            .profile_read_only
+            .load(std::sync::atomic::Ordering::SeqCst);
         let boot_opt = {
             let db = db_arc.lock().map_err(|e| e.to_string())?;
             db.load_boot_snapshot().map_err(|e| e.to_string())?
         };
         if let Some(boot) = boot_opt {
-            return parse_boot_snapshot(boot, warning);
+            return parse_boot_snapshot(boot, warning, read_only);
         }
 
-        // First launch on an empty database: try seeding legacy hub.json via Node service.
+        // First launch on an empty database: read legacy hub.json directly in Rust first so
+        // Node service startup errors can never wipe a migrated profile.
+        if let Ok(dir) = data_directory() {
+            let hub_json = dir.join("hub.json");
+            if hub_json.is_file()
+                && let Ok(raw) = std::fs::read_to_string(&hub_json)
+                && serde_json::from_str::<Value>(&raw).is_ok()
+            {
+                let seeded_boot = {
+                    let db = db_arc.lock().map_err(|e| e.to_string())?;
+                    if db.save_raw(&raw).is_ok() {
+                        db.load_boot_snapshot().ok().flatten()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(boot) = seeded_boot {
+                    return parse_boot_snapshot(boot, warning, read_only);
+                }
+            }
+        }
+
+        // Fallback: ask Node service to seed legacy defaults/hub.json.
         if let Ok(seeded) = self.call("store:seed", &[])
             && let Ok(serialized) = serde_json::to_string(&seeded)
         {
@@ -285,7 +313,7 @@ impl Backend {
                 }
             };
             if let Some(boot) = seeded_boot {
-                return parse_boot_snapshot(boot, warning);
+                return parse_boot_snapshot(boot, warning, read_only);
             }
             if let Ok(data) = serde_json::from_value::<PersistedData>(seeded) {
                 let active_session_id = data.sessions.first().map(|s| s.id.clone());
@@ -293,6 +321,7 @@ impl Backend {
                     data,
                     active_session_id,
                     warning,
+                    read_only,
                 });
             }
         }
@@ -301,6 +330,7 @@ impl Backend {
             data: PersistedData::default(),
             active_session_id: None,
             warning,
+            read_only,
         })
     }
 
@@ -586,7 +616,10 @@ fn spawn_profile_boot(
         .spawn(move || {
             let data_dir =
                 data_directory().unwrap_or_else(|_| std::env::temp_dir().join("quorum-gpui"));
-            let (profile, warning) = open_profile_resilient(&data_dir);
+            let (profile, warning, read_only) = open_profile_resilient(&data_dir);
+            backend
+                .profile_read_only
+                .store(read_only, std::sync::atomic::Ordering::SeqCst);
             if let Ok(mut warn_guard) = backend.profile_warning.lock() {
                 *warn_guard = warning;
             }
@@ -623,6 +656,7 @@ fn spawn_profile_boot(
 fn parse_boot_snapshot(
     snap: BootProfileSnapshot,
     warning: Option<String>,
+    read_only: bool,
 ) -> Result<LoadedBootProfile, String> {
     let mut data: PersistedData =
         serde_json::from_str(&snap.meta_json).map_err(|e| e.to_string())?;
@@ -649,6 +683,7 @@ fn parse_boot_snapshot(
         data,
         active_session_id: snap.active_session_id,
         warning,
+        read_only,
     })
 }
 
@@ -698,10 +733,22 @@ pub(crate) fn deserialize_session_resilient(
             session.options = hdr.options;
             session.pinned = hdr.pinned;
             session.goal = hdr.goal;
+            session.fallbacks = hdr.fallbacks;
+            session.limit = hdr.limit;
+            session.mode_settings = hdr.mode_settings;
+            session.model_project_id = hdr.model_project_id;
             session.provider_sessions = hdr.provider_sessions;
             session.updated_at = hdr.updated_at;
-        } else if session.pinned != hdr.pinned {
-            session.pinned = hdr.pinned;
+            for (k, v) in hdr.extra {
+                session.extra.insert(k, v);
+            }
+        } else {
+            if session.pinned != hdr.pinned {
+                session.pinned = hdr.pinned;
+            }
+            for (k, v) in hdr.extra {
+                session.extra.entry(k).or_insert(v);
+            }
         }
     }
 
@@ -742,6 +789,32 @@ fn salvage_session_header(val: &Value, fallback_id: &str) -> ChatSession {
         .as_u64()
         .or_else(|| val["updatedAt"].as_f64().map(|f| f.max(0.0).round() as u64))
         .unwrap_or(0);
+    let known_keys = [
+        "id",
+        "title",
+        "cwd",
+        "provider",
+        "options",
+        "pinned",
+        "goal",
+        "fallbacks",
+        "limit",
+        "modeSettings",
+        "modelProjectId",
+        "providerSessions",
+        "messages",
+        "createdAt",
+        "updatedAt",
+    ];
+    let extra = val
+        .as_object()
+        .map(|obj| {
+            obj.iter()
+                .filter(|(k, _)| !known_keys.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
     ChatSession {
         id,
         title,
@@ -750,11 +823,15 @@ fn salvage_session_header(val: &Value, fallback_id: &str) -> ChatSession {
         options,
         pinned,
         goal,
+        fallbacks: serde_json::from_value(val["fallbacks"].clone()).ok(),
+        limit: serde_json::from_value(val["limit"].clone()).ok(),
+        mode_settings: serde_json::from_value(val["modeSettings"].clone()).unwrap_or_default(),
+        model_project_id: val["modelProjectId"].as_str().map(ToOwned::to_owned),
         provider_sessions,
         messages: Vec::new(),
         created_at,
         updated_at,
-        extra: std::collections::HashMap::new(),
+        extra,
         messages_deferred: false,
         deferred_message_count: 0,
     }
@@ -839,19 +916,30 @@ fn save_incremental_with_db(
         .map_err(|e| e.to_string())
 }
 
-fn open_profile_resilient(data_dir: &Path) -> (Arc<Mutex<DesktopProfile>>, Option<String>) {
+fn open_profile_resilient(data_dir: &Path) -> (Arc<Mutex<DesktopProfile>>, Option<String>, bool) {
     if let Ok(db) = DesktopProfile::open(data_dir) {
-        return (Arc::new(Mutex::new(db)), None);
+        return (Arc::new(Mutex::new(db)), None, false);
     }
-    let fallback =
-        std::env::temp_dir().join(format!("quorum-gpui-fallback-{}", std::process::id()));
-    if let Ok(db) = DesktopProfile::open(&fallback) {
-        return (Arc::new(Mutex::new(db)), None);
-    }
+    // Another Quorum instance or CLI holds `native-profile.lock`. Open a read-only snapshot in
+    // memory rather than silently saving edits into a throwaway `/tmp` database.
     if let Ok(mem) = DesktopProfile::open_in_memory() {
+        if let Ok(Some(raw)) = DesktopProfile::load_raw_readonly(data_dir) {
+            let _ = mem.save_raw(&raw);
+        } else {
+            let hub_json = data_dir.join("hub.json");
+            if hub_json.is_file()
+                && let Ok(raw) = std::fs::read_to_string(&hub_json)
+            {
+                let _ = mem.save_raw(&raw);
+            }
+        }
         return (
             Arc::new(Mutex::new(mem)),
-            Some("Profil-DB gesperrt – temporärer Speichermodus aktiv.".to_owned()),
+            Some(
+                "Profil-Datenbank wird bereits von einer anderen Quorum-Instanz verwendet – schreibgeschützter Modus aktiv."
+                    .to_owned(),
+            ),
+            true,
         );
     }
     // Opening in-memory SQLite only fails on OOM; keep startup resilient.
@@ -862,7 +950,11 @@ fn open_profile_resilient(data_dir: &Path) -> (Arc<Mutex<DesktopProfile>>, Optio
             eprintln!("Fatal: cannot open SQLite profile database: {err}");
             std::process::exit(1)
         });
-    (Arc::new(Mutex::new(db)), None)
+    (
+        Arc::new(Mutex::new(db)),
+        Some("Profil-DB nicht verfügbar – schreibgeschützter Notfallmodus aktiv.".to_owned()),
+        true,
+    )
 }
 
 fn resolve_node_binary(resource_dir: &Path) -> PathBuf {
@@ -992,7 +1084,7 @@ mod tests {
         db.lock().unwrap().save(&legacy).unwrap();
 
         let boot_snap = db.lock().unwrap().load_boot_snapshot().unwrap().unwrap();
-        let loaded = parse_boot_snapshot(boot_snap, None).unwrap();
+        let loaded = parse_boot_snapshot(boot_snap, None, false).unwrap();
         assert_eq!(loaded.data.settings.theme, "light");
         assert_eq!(loaded.active_session_id.as_deref(), Some("active-1"));
         assert_eq!(loaded.data.sessions.len(), 2);

@@ -6,7 +6,8 @@ use crate::state::store::now_ms;
 use crate::state::usage::{
     DailyProviderUsage, ProviderUsageSummary, UsageRange, aggregate_by_provider, available_months,
     build_daily_series, extract_usage_entries, fmt_compact_tokens, fmt_usd, format_date_time,
-    format_month_label, format_time_hm, format_until_reset, local_month_key, quota_meters,
+    format_month_label_lang, format_time_hm, format_until_reset, local_day_key, local_month_key,
+    quota_meters,
 };
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::{provider_color, provider_dot};
@@ -14,7 +15,7 @@ use crate::ui::icons::icon;
 use crate::ui::motion::{bar_grow, chevron_indicator, spinning_icon, tab_enter};
 use crate::ui::primitives::{
     SegmentedOption, animated_progress_bar, btn, h_divider, icon_btn, section_card,
-    segmented_slider,
+    segmented_slider, simple_tooltip,
 };
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 use std::cell::RefCell;
@@ -23,6 +24,7 @@ use std::rc::Rc;
 
 #[derive(Clone, PartialEq, Eq)]
 struct UsageMemoKey {
+    day_key: String,
     sessions_rev: u64,
     report_rev: u64,
     range: UsageRange,
@@ -48,6 +50,7 @@ thread_local! {
 
 fn memoized_usage_data(app: &QuorumApp, now: u64) -> Rc<UsageMemoValue> {
     let key = UsageMemoKey {
+        day_key: local_day_key(now),
         sessions_rev: app.store.sessions_rev,
         report_rev: app.store.usage_report_rev,
         range: app.usage_range,
@@ -189,6 +192,29 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         ),
                 ),
         )
+        .when(app.usage_hydrating_sessions, |col| {
+            col.child(
+                div()
+                    .px(em(12.0))
+                    .py(em(7.0))
+                    .rounded(theme.radius)
+                    .bg(theme.accent_soft)
+                    .border_1()
+                    .border_color(with_alpha(theme.accent, 0.35))
+                    .flex()
+                    .items_center()
+                    .gap(em(8.0))
+                    .text_size(em(12.0))
+                    .text_color(theme.text)
+                    .child(spinning_icon(
+                        "usage-hydrating-spin",
+                        "loader-circle",
+                        13.0,
+                        theme.accent,
+                    ))
+                    .child("Ältere Chats werden für vollständige Statistiken geladen …"),
+            )
+        })
         .when_some(app.usage_error.clone(), |col, err| {
             col.child(
                 div()
@@ -225,6 +251,51 @@ pub fn render_usage_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             "codex" => render_codex_limits_card(app, now),
             other => render_cli_limits_card(app, other, cx),
         }))
+        .when(app.store.is_provider_enabled("kimi"), |col| {
+            let kimi_14d: u64 = memo
+                .daily
+                .iter()
+                .map(|d| d.by_provider.get("kimi").copied().unwrap_or(0))
+                .sum();
+            let kimi_today = memo
+                .daily
+                .last()
+                .and_then(|d| d.by_provider.get("kimi").copied())
+                .unwrap_or(0);
+            col.child(
+                section_card(theme).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(8.0))
+                                .child(provider_dot("kimi", 8.0))
+                                .child(
+                                    div()
+                                        .text_size(em(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child("Kimi Code – Lokaler 14-Tage-Verbrauch"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family("JetBrains Mono")
+                                .text_size(em(12.0))
+                                .text_color(theme.muted)
+                                .child(SharedString::from(format!(
+                                    "Heute: {} · 14 Tage: {} Token",
+                                    fmt_compact_tokens(kimi_today),
+                                    fmt_compact_tokens(kimi_14d)
+                                ))),
+                        ),
+                ),
+            )
+        })
         .child(render_daily_stacked_chart(
             theme,
             &memo.daily,
@@ -321,6 +392,26 @@ fn render_codex_limits_card(app: &QuorumApp, now: u64) -> AnyElement {
                         row.child(render_codex_window_meter(theme, "codex-sec", win, now))
                     }),
             )
+            .when_some(l.credits.as_ref(), |c, cr| {
+                let cr_text = if cr.unlimited {
+                    "Guthaben: Unbegrenzt".to_owned()
+                } else if !cr.balance.trim().is_empty() {
+                    format!("Guthaben: {}", cr.balance)
+                } else if cr.has_credits {
+                    "Guthaben aktiv".to_owned()
+                } else {
+                    String::new()
+                };
+                if cr_text.is_empty() {
+                    return c;
+                }
+                c.child(
+                    div()
+                        .text_size(em(11.5))
+                        .text_color(theme.muted)
+                        .child(SharedString::from(cr_text)),
+                )
+            })
             .when(l.at > 0, |c| {
                 c.child(div().text_size(em(11.0)).text_color(theme.subtle).child(
                     SharedString::from(format!(
@@ -762,7 +853,26 @@ fn render_daily_stacked_chart(
                             .collect()
                     };
 
+                    let mut tip_lines = vec![format!(
+                        "{}: {} Token",
+                        day.date,
+                        fmt_compact_tokens(day.total)
+                    )];
+                    for &pid in active_providers {
+                        if let Some(&v) = day.by_provider.get(pid)
+                            && v > 0
+                        {
+                            tip_lines.push(format!(
+                                "{} {}",
+                                provider_meta(pid).name,
+                                fmt_compact_tokens(v)
+                            ));
+                        }
+                    }
+                    let tip = tip_lines.join(" · ");
+
                     div()
+                        .id(SharedString::from(format!("usage-day-col-{idx}")))
                         .flex_1()
                         .min_w_0()
                         .h_full()
@@ -771,6 +881,7 @@ fn render_daily_stacked_chart(
                         .items_center()
                         .justify_end()
                         .gap(em(4.0))
+                        .tooltip(simple_tooltip(*theme, tip, None))
                         .child(bar_grow(
                             SharedString::from(format!("usage-day-bar-{idx}")),
                             bar_h,
@@ -1046,9 +1157,10 @@ fn render_hub_usage_table_card(
                                 .flex()
                                 .flex_wrap()
                                 .gap(em(6.0))
-                                .children(months.iter().take(6).map(|month| {
+                                .children(months.iter().map(|month| {
                                     let selected = month == active_month;
                                     let month_owned = month.clone();
+                                    let en = app.lang == crate::i18n::Lang::En;
                                     div()
                                         .id(SharedString::from(format!("usage-month-{month}")))
                                         .px(em(9.0))
@@ -1077,7 +1189,9 @@ fn render_hub_usage_table_card(
                                             this.usage_month = Some(month_owned.clone());
                                             cx.notify();
                                         }))
-                                        .child(SharedString::from(format_month_label(month)))
+                                        .child(SharedString::from(format_month_label_lang(
+                                            month, en,
+                                        )))
                                 })),
                         )
                     })

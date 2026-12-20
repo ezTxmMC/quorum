@@ -1,13 +1,20 @@
+use super::compaction_fallback::LimitCheckOutcome;
 use super::composer::extract_message_plain_text;
 use super::{QuorumApp, TermOp};
 use crate::state::{
-    catalog::{all_models_for_provider, canonical_model, provider_meta, select_model_options},
-    models::{ChatSession, FsEntry, ImportEntry, Message, QueuedMessage, SharedSession},
-    store::{DockPanel, SettingsTab, ToastTone, now_ms},
+    catalog::{
+        all_models_for_provider_with_images, canonical_model, default_options_for_provider,
+        image_engines, provider_meta, select_model_options,
+    },
+    context::{effective_chat_mode, is_usage_limit_error},
+    models::{
+        ChatSession, FsEntry, ImportEntry, Message, MessageFile, QueuedMessage, SharedSession,
+    },
+    store::{ChatBanner, DockPanel, Route, SendRequestOptions, SettingsTab, ToastTone, now_ms},
 };
 use crate::ui::picker::{
-    ModelPickerCallbacks, ModelPickerFilter, ModelPickerProps, render_model_picker_popover,
-    selectable_models,
+    ModelPickerCallbacks, ModelPickerFilter, ModelPickerKind, ModelPickerProps,
+    picker_two_pane_providers, render_model_picker_popover, selectable_models,
 };
 use gpui::{AnyElement, ClipboardItem, Context, Focusable, PathPromptOptions, Window};
 use quorum_core::goal::{
@@ -81,6 +88,10 @@ impl QuorumApp {
         self.stash_active_attachments();
         self.stash_active_draft(cx);
         self.store.select_session(id, open_tab);
+        self.terminal_sel_anchor = None;
+        self.terminal_sel_head = None;
+        self.dock_git_selected_file = None;
+        self.sync_active_chat_terminal_size();
         self.restore_active_attachments();
         self.restore_active_draft(cx);
         if self.store.data.settings.last_active_chat_id.as_deref() != Some(id) {
@@ -618,9 +629,7 @@ impl QuorumApp {
                 return;
             };
             let _ = this.update(cx, |app, cx| {
-                if !app.store.data.recent_projects.contains(&dir) {
-                    app.store.data.recent_projects.insert(0, dir.clone());
-                }
+                app.store.add_project(&dir);
                 app.new_chat(Some(dir), None, cx);
             });
         })
@@ -648,14 +657,7 @@ impl QuorumApp {
             let _ = this.update(cx, |app, cx| {
                 if let Some(active_id) = app.store.active_session_id.clone() {
                     app.ensure_session_hydrated_sync(&active_id);
-                }
-                if let Some(s) = app.store.active_session_mut() {
-                    s.cwd = dir.clone();
-                    s.updated_at = now_ms();
-                    app.store.mark_sessions_dirty();
-                }
-                if !app.store.data.recent_projects.contains(&dir) {
-                    app.store.data.recent_projects.insert(0, dir);
+                    app.store.move_session(&active_id, &dir);
                 }
                 app.workspace_slash_cwd = None;
                 app.refresh_workspace_slash_commands(cx);
@@ -746,11 +748,18 @@ impl QuorumApp {
     }
 
     pub(super) fn open_model_picker_state(&mut self, cx: &mut Context<Self>) {
-        if let Some(s) = self.store.active_session() {
+        if self.store.route == Route::ThreeD {
+            self.picker_provider = self
+                .threed
+                .provider
+                .clone()
+                .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
+        } else if let Some(s) = self.store.active_session() {
             self.picker_provider = s.provider.clone();
         } else {
             self.picker_provider = self.store.data.settings.default_provider.clone();
         }
+        self.picker_show_older = self.store.data.settings.show_older_models.unwrap_or(false);
         self.picker_selected = 0;
         self.picker_search.update(cx, |input, cx| input.clear(cx));
         self.clear_composer_popover_flags();
@@ -780,16 +789,9 @@ impl QuorumApp {
         cx.notify();
     }
 
-    fn current_picker_models(&self, cx: &Context<Self>) -> Vec<(String, String)> {
-        let active_provider = self
-            .store
-            .active_session()
-            .map(|s| s.provider.clone())
-            .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
-        let active_model = self
-            .store
-            .active_session()
-            .and_then(|s| s.options.model.clone());
+    pub fn move_picker_provider(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let active_provider = self.active_picker_provider();
+        let (kind, active_model) = self.active_picker_kind_and_model();
         let query = self.picker_search.read(cx).text().to_owned();
         let filter = ModelPickerFilter {
             selected_provider: &self.picker_provider,
@@ -800,17 +802,94 @@ impl QuorumApp {
             hidden_models: &self.store.data.settings.hidden_models,
             custom_models: &self.store.data.settings.custom_models,
             statuses: &self.store.statuses,
-            show_older: self.store.data.settings.show_older_models.unwrap_or(false),
+            show_older: self.picker_show_older,
             show_hidden: self.picker_show_hidden,
+            kind,
+            only_provider: None,
+            query: &query,
+        };
+        let providers = picker_two_pane_providers(&filter);
+        if providers.len() <= 1 {
+            return;
+        }
+        let cur = providers
+            .iter()
+            .position(|&p| p == self.picker_provider)
+            .unwrap_or(0);
+        let next = (cur as isize + delta).rem_euclid(providers.len() as isize) as usize;
+        self.picker_provider = providers[next].to_owned();
+        self.picker_selected = 0;
+        cx.notify();
+    }
+
+    fn active_picker_provider(&self) -> String {
+        if self.store.route == Route::ThreeD {
+            return self
+                .threed
+                .provider
+                .clone()
+                .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
+        }
+        self.store
+            .active_session()
+            .map(|s| s.provider.clone())
+            .unwrap_or_else(|| self.store.data.settings.default_provider.clone())
+    }
+
+    fn active_picker_kind_and_model(&self) -> (ModelPickerKind, Option<String>) {
+        if self.store.route == Route::ThreeD {
+            return (ModelPickerKind::Text, self.threed.model.clone());
+        }
+        if let Some(s) = self.store.active_session()
+            && effective_chat_mode(&s.options) == "image"
+        {
+            return (ModelPickerKind::Image, s.options.image_gen.clone());
+        }
+        (
+            ModelPickerKind::Text,
+            self.store
+                .active_session()
+                .and_then(|s| s.options.model.clone()),
+        )
+    }
+
+    fn current_picker_models(&self, cx: &Context<Self>) -> Vec<(String, String)> {
+        let active_provider = self.active_picker_provider();
+        let (kind, active_model) = self.active_picker_kind_and_model();
+        let query = self.picker_search.read(cx).text().to_owned();
+        let filter = ModelPickerFilter {
+            selected_provider: &self.picker_provider,
+            active_provider: &active_provider,
+            active_model: active_model.as_deref(),
+            provider_order: &self.store.data.settings.provider_order,
+            disabled_providers: &self.store.data.settings.disabled_providers,
+            hidden_models: &self.store.data.settings.hidden_models,
+            custom_models: &self.store.data.settings.custom_models,
+            statuses: &self.store.statuses,
+            show_older: self.picker_show_older,
+            show_hidden: self.picker_show_hidden,
+            kind,
+            only_provider: None,
             query: &query,
         };
         selectable_models(&filter)
     }
 
     pub fn pick_model(&mut self, provider: String, model_id: String, cx: &mut Context<Self>) {
+        if self.store.route == Route::ThreeD {
+            self.threed.provider = Some(provider);
+            self.threed.model = Some(model_id);
+            self.model_picker_open = false;
+            cx.notify();
+            return;
+        }
         if let Some(active_id) = self.store.active_session_id.clone() {
             self.ensure_session_hydrated_sync(&active_id);
         }
+        let is_image_mode = self
+            .store
+            .active_session()
+            .is_some_and(|s| effective_chat_mode(&s.options) == "image");
         let canonical = canonical_model(&provider, &model_id);
         let custom = self
             .store
@@ -819,23 +898,45 @@ impl QuorumApp {
             .custom_models
             .get(&provider)
             .map(Vec::as_slice);
-        let info = all_models_for_provider(&provider, &self.store.statuses, custom)
-            .into_iter()
-            .find(|m| m.id == canonical);
+        let info = all_models_for_provider_with_images(
+            &provider,
+            &self.store.statuses,
+            custom,
+            is_image_mode,
+        )
+        .into_iter()
+        .find(|m| m.id == canonical || m.id == model_id);
         let defaults = self.store.data.settings.provider_defaults.clone();
+        let active_id = self.store.active_session_id.clone();
         if let Some(session) = self.store.active_session_mut() {
-            let next_options = select_model_options(
-                &session.provider,
-                &session.options,
-                &provider,
-                &model_id,
-                info.as_ref(),
-                &defaults,
-            );
-            session.provider = provider;
-            session.options = next_options;
+            if is_image_mode || info.as_ref().is_some_and(|m| m.image.unwrap_or(false)) {
+                let engine = info
+                    .as_ref()
+                    .and_then(|m| m.image_engine.clone())
+                    .unwrap_or_else(|| model_id.clone());
+                session.provider = provider;
+                session.options.chat_mode = Some("image".to_owned());
+                session.options.image_gen = Some(engine);
+                session.options.model = None;
+                session.options.effort = None;
+                session.options.speed = None;
+            } else {
+                let next_options = select_model_options(
+                    &session.provider,
+                    &session.options,
+                    &provider,
+                    &model_id,
+                    info.as_ref(),
+                    &defaults,
+                );
+                session.provider = provider;
+                session.options = next_options;
+            }
             session.updated_at = now_ms();
             self.store.mark_sessions_dirty();
+        }
+        if let Some(sid) = active_id {
+            self.store.remember_choice(&sid);
         }
         self.sync_option_inputs_from_active(cx);
         self.model_picker_open = false;
@@ -856,15 +957,8 @@ impl QuorumApp {
     }
 
     pub fn render_model_picker_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let active_provider = self
-            .store
-            .active_session()
-            .map(|s| s.provider.clone())
-            .unwrap_or_else(|| self.store.data.settings.default_provider.clone());
-        let active_model = self
-            .store
-            .active_session()
-            .and_then(|s| s.options.model.clone());
+        let active_provider = self.active_picker_provider();
+        let (kind, active_model) = self.active_picker_kind_and_model();
         let picker_query = self.picker_search.read(cx).text().to_owned();
 
         let props = ModelPickerProps {
@@ -879,8 +973,10 @@ impl QuorumApp {
                 hidden_models: &self.store.data.settings.hidden_models,
                 custom_models: &self.store.data.settings.custom_models,
                 statuses: &self.store.statuses,
-                show_older: self.store.data.settings.show_older_models.unwrap_or(false),
+                show_older: self.picker_show_older,
                 show_hidden: self.picker_show_hidden,
+                kind,
+                only_provider: None,
                 query: &picker_query,
             },
             search_input: self.picker_search.clone(),
@@ -919,17 +1015,22 @@ impl QuorumApp {
             }),
             on_toggle_hide_model: Rc::new(move |prov, model_id, _win, cx| {
                 let _ = entity_hide.update(cx, |app, cx| {
+                    let canon = canonical_model(&prov, &model_id);
                     let list = app
                         .store
                         .data
                         .settings
                         .hidden_models
-                        .entry(prov)
+                        .entry(prov.clone())
                         .or_default();
-                    if let Some(pos) = list.iter().position(|m| m == &model_id) {
+                    if let Some(pos) = list.iter().position(|m| canonical_model(&prov, m) == canon)
+                    {
                         list.remove(pos);
                     } else {
-                        list.push(model_id);
+                        list.push(canon);
+                    }
+                    if list.is_empty() {
+                        app.store.data.settings.hidden_models.remove(&prov);
                     }
                     app.store.mark_settings_dirty();
                     cx.notify();
@@ -937,9 +1038,7 @@ impl QuorumApp {
             }),
             on_toggle_older: Rc::new(move |_win, cx| {
                 let _ = entity_older.update(cx, |app, cx| {
-                    let next = !app.store.data.settings.show_older_models.unwrap_or(false);
-                    app.store.data.settings.show_older_models = Some(next);
-                    app.store.mark_settings_dirty();
+                    app.picker_show_older = !app.picker_show_older;
                     cx.notify();
                 });
             }),
@@ -1001,6 +1100,244 @@ impl QuorumApp {
         self.send_to_session(&sid, raw, attached, cx);
     }
 
+    pub fn submit_composer_force_queue(&mut self, cx: &mut Context<Self>) {
+        let raw = self.composer.read(cx).text().trim().to_owned();
+        if raw.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        let sid = self
+            .store
+            .active_session_id
+            .clone()
+            .unwrap_or_else(|| self.store.create_session(None, None));
+        if !self.store.is_session_running(&sid) && !self.store.compacting.contains(&sid) {
+            self.submit_composer(cx);
+            return;
+        }
+        self.composer.update(cx, |input, cx| input.clear(cx));
+        self.composer_has_text = false;
+        self.composer_char_count = 0;
+        self.composer_slash_open = false;
+        self.composer_at_open = false;
+        let attached = std::mem::take(&mut self.attachments);
+        self.enqueue_message(&sid, raw, &attached);
+        cx.notify();
+    }
+
+    pub fn send_queued_now(&mut self, sid: &str, qid: &str, cx: &mut Context<Self>) {
+        let popped = self.store.queued.get_mut(sid).and_then(|list| {
+            let pos = list.iter().position(|q| q.id == qid)?;
+            Some(list.remove(pos))
+        });
+        if self.store.queued.get(sid).is_some_and(Vec::is_empty) {
+            self.store.queued.remove(sid);
+        }
+        if let Some(item) = popped {
+            self.store.remote_rev = self.store.remote_rev.wrapping_add(1);
+            let mut paths = item.images;
+            for f in item.files {
+                if let Some(p) = f.path {
+                    paths.push(p);
+                }
+            }
+            self.send_to_session(sid, item.text, paths, cx);
+        }
+        cx.notify();
+    }
+
+    fn enqueue_message(&mut self, sid: &str, text: String, attachments: &[String]) {
+        let mut q_images = Vec::new();
+        let mut q_files = Vec::new();
+        for path in attachments {
+            if is_inline_image_path(path) {
+                q_images.push(path.clone());
+            } else {
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path)
+                    .to_owned();
+                q_files.push(MessageFile {
+                    name,
+                    path: Some(path.clone()),
+                    text: None,
+                });
+            }
+        }
+        self.store
+            .queued
+            .entry(sid.to_owned())
+            .or_default()
+            .push(QueuedMessage {
+                id: Uuid::new_v4().to_string(),
+                text,
+                images: q_images,
+                attachments: Vec::new(),
+                files: q_files,
+            });
+        self.store.remote_rev = self.store.remote_rev.wrapping_add(1);
+    }
+
+    pub fn open_lightbox_image(
+        &mut self,
+        path: String,
+        engine: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.lightbox = Some(super::LightboxItem::ImagePath { path, engine });
+        cx.notify();
+    }
+
+    pub fn open_lightbox_file(
+        &mut self,
+        name: String,
+        path: Option<String>,
+        inline_text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(content) = inline_text {
+            self.lightbox = Some(super::LightboxItem::TextFile {
+                name,
+                path,
+                content,
+            });
+            cx.notify();
+            return;
+        }
+        let Some(p) = path.clone() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let content = match backend
+                .call_async("fs:read", &[Value::String(p.clone())])
+                .await
+            {
+                Ok(val) => val["text"].as_str().unwrap_or_default().to_owned(),
+                Err(err) => format!("Fehler beim Lesen: {err}"),
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.lightbox = Some(super::LightboxItem::TextFile {
+                    name,
+                    path: Some(p),
+                    content,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_image_as(&mut self, path: &str, cx: &mut Context<Self>) {
+        let p = path.to_owned();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = backend
+                .call_async("image:saveAs", &[Value::String(p)])
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(val) if val["ok"].as_bool().unwrap_or(false) => {
+                    let dest = val["path"].as_str().unwrap_or_default();
+                    app.set_toast_tone(format!("Gespeichert: {dest}"), ToastTone::Ok, cx);
+                }
+                Ok(val) if val["canceled"].as_bool().unwrap_or(false) => {}
+                Ok(val) => {
+                    let err = val["error"].as_str().unwrap_or("Speichern fehlgeschlagen");
+                    app.set_toast_tone(err.to_owned(), ToastTone::Warn, cx);
+                }
+                Err(err) => app.set_toast_tone(format!("Speichern: {err}"), ToastTone::Bad, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn reveal_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        let p = path.to_owned();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = backend.call_async("fs:reveal", &[Value::String(p)]).await {
+                let _ = this.update(cx, |app, cx| {
+                    app.set_toast_tone(format!("Ordner öffnen: {err}"), ToastTone::Warn, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn add_dir_for_active_chat(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Zusätzlichen Ordner hinzufügen".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(dir) = paths
+                .into_iter()
+                .next()
+                .and_then(|p| p.to_str().map(ToOwned::to_owned))
+            else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.store.update_active_options(|opts| {
+                    if !opts.add_dirs.iter().any(|d| d == &dir) {
+                        opts.add_dirs.push(dir);
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_add_dir(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.store.update_active_options(|opts| {
+            if idx < opts.add_dirs.len() {
+                opts.add_dirs.remove(idx);
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn pick_option_file_for_active_chat(
+        &mut self,
+        field: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Datei wählen".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(file) = paths
+                .into_iter()
+                .next()
+                .and_then(|p| p.to_str().map(ToOwned::to_owned))
+            else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.store.update_active_options(|opts| match field {
+                    "mcpConfig" => opts.mcp_config = Some(file.clone()),
+                    "jsonSchema" => opts.json_schema = Some(file.clone()),
+                    _ => {}
+                });
+                app.sync_option_inputs_from_active(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn send_to_session(
         &mut self,
         sid: &str,
@@ -1028,10 +1365,17 @@ impl QuorumApp {
                 .sessions
                 .iter()
                 .find(|s| s.id == sid)
-                .is_some_and(|s| provider_meta(&s.provider).supports_direct);
+                .is_some_and(|s| {
+                    provider_meta(&s.provider).supports_direct
+                        && matches!(effective_chat_mode(&s.options), "coding" | "text")
+                        && s.options.live_input.unwrap_or(true)
+                });
             if supports_direct && !text.is_empty() {
                 let backend = Arc::clone(&self.backend);
                 let rid = run_id;
+                let sid_fallback = sid.to_owned();
+                let raw_text_fallback = text.clone();
+                let raw_att_fallback = attachments.clone();
                 let non_image_notes: Vec<String> = attachments
                     .iter()
                     .filter(|p| !is_inline_image_path(p))
@@ -1064,13 +1408,29 @@ impl QuorumApp {
                             ],
                         )
                         .await;
-                    if let Err(err) = res {
+                    let accepted = matches!(res, Ok(Value::Bool(true)));
+                    if !accepted {
                         let _ = this.update(cx, |app, cx| {
-                            app.set_toast_tone(
-                                format!("Direkt-Nachricht fehlgeschlagen: {err}"),
-                                ToastTone::Warn,
-                                cx,
-                            );
+                            if app.store.is_session_running(&sid_fallback) {
+                                app.enqueue_message(
+                                    &sid_fallback,
+                                    raw_text_fallback,
+                                    &raw_att_fallback,
+                                );
+                                app.set_toast_tone(
+                                    "Direkt-Eingabe nicht aktiv — Nachricht eingereiht.",
+                                    ToastTone::Info,
+                                    cx,
+                                );
+                            } else {
+                                app.send_to_session(
+                                    &sid_fallback,
+                                    raw_text_fallback,
+                                    raw_att_fallback,
+                                    cx,
+                                );
+                            }
+                            cx.notify();
                         });
                     }
                 })
@@ -1083,35 +1443,121 @@ impl QuorumApp {
                 return;
             }
 
-            let queued_text = if attachments.is_empty() {
-                text
-            } else {
-                let notes = attachments
-                    .iter()
-                    .map(|p| format!("[Anhang: {p}]"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if text.is_empty() {
-                    notes
-                } else {
-                    format!("{notes}\n\n{text}")
-                }
-            };
-            self.store
-                .queued
-                .entry(sid.to_owned())
-                .or_default()
-                .push(QueuedMessage {
-                    id: Uuid::new_v4().to_string(),
-                    text: queued_text,
-                });
+            self.enqueue_message(sid, text, &attachments);
             cx.notify();
             return;
         }
 
-        let Some((run, mut req, compact_snapshot, user_msg_id)) = self
+        if self.store.compacting.contains(sid) {
+            self.enqueue_message(sid, text, &attachments);
+            cx.notify();
+            return;
+        }
+
+        // Verify image mode has a ready engine before sending.
+        let image_block_reason = self
             .store
-            .prepare_send_with_display(sid, visible_text, text, &attachments)
+            .data
+            .sessions
+            .iter()
+            .find(|s| s.id == sid)
+            .and_then(|s| {
+                if effective_chat_mode(&s.options) != "image" {
+                    return None;
+                }
+                let engine = s
+                    .options
+                    .image_gen
+                    .as_deref()
+                    .filter(|e| !e.trim().is_empty());
+                let engines = image_engines(&self.store.statuses);
+                let ready = engine.is_some_and(|e| {
+                    self.store.statuses.is_empty() || engines.iter().any(|x| x.id == e)
+                });
+                if ready {
+                    None
+                } else {
+                    Some("Bitte wähle zuerst ein verfügbares Bildmodell aus.".to_owned())
+                }
+            });
+        if let Some(reason) = image_block_reason {
+            self.store.set_banner(
+                sid,
+                Some(ChatBanner {
+                    kind: "warn".to_owned(),
+                    text: reason,
+                    undo_compact: false,
+                }),
+            );
+            if self.store.active_session_id.as_deref() == Some(sid) {
+                self.composer
+                    .update(cx, |i, cx| i.set_text(visible_text, cx));
+                self.composer_has_text = !self.composer.read(cx).text().trim().is_empty();
+                self.attachments = attachments;
+            }
+            cx.notify();
+            return;
+        }
+
+        if let LimitCheckOutcome::Blocked = self.check_chat_limit(sid, cx) {
+            if self.store.active_session_id.as_deref() == Some(sid) {
+                self.composer
+                    .update(cx, |i, cx| i.set_text(visible_text, cx));
+                self.composer_has_text = !self.composer.read(cx).text().trim().is_empty();
+                self.attachments = attachments;
+            }
+            cx.notify();
+            return;
+        }
+
+        let mut images = Vec::new();
+        let mut files = Vec::new();
+        for path in &attachments {
+            if is_inline_image_path(path) {
+                images.push(path.clone());
+            } else {
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path)
+                    .to_owned();
+                let inline_text = std::fs::metadata(path)
+                    .ok()
+                    .filter(|m| m.is_file() && m.len() <= 200 * 1024)
+                    .and_then(|_| std::fs::read_to_string(path).ok())
+                    .filter(|s| !s.contains('\0'));
+                files.push(MessageFile {
+                    name,
+                    path: Some(path.clone()),
+                    text: inline_text,
+                });
+            }
+        }
+        let send_opts = SendRequestOptions {
+            visible_text,
+            prompt_text: text,
+            images,
+            attachments: Vec::new(),
+            files,
+            review: None,
+            continue_last: false,
+            fork: false,
+            lang_en: self.lang == crate::i18n::Lang::En,
+        };
+        match self.maybe_auto_compact_before_send(sid, send_opts, cx) {
+            Ok(()) => {}
+            Err(opts) => self.dispatch_prepared_send(sid, *opts, cx),
+        }
+    }
+
+    pub(super) fn dispatch_prepared_send(
+        &mut self,
+        sid: &str,
+        send_opts: SendRequestOptions,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((run, mut req, compact_snapshot, user_msg_id)) =
+            self.store.prepare_send_extended(sid, send_opts)
         else {
             return;
         };
@@ -1141,8 +1587,17 @@ impl QuorumApp {
                 Some(q.remove(0))
             }
         });
+        if self.store.queued.get(sid).is_some_and(Vec::is_empty) {
+            self.store.queued.remove(sid);
+        }
         if let Some(msg) = next {
-            self.send_to_session(sid, msg.text, Vec::new(), cx);
+            let mut paths = msg.images;
+            for f in msg.files {
+                if let Some(p) = f.path {
+                    paths.push(p);
+                }
+            }
+            self.send_to_session(sid, msg.text, paths, cx);
             return true;
         }
         false
@@ -1240,6 +1695,32 @@ impl QuorumApp {
     }
 
     pub(super) fn on_chat_run_finished(&mut self, sid: &str, cx: &mut Context<Self>) {
+        // Automatic fallback retry when a provider returns a usage/rate limit error.
+        let limit_err = self
+            .store
+            .data
+            .sessions
+            .iter()
+            .find(|s| s.id == sid)
+            .and_then(|s| s.messages.iter().rev().find(|m| m.role == "assistant"))
+            .and_then(|m| {
+                let err = m.error.as_deref()?;
+                if is_usage_limit_error(err) && !self.fallback_retried_msg_ids.contains(&m.id) {
+                    Some((m.id.clone(), err.to_owned()))
+                } else {
+                    None
+                }
+            });
+        if let Some((msg_id, err)) = limit_err {
+            self.fallback_retried_msg_ids.insert(msg_id);
+            if self.switch_to_fallback(sid, &err, true, cx) {
+                return;
+            }
+        }
+
+        // Proactive chat usage limit check after each turn.
+        let _ = self.check_chat_limit(sid, cx);
+
         if self.drain_next_queued(sid, cx) {
             return;
         }
@@ -1399,7 +1880,10 @@ impl QuorumApp {
             cx,
         );
         if let Some(sid) = finished_sid {
-            let _ = self.drain_next_queued(&sid, cx);
+            // Stopping a run clears pending queued messages rather than immediately starting the next one.
+            self.store.queued.remove(&sid);
+            self.store.remote_rev = self.store.remote_rev.wrapping_add(1);
+            cx.notify();
         }
     }
 
@@ -1411,6 +1895,10 @@ impl QuorumApp {
     }
 
     pub fn compact_chat(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let _ = self.compact_chat_with_focus(sid, None, true, cx);
+    }
+
+    pub(super) fn compact_chat_deterministic(&mut self, sid: &str, cx: &mut Context<Self>) {
         self.ensure_session_hydrated_sync(sid);
         let Some(session) = self
             .store
@@ -1484,45 +1972,52 @@ impl QuorumApp {
         let Some(cwd) = self.store.active_session().map(|s| s.cwd.clone()) else {
             return;
         };
-        if cwd.is_empty() {
+        if cwd.trim().is_empty() {
             return;
         }
         let backend = Arc::clone(&self.backend);
         match panel {
             DockPanel::Files => {
-                let target_cwd = cwd.clone();
-                cx.spawn(async move |this, cx| {
-                    let res = backend
-                        .call_async("fs:list", &[Value::String(target_cwd)])
-                        .await;
-                    if let Ok(val) = res
-                        && let Ok(entries) = serde_json::from_value::<Vec<FsEntry>>(val)
-                    {
-                        let _ = this.update(cx, |app, cx| {
-                            app.store.insert_files_cache(cwd, entries);
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
+                self.dock_files_error = None;
+                self.load_dock_dir(cwd, cx);
             }
             DockPanel::Changes => {
+                let selected_file = self.dock_git_selected_file.clone();
                 cx.spawn(async move |this, cx| {
                     let res = match backend
                         .call_async("git:status", &[Value::String(cwd.clone())])
                         .await
                     {
                         Ok(st) => {
-                            let diff = backend
-                                .call_async("git:diff", &[Value::String(cwd)])
-                                .await
-                                .unwrap_or(Value::String(String::new()));
+                            let is_repo = st["isRepo"].as_bool().unwrap_or(true);
+                            let diff = if is_repo {
+                                let args = if let Some(ref file) = selected_file {
+                                    vec![Value::String(cwd), Value::String(file.clone())]
+                                } else {
+                                    vec![Value::String(cwd)]
+                                };
+                                backend
+                                    .call_async("git:diff", &args)
+                                    .await
+                                    .unwrap_or(Value::String(String::new()))
+                            } else {
+                                Value::String(String::new())
+                            };
                             Ok::<(Value, Value), String>((st, diff))
                         }
                         Err(err) => Err(err),
                     };
                     let _ = this.update(cx, |app, cx| match res {
                         Ok((st, diff)) => {
+                            if st["isRepo"].as_bool() == Some(false) {
+                                app.store.git_changes.branch.clear();
+                                app.store.git_changes.files.clear();
+                                app.store.git_changes.diff.clear();
+                                app.store.git_changes.error =
+                                    Some("Kein Git-Repository.".to_owned());
+                                cx.notify();
+                                return;
+                            }
                             app.store.git_changes.branch =
                                 st["branch"].as_str().unwrap_or_default().to_owned();
                             app.store.git_changes.files = st["files"]
@@ -1556,6 +2051,46 @@ impl QuorumApp {
             }
             DockPanel::Agents => {}
         }
+    }
+
+    pub fn load_dock_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        let req = dir.clone();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = backend.call_async("fs:list", &[Value::String(req)]).await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(val) => match serde_json::from_value::<Vec<FsEntry>>(val) {
+                    Ok(entries) => {
+                        app.dock_files_error = None;
+                        app.store.insert_files_cache(dir, entries);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        app.dock_files_error = Some(format!("Verzeichnis lesen: {err}"));
+                        cx.notify();
+                    }
+                },
+                Err(err) => {
+                    app.dock_files_error = Some(err);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_dock_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        if !self.dock_expanded_dirs.remove(&dir) {
+            self.dock_expanded_dirs.insert(dir.clone());
+            self.load_dock_dir(dir, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn select_git_diff_file(&mut self, file: Option<String>, cx: &mut Context<Self>) {
+        self.dock_git_selected_file = file;
+        self.refresh_dock(DockPanel::Changes, cx);
+        cx.notify();
     }
 
     pub fn preview_dock_file(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1601,39 +2136,193 @@ impl QuorumApp {
         cx.notify();
     }
 
+    pub fn is_entry_imported(&self, entry: &ImportEntry) -> bool {
+        self.store.data.sessions.iter().any(|s| {
+            s.provider_sessions
+                .get(&entry.provider)
+                .is_some_and(|sid| sid == &entry.session_id)
+        })
+    }
+
     pub fn import_single_entry(&mut self, entry: &ImportEntry, cx: &mut Context<Self>) {
-        let Ok(payload) = serde_json::to_value(entry) else {
+        self.import_entries_batch(vec![entry.clone()], true, cx);
+    }
+
+    pub fn import_entries_batch(
+        &mut self,
+        entries: Vec<ImportEntry>,
+        open_first: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if entries.is_empty() || self.import_loading {
             return;
-        };
-        let fallback_entry = entry.clone();
+        }
+        let fresh: Vec<ImportEntry> = entries
+            .into_iter()
+            .filter(|e| !self.is_entry_imported(e))
+            .collect();
+        if fresh.is_empty() {
+            if open_first {
+                self.set_toast_tone("Sitzung ist bereits importiert.", ToastTone::Info, cx);
+            }
+            return;
+        }
+        self.import_loading = true;
+        let defaults = self.store.data.settings.provider_defaults.clone();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = backend
-                .call_async("import:load", &[Value::Array(vec![payload])])
-                .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(val) => {
-                    let Some(session) = build_imported_session(&val, &fallback_entry) else {
+            let mut imported_sessions: Vec<ChatSession> = Vec::new();
+            let mut first_err: Option<String> = None;
+            for chunk in fresh.chunks(10) {
+                let payloads: Vec<Value> = chunk
+                    .iter()
+                    .filter_map(|e| serde_json::to_value(e).ok())
+                    .collect();
+                if payloads.is_empty() {
+                    continue;
+                }
+                match backend
+                    .call_async("import:load", &[Value::Array(payloads)])
+                    .await
+                {
+                    Ok(val) => {
+                        imported_sessions.extend(build_imported_sessions(&val, chunk, &defaults));
+                    }
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.import_loading = false;
+                if imported_sessions.is_empty() {
+                    if let Some(err) = first_err {
+                        app.set_toast_tone(
+                            format!("Import fehlgeschlagen: {err}"),
+                            ToastTone::Bad,
+                            cx,
+                        );
+                    } else if open_first {
                         app.set_toast_tone(
                             "Importierte Sitzung enthielt keine Nachrichten.",
                             ToastTone::Warn,
                             cx,
                         );
-                        return;
-                    };
+                    }
+                    cx.notify();
+                    return;
+                }
+                let mut added_ids = Vec::new();
+                for session in imported_sessions {
+                    let dup = session.provider_sessions.iter().any(|(prov, sid)| {
+                        app.store.data.sessions.iter().any(|existing| {
+                            existing
+                                .provider_sessions
+                                .get(prov)
+                                .is_some_and(|esid| esid == sid)
+                        })
+                    });
+                    if dup {
+                        continue;
+                    }
                     let id = session.id.clone();
-                    app.store.data.sessions.retain(|s| s.id != id);
+                    if !session.cwd.is_empty() {
+                        app.store.add_project(&session.cwd);
+                    }
                     app.store
                         .data
                         .sessions
                         .insert(0, SharedSession::new(session));
-                    app.store.import_modal_open = false;
                     app.store.mark_session_dirty(&id);
-                    app.select_chat(&id, true, cx);
-                    app.set_toast_tone("Sitzung importiert.", ToastTone::Ok, cx);
+                    added_ids.push(id);
                 }
-                Err(err) => {
-                    app.set_toast_tone(format!("Import fehlgeschlagen: {err}"), ToastTone::Bad, cx);
+                if added_ids.is_empty() {
+                    cx.notify();
+                    return;
+                }
+                if open_first {
+                    app.store.import_modal_open = false;
+                    if let Some(first_id) = added_ids.first().cloned() {
+                        app.select_chat(&first_id, true, cx);
+                    }
+                    let msg = if added_ids.len() == 1 {
+                        "Sitzung importiert.".to_owned()
+                    } else {
+                        format!("{} Sitzungen importiert.", added_ids.len())
+                    };
+                    app.set_toast_tone(msg, ToastTone::Ok, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn run_auto_import(&mut self, cx: &mut Context<Self>) {
+        if !self.store.data.settings.auto_import
+            || self.import_loading
+            || self.profile_loading
+            || self.store.profile_read_only
+            || self.backend.service_error().is_some()
+        {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let Ok(val) = backend.call_async("import:scan", &[]).await else {
+                return;
+            };
+            let Ok(entries) = serde_json::from_value::<Vec<ImportEntry>>(val) else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                let dismissed = &app.store.data.dismissed;
+                let fresh: Vec<ImportEntry> = entries
+                    .into_iter()
+                    .filter(|e| {
+                        let key = format!("{}:{}", e.provider, e.session_id);
+                        !dismissed.iter().any(|d| d == &key) && !app.is_entry_imported(e)
+                    })
+                    .collect();
+                if !fresh.is_empty() {
+                    app.import_entries_batch(fresh, false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn drain_inbox_async(&mut self, cx: &mut Context<Self>) {
+        if self.profile_loading
+            || self.store.profile_read_only
+            || self.backend.service_error().is_some()
+        {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let Ok(val) = backend.call_async("inbox:drain", &[]).await else {
+                return;
+            };
+            let Some(entries) = val.as_array() else {
+                return;
+            };
+            if entries.is_empty() {
+                return;
+            }
+            let owned = entries.clone();
+            let _ = this.update(cx, |app, cx| {
+                let mut changed = false;
+                for entry in &owned {
+                    if app.store.apply_inbox_entry(entry) {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
                 }
             });
         })
@@ -1713,6 +2402,112 @@ impl QuorumApp {
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
         self.set_toast_tone(format!("{label} kopiert."), ToastTone::Ok, cx);
+    }
+
+    pub fn open_process_modal(&mut self, cx: &mut Context<Self>) {
+        self.process_modal_open = true;
+        self.refresh_process_status(cx);
+        cx.notify();
+    }
+
+    pub fn refresh_process_status(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let Ok(val) = backend.call_async("chat:process-status", &[]).await else {
+                return;
+            };
+            let list = val
+                .as_array()
+                .cloned()
+                .or_else(|| val["processes"].as_array().cloned())
+                .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                app.process_status_list = list;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn stop_all_chat_processes(&mut self, cx: &mut Context<Self>) {
+        let active_runs: Vec<String> = self.store.runs.keys().cloned().collect();
+        for rid in active_runs {
+            let _ = self.store.finish_cancelled_run(&rid);
+        }
+        self.store.queued.clear();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = backend.call_async("chat:stop-all", &[]).await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(_) => {
+                        app.set_toast_tone("Alle Chat-Prozesse gestoppt.", ToastTone::Warn, cx)
+                    }
+                    Err(err) => {
+                        app.set_toast_tone(format!("Stopp-Fehler: {err}"), ToastTone::Bad, cx)
+                    }
+                }
+                app.refresh_process_status(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn pick_move_project(&mut self, from: String, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Neuen Projektordner wählen".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(dir) = paths
+                .into_iter()
+                .next()
+                .and_then(|p| p.to_str().map(ToOwned::to_owned))
+            else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.store.move_project(&from, &dir);
+                app.set_toast_tone("Projektordner verschoben.", ToastTone::Ok, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_move_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Chat in Projektordner verschieben".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(dir) = paths
+                .into_iter()
+                .next()
+                .and_then(|p| p.to_str().map(ToOwned::to_owned))
+            else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.ensure_session_hydrated_sync(&session_id);
+                if app.store.move_session(&session_id, &dir) {
+                    app.set_toast_tone("Chat verschoben.", ToastTone::Ok, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -1836,57 +2631,90 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-fn build_imported_session(raw: &Value, fallback: &ImportEntry) -> Option<ChatSession> {
+fn build_imported_sessions(
+    raw: &Value,
+    fallbacks: &[ImportEntry],
+    provider_defaults: &std::collections::HashMap<String, crate::state::models::ProviderOptions>,
+) -> Vec<ChatSession> {
     if let Ok(mut direct) = serde_json::from_value::<ChatSession>(raw.clone())
         && !direct.id.is_empty()
     {
         direct.messages_deferred = false;
         direct.deferred_message_count = direct.messages.len();
-        return Some(direct);
+        return vec![direct];
     }
-    let first = raw.as_array()?.first()?;
-    let messages: Vec<Message> = serde_json::from_value(first["messages"].clone()).ok()?;
-    if messages.is_empty() {
-        return None;
+    let Some(items) = raw.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let Some(messages) = serde_json::from_value::<Vec<Message>>(item["messages"].clone()).ok()
+        else {
+            continue;
+        };
+        if messages.is_empty() {
+            continue;
+        }
+        let fallback = fallbacks.get(idx).or_else(|| fallbacks.first());
+        let entry: ImportEntry = serde_json::from_value(item["entry"].clone())
+            .ok()
+            .or_else(|| fallback.cloned())
+            .unwrap_or_default();
+        let created_at = messages
+            .first()
+            .map(|m| m.created_at)
+            .filter(|&ts| ts > 0)
+            .unwrap_or(entry.updated_at);
+        let updated_at = entry
+            .updated_at
+            .max(messages.last().map(|m| m.created_at).unwrap_or(0));
+        let mut provider_sessions = std::collections::HashMap::new();
+        if !entry.session_id.is_empty() {
+            provider_sessions.insert(entry.provider.clone(), entry.session_id.clone());
+        }
+        let mut options = provider_defaults
+            .get(&entry.provider)
+            .cloned()
+            .unwrap_or_else(|| default_options_for_provider(&entry.provider));
+        options.chat_mode = Some("coding".to_owned());
+        let message_count = messages.len();
+        out.push(ChatSession {
+            id: Uuid::new_v4().to_string(),
+            title: if entry.title.trim().is_empty() {
+                "Importierter Chat".to_owned()
+            } else {
+                entry.title
+            },
+            cwd: entry.cwd,
+            provider: entry.provider,
+            options,
+            pinned: Some(false),
+            goal: None,
+            fallbacks: None,
+            limit: None,
+            mode_settings: std::collections::HashMap::new(),
+            model_project_id: None,
+            provider_sessions,
+            messages,
+            created_at,
+            updated_at,
+            extra: std::collections::HashMap::new(),
+            messages_deferred: false,
+            deferred_message_count: message_count,
+        });
     }
-    let entry: ImportEntry =
-        serde_json::from_value(first["entry"].clone()).unwrap_or_else(|_| fallback.clone());
-    let created_at = messages
-        .first()
-        .map(|m| m.created_at)
-        .filter(|&ts| ts > 0)
-        .unwrap_or(entry.updated_at);
-    let updated_at = entry
-        .updated_at
-        .max(messages.last().map(|m| m.created_at).unwrap_or(0));
-    let mut provider_sessions = std::collections::HashMap::new();
-    if !entry.session_id.is_empty() {
-        provider_sessions.insert(entry.provider.clone(), entry.session_id.clone());
-    }
-    let message_count = messages.len();
-    Some(ChatSession {
-        id: format!("import:{}:{}", entry.provider, entry.session_id),
-        title: if entry.title.trim().is_empty() {
-            "Importierter Chat".to_owned()
-        } else {
-            entry.title
-        },
-        cwd: entry.cwd,
-        provider: entry.provider,
-        options: crate::state::models::ProviderOptions {
-            chat_mode: Some("coding".to_owned()),
-            ..Default::default()
-        },
-        pinned: Some(false),
-        goal: None,
-        provider_sessions,
-        messages,
-        created_at,
-        updated_at,
-        extra: std::collections::HashMap::new(),
-        messages_deferred: false,
-        deferred_message_count: message_count,
-    })
+    out
+}
+
+#[cfg(test)]
+fn build_imported_session(raw: &Value, fallback: &ImportEntry) -> Option<ChatSession> {
+    build_imported_sessions(
+        raw,
+        std::slice::from_ref(fallback),
+        &std::collections::HashMap::new(),
+    )
+    .into_iter()
+    .next()
 }
 
 #[cfg(test)]
@@ -1957,7 +2785,8 @@ mod tests {
         let session = build_imported_session(&payload, &entry);
         assert!(session.is_some());
         let session = session.unwrap_or_default();
-        assert_eq!(session.id, "import:claude:sess-42");
+        assert!(Uuid::parse_str(&session.id).is_ok());
+        assert!(!session.id.contains(':'));
         assert_eq!(session.provider, "claude");
         assert_eq!(
             session.provider_sessions.get("claude").map(String::as_str),

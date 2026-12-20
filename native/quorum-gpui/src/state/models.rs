@@ -198,6 +198,156 @@ fn default_version() -> u32 {
     1
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FallbackModel {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLimit {
+    #[serde(default = "default_limit_window")]
+    pub window: String,
+    #[serde(default = "default_limit_percent")]
+    pub percent: f64,
+    #[serde(default = "default_limit_action")]
+    pub action: String,
+}
+
+fn default_limit_window() -> String {
+    "any".to_owned()
+}
+fn default_limit_percent() -> f64 {
+    80.0
+}
+fn default_limit_action() -> String {
+    "fallback".to_owned()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeSetting {
+    pub provider: String,
+    #[serde(default)]
+    pub options: ProviderOptions,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionSettings {
+    #[serde(default)]
+    pub auto: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub threshold_tokens: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiConnection {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub models: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAgent {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub args: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRuntimeSettings {
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub idle_minutes: Option<u64>,
+    #[serde(default)]
+    pub cpu_fallback: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub vram_reserve_mb: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreeDSettings {
+    #[serde(default)]
+    pub preferred_tool: Option<String>,
+    #[serde(default)]
+    pub default_export_format: Option<String>,
+    #[serde(default)]
+    pub auto_export: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineAttachment {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub data: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageFile {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffInfo {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub messages: u64,
+    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    pub tokens: u64,
+}
+
+fn deserialize_inline_attachments_lenient<'de, D>(
+    deserializer: D,
+) -> Result<Vec<InlineAttachment>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<Vec<Value>>::deserialize(deserializer)?;
+    let Some(items) = raw else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|v| {
+            let att = serde_json::from_value::<InlineAttachment>(v).ok()?;
+            if att.data.is_empty() && att.mime.is_empty() {
+                return None;
+            }
+            Some(att)
+        })
+        .collect())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -228,7 +378,31 @@ pub struct Settings {
     #[serde(default)]
     pub remember_last_chat: Option<bool>,
     #[serde(default)]
+    pub last_chat: Option<ModeSetting>,
+    #[serde(default)]
+    pub compaction: Option<CompactionSettings>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub fallbacks: Vec<FallbackModel>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub api_connections: Vec<ApiConnection>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub acp_agents: Vec<AcpAgent>,
+    #[serde(default)]
+    pub llama_binary: Option<String>,
+    #[serde(default)]
+    pub local_runtime: Option<LocalRuntimeSettings>,
+    #[serde(default, deserialize_with = "deserialize_string_map_skip_nulls")]
+    pub sandboxed: HashMap<String, String>,
+    #[serde(default)]
+    pub threed: Option<ThreeDSettings>,
+    #[serde(default)]
+    pub quick_hotkey: Option<String>,
+    #[serde(default)]
+    pub ui_zoom: Option<f32>,
+    #[serde(default)]
     pub last_active_chat_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub open_tabs: Vec<String>,
     #[serde(default)]
     pub terminal_height: Option<f32>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -275,7 +449,22 @@ impl Default for Settings {
             show_older_models: Some(false),
             show_usage_in_composer: Some(true),
             remember_last_chat: Some(true),
+            last_chat: None,
+            compaction: Some(CompactionSettings {
+                auto: Some(true),
+                threshold_tokens: Some(60_000),
+            }),
+            fallbacks: Vec::new(),
+            api_connections: Vec::new(),
+            acp_agents: Vec::new(),
+            llama_binary: None,
+            local_runtime: None,
+            sandboxed: HashMap::new(),
+            threed: None,
+            quick_hotkey: Some("CommandOrControl+Shift+Space".to_owned()),
+            ui_zoom: None,
             last_active_chat_id: None,
+            open_tabs: Vec::new(),
             terminal_height: Some(260.0),
             provider_order: Vec::new(),
             disabled_providers: Vec::new(),
@@ -335,6 +524,8 @@ pub struct ChatListSettings {
     pub sort_by: Option<String>,
     #[serde(default)]
     pub sort_order: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -398,6 +589,8 @@ pub struct RemoteTrustedDevice {
     pub paired_at: u64,
     #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
     pub last_seen_at: Option<u64>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -429,6 +622,40 @@ pub struct ProviderOptions {
     pub extra_args: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub add_dirs: Vec<String>,
+    #[serde(default)]
+    pub allowed_tools: Option<String>,
+    #[serde(default)]
+    pub disallowed_tools: Option<String>,
+    #[serde(default)]
+    pub mcp_config: Option<String>,
+    #[serde(default)]
+    pub agents_json: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_f64_lenient")]
+    pub max_budget_usd: Option<f64>,
+    #[serde(default)]
+    pub worktree: Option<bool>,
+    #[serde(default)]
+    pub chrome: Option<bool>,
+    #[serde(default)]
+    pub ephemeral: Option<bool>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub config_overrides: Vec<String>,
+    #[serde(default)]
+    pub oss: Option<bool>,
+    #[serde(default)]
+    pub local_provider: Option<String>,
+    #[serde(default)]
+    pub json_schema: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub sandbox_terminal: Option<bool>,
+    #[serde(default)]
+    pub live_input: Option<bool>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
@@ -453,6 +680,14 @@ pub struct ChatSession {
     pub pinned: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_goal_lenient")]
     pub goal: Option<quorum_core::goal::GoalState>,
+    #[serde(default)]
+    pub fallbacks: Option<Vec<FallbackModel>>,
+    #[serde(default)]
+    pub limit: Option<ChatLimit>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub mode_settings: HashMap<String, ModeSetting>,
+    #[serde(default)]
+    pub model_project_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_string_map_skip_nulls")]
     pub provider_sessions: HashMap<String, String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -503,6 +738,10 @@ impl ChatSession {
             options: &'a ProviderOptions,
             pinned: Option<bool>,
             goal: &'a Option<quorum_core::goal::GoalState>,
+            fallbacks: &'a Option<Vec<FallbackModel>>,
+            limit: &'a Option<ChatLimit>,
+            mode_settings: &'a HashMap<String, ModeSetting>,
+            model_project_id: &'a Option<String>,
             provider_sessions: &'a HashMap<String, String>,
             messages: &'static [()],
             created_at: u64,
@@ -519,6 +758,10 @@ impl ChatSession {
             options: &self.options,
             pinned: self.pinned,
             goal: &self.goal,
+            fallbacks: &self.fallbacks,
+            limit: &self.limit,
+            mode_settings: &self.mode_settings,
+            model_project_id: &self.model_project_id,
             provider_sessions: &self.provider_sessions,
             messages: &[],
             created_at: self.created_at,
@@ -582,6 +825,8 @@ pub struct Message {
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
     pub model: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub blocks: Vec<Block>,
@@ -592,9 +837,15 @@ pub struct Message {
     #[serde(default)]
     pub usage: Option<MessageUsage>,
     #[serde(default)]
+    pub handoff: Option<HandoffInfo>,
+    #[serde(default)]
     pub compaction: Option<CompactionInfo>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub images: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_inline_attachments_lenient")]
+    pub attachments: Vec<InlineAttachment>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub files: Vec<MessageFile>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
@@ -614,6 +865,8 @@ pub struct MessageUsage {
     pub duration_ms: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
     pub turns: Option<u64>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -933,6 +1186,16 @@ pub struct RateWindow {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CodexCredits {
+    #[serde(default)]
+    pub has_credits: bool,
+    #[serde(default)]
+    pub unlimited: bool,
+    #[serde(default)]
+    pub balance: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CodexLimits {
     #[serde(default)]
     pub plan: Option<String>,
@@ -940,6 +1203,8 @@ pub struct CodexLimits {
     pub primary: Option<RateWindow>,
     #[serde(default)]
     pub secondary: Option<RateWindow>,
+    #[serde(default)]
+    pub credits: Option<CodexCredits>,
     #[serde(default, deserialize_with = "deserialize_js_u64")]
     pub at: u64,
 }
@@ -996,6 +1261,17 @@ pub struct ThreeDProjectInfo {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkflowVersion {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default, alias = "at", deserialize_with = "deserialize_js_u64")]
+    pub saved_at: u64,
+    #[serde(default)]
+    pub nodes: Vec<WorkflowNode>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkflowDef {
     pub id: String,
     pub name: String,
@@ -1005,6 +1281,8 @@ pub struct WorkflowDef {
     pub updated_at: u64,
     #[serde(default)]
     pub nodes: Vec<WorkflowNode>,
+    #[serde(default)]
+    pub history: Vec<WorkflowVersion>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1039,9 +1317,11 @@ pub struct ImportEntry {
     pub file: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default)]
 pub struct QueuedMessage {
     pub id: String,
     pub text: String,
+    pub images: Vec<String>,
+    pub attachments: Vec<InlineAttachment>,
+    pub files: Vec<MessageFile>,
 }

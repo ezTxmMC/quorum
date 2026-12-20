@@ -532,14 +532,26 @@ fn render_message_blocks(
                     Span::styled(text.clone(), Style::default().fg(color)),
                 ]));
             }
-            Block::Image { path, name } => {
+            Block::Inject { text } => {
+                out.push(Line::from(vec![
+                    Span::styled("  → Direkt: ", Style::default().fg(theme.accent)),
+                    Span::styled(text.clone(), Style::default().fg(theme.text)),
+                ]));
+            }
+            Block::Image { path, name, .. } => {
                 let label = name.as_deref().unwrap_or(path.as_str());
                 out.push(Line::from(vec![
                     Span::styled("  ▣ Bild: ", Style::default().fg(theme.accent)),
                     Span::styled(label.to_owned(), Style::default().fg(theme.muted)),
                 ]));
             }
-            Block::Other => {}
+            Block::Model { project_id } => {
+                out.push(Line::from(vec![
+                    Span::styled("  ◆ 3D-Projekt: ", Style::default().fg(theme.accent)),
+                    Span::styled(project_id.clone(), Style::default().fg(theme.muted)),
+                ]));
+            }
+            Block::Unknown(_) => {}
         }
     }
 

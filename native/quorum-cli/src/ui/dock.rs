@@ -263,6 +263,7 @@ fn render_agents_tab(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &
                             is_error,
                             parent_id,
                             status,
+                            ..
                         } => {
                             let is_running = running.unwrap_or_else(|| {
                                 output.is_none() && status.as_deref() != Some("done")

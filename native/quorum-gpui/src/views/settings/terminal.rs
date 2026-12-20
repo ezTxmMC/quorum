@@ -2,7 +2,7 @@ use super::{card_title, field_caption, inline_toggle, tab_header};
 use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::theme::{Theme, em, rgb_u32, with_alpha};
-use crate::ui::ansi::{TERMINAL_THEMES, resolve_terminal_theme};
+use crate::ui::ansi::{TERMINAL_THEMES, primary_terminal_font, resolve_terminal_theme};
 use crate::ui::icons::icon;
 use crate::ui::motion::blinking_caret;
 use crate::ui::primitives::{
@@ -65,7 +65,7 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                             this.store.data.settings.terminal =
                                 crate::state::models::TerminalSettings::default();
                             this.settings_shell_input.update(cx, |i, cx| i.clear(cx));
-                            this.store.mark_dirty();
+                            this.store.mark_settings_dirty();
                             this.set_toast("Terminal-Einstellungen zurückgesetzt.", cx);
                         }))
                         .child(icon("rotate-ccw", 12.5, theme.muted))
@@ -80,7 +80,9 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                 .bg(resolved.bg)
                 .border_1()
                 .border_color(theme.border_strong)
-                .font_family("JetBrains Mono")
+                .font_family(SharedString::from(primary_terminal_font(
+                    ts.font_family.as_deref(),
+                )))
                 .text_size(em(font_size))
                 .line_height(em(font_size * line_height))
                 .text_color(resolved.fg)
@@ -147,7 +149,7 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                 cx.listener(|this, _ev, _win, cx| {
                                     this.store.data.settings.terminal.shell = None;
                                     this.settings_shell_input.update(cx, |i, cx| i.clear(cx));
-                                    this.store.mark_dirty();
+                                    this.store.mark_settings_dirty();
                                     cx.notify();
                                 }),
                             ))
@@ -165,7 +167,7 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                         this.settings_shell_input.update(cx, |i, cx| {
                                             i.set_text(path_owned.clone(), cx);
                                         });
-                                        this.store.mark_dirty();
+                                        this.store.mark_settings_dirty();
                                         cx.notify();
                                     }),
                                 )
@@ -180,13 +182,35 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                         .child(div().flex_1().child(app.settings_shell_input.clone()))
                         .child(
                             btn(theme)
+                                .id("term-pick-shell")
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.pick_terminal_shell(cx);
+                                }))
+                                .child(icon("folder", 12.5, theme.muted))
+                                .child("Wählen …"),
+                        )
+                        .when(!active_shell.is_empty(), |row| {
+                            row.child(
+                                btn_ghost(theme)
+                                    .id("term-clear-shell")
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.store.data.settings.terminal.shell = None;
+                                        this.settings_shell_input.update(cx, |i, cx| i.clear(cx));
+                                        this.store.mark_settings_dirty();
+                                        cx.notify();
+                                    }))
+                                    .child(icon("x", 12.0, theme.subtle)),
+                            )
+                        })
+                        .child(
+                            btn(theme)
                                 .id("term-save-shell")
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     let val =
                                         this.settings_shell_input.read(cx).text().trim().to_owned();
                                     this.store.data.settings.terminal.shell =
                                         if val.is_empty() { None } else { Some(val) };
-                                    this.store.mark_dirty();
+                                    this.store.mark_settings_dirty();
                                     this.set_toast("Terminal-Shell gespeichert.", cx);
                                 }))
                                 .child("Speichern"),
@@ -241,7 +265,7 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.store.data.settings.terminal.theme =
                                                 Some(id.to_owned());
-                                            this.store.mark_dirty();
+                                            this.store.mark_settings_dirty();
                                             cx.notify();
                                         }))
                                         .child(label)
@@ -298,7 +322,7 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                             };
                                             app.store.data.settings.terminal.cursor_style =
                                                 Some(style.to_owned());
-                                            app.store.mark_dirty();
+                                            app.store.mark_settings_dirty();
                                             cx.notify();
                                         });
                                     },
@@ -469,8 +493,16 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                             div().flex().flex_wrap().gap(em(6.0)).children(
                                 [
                                     ("JetBrains Mono", "JetBrains Mono"),
+                                    ("JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font"),
                                     ("Fira Code", "Fira Code"),
+                                    ("FiraCode Nerd Font", "FiraCode Nerd Font"),
                                     ("Cascadia Code", "Cascadia Code"),
+                                    ("CaskaydiaCove Nerd Font", "CaskaydiaCove Nerd Font"),
+                                    ("MesloLGS Nerd Font", "MesloLGS Nerd Font"),
+                                    ("Hack", "Hack"),
+                                    ("Source Code Pro", "Source Code Pro"),
+                                    ("IBM Plex Mono", "IBM Plex Mono"),
+                                    ("SF Mono", "SF Mono"),
                                     ("System Monospace", "monospace"),
                                 ]
                                 .into_iter()
@@ -507,24 +539,34 @@ pub(super) fn render_terminal_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                         .flex_col()
                         .gap(em(6.0))
                         .child(field_caption(theme, "Verlaufspuffer (Scrollback)"))
-                        .child(div().flex().flex_wrap().gap(em(6.0)).children(
-                            [1000_u64, 2000, 5000, 10000].into_iter().map(|lines| {
-                                let selected =
-                                    app.store.data.settings.terminal.scrollback.unwrap_or(2000)
-                                        == lines;
-                                shell_chip(
-                                    theme,
-                                    SharedString::from(format!("term-sb-{lines}")),
-                                    format!("{lines} Zeilen"),
-                                    selected,
-                                    cx.listener(move |this, _ev, _win, cx| {
-                                        this.store.data.settings.terminal.scrollback = Some(lines);
-                                        this.store.mark_settings_dirty();
-                                        cx.notify();
-                                    }),
-                                )
-                            }),
-                        )),
+                        .child(
+                            div().flex().flex_wrap().gap(em(6.0)).children(
+                                [1000_u64, 2000, 5000, 10000, 25000, 50000].into_iter().map(
+                                    |lines| {
+                                        let selected = app
+                                            .store
+                                            .data
+                                            .settings
+                                            .terminal
+                                            .scrollback
+                                            .unwrap_or(2000)
+                                            == lines;
+                                        shell_chip(
+                                            theme,
+                                            SharedString::from(format!("term-sb-{lines}")),
+                                            format!("{lines} Zeilen"),
+                                            selected,
+                                            cx.listener(move |this, _ev, _win, cx| {
+                                                this.store.data.settings.terminal.scrollback =
+                                                    Some(lines);
+                                                this.store.mark_settings_dirty();
+                                                cx.notify();
+                                            }),
+                                        )
+                                    },
+                                ),
+                            ),
+                        ),
                 )
                 .child(inline_toggle(
                     theme,

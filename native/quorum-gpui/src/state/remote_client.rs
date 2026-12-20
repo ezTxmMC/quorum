@@ -235,18 +235,97 @@ fn run_ws_worker(args: WsWorkerArgs) {
         generation,
         url,
         mut host,
-        pairing_code,
-        pairing_password,
+        mut pairing_code,
+        mut pairing_password,
         out_rx,
         events_tx,
     } = args;
-    let Ok((mut socket, _)) = connect(&url) else {
-        if shared_gen.load(Ordering::SeqCst) == generation {
-            events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
-                message: format!("Verbindung zu {url} fehlgeschlagen."),
-            }));
+
+    let mut had_connected = false;
+    let mut backoff_secs: u64 = 1;
+
+    loop {
+        if shared_gen.load(Ordering::SeqCst) != generation {
+            return;
         }
-        return;
+        let outcome = run_ws_session(
+            &shared_gen,
+            generation,
+            &url,
+            &mut host,
+            pairing_code.clone(),
+            pairing_password.clone(),
+            &out_rx,
+            &events_tx,
+        );
+        match outcome {
+            SessionEnd::DisconnectedByUser | SessionEnd::AuthDenied => return,
+            SessionEnd::Dropped {
+                was_authenticated,
+                reason,
+            } => {
+                if was_authenticated {
+                    had_connected = true;
+                    backoff_secs = 1;
+                    // Clear one-time pairing credentials now that a trusted token is active.
+                    if host.token.is_some() {
+                        pairing_code = None;
+                        pairing_password = None;
+                    }
+                }
+                if !had_connected {
+                    if shared_gen.load(Ordering::SeqCst) == generation {
+                        events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
+                            message: reason,
+                        }));
+                    }
+                    return;
+                }
+                if shared_gen.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let label = format!("{} (Retry in {backoff_secs}s)", mode_label(&host.mode));
+                events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Connecting {
+                    label,
+                }));
+                let wait_until = Instant::now() + Duration::from_secs(backoff_secs);
+                while Instant::now() < wait_until {
+                    if shared_gen.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+                backoff_secs = (backoff_secs * 2).min(15);
+            }
+        }
+    }
+}
+
+enum SessionEnd {
+    DisconnectedByUser,
+    AuthDenied,
+    Dropped {
+        was_authenticated: bool,
+        reason: String,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_ws_session(
+    shared_gen: &Arc<AtomicU64>,
+    generation: u64,
+    url: &str,
+    host: &mut SavedRemoteHost,
+    pairing_code: Option<String>,
+    pairing_password: Option<String>,
+    out_rx: &mpsc::Receiver<Value>,
+    events_tx: &EventSender<RemoteClientEvent>,
+) -> SessionEnd {
+    let Ok((mut socket, _)) = connect(url) else {
+        return SessionEnd::Dropped {
+            was_authenticated: false,
+            reason: format!("Verbindung zu {url} fehlgeschlagen."),
+        };
     };
 
     if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
@@ -282,11 +361,15 @@ fn run_ws_worker(args: WsWorkerArgs) {
     }
 
     let mut last_ping = Instant::now();
+    let mut was_authenticated = false;
 
     while shared_gen.load(Ordering::SeqCst) == generation {
         while let Ok(wire) = out_rx.try_recv() {
             if socket.send(Message::Text(wire.to_string().into())).is_err() {
-                return;
+                return SessionEnd::Dropped {
+                    was_authenticated,
+                    reason: "Senden fehlgeschlagen.".to_owned(),
+                };
             }
         }
 
@@ -317,37 +400,43 @@ fn run_ws_worker(args: WsWorkerArgs) {
                                 .as_str()
                                 .unwrap_or("Relay-Fehler.")
                                 .to_owned();
-                            events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
-                                message,
-                            }));
-                            return;
+                            return SessionEnd::Dropped {
+                                was_authenticated,
+                                reason: message,
+                            };
                         }
                         "relay_host_left" => {
-                            events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
-                                message: "Desktop-Host hat den Relay verlassen.".to_owned(),
-                            }));
-                            return;
+                            return SessionEnd::Dropped {
+                                was_authenticated,
+                                reason: "Desktop-Host hat den Relay verlassen.".to_owned(),
+                            };
                         }
                         "relay_message" => {
-                            if let Some(inner) = parsed.get("payload")
-                                && handle_host_payload(inner, &mut host, true, &events_tx)
-                            {
-                                return;
+                            if let Some(inner) = parsed.get("payload") {
+                                if inner["type"].as_str() == Some("auth_ok") {
+                                    was_authenticated = true;
+                                }
+                                if handle_host_payload(inner, host, true, events_tx) {
+                                    return SessionEnd::AuthDenied;
+                                }
                             }
                         }
                         _ => {}
                     }
                     continue;
                 }
-                if handle_host_payload(&parsed, &mut host, false, &events_tx) {
-                    return;
+                if parsed["type"].as_str() == Some("auth_ok") {
+                    was_authenticated = true;
+                }
+                if handle_host_payload(&parsed, host, false, events_tx) {
+                    return SessionEnd::AuthDenied;
                 }
             }
             Ok(Message::Close(_)) => {
-                events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
-                    message: "Verbindung wurde geschlossen.".to_owned(),
-                }));
-                return;
+                return SessionEnd::Dropped {
+                    was_authenticated,
+                    reason: "Verbindung wurde geschlossen.".to_owned(),
+                };
             }
             Ok(_) => {}
             Err(tungstenite::Error::Io(io_err))
@@ -357,14 +446,15 @@ fn run_ws_worker(args: WsWorkerArgs) {
                 continue;
             }
             Err(error) => {
-                events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Error {
-                    message: format!("Verbindung getrennt: {error}"),
-                }));
-                return;
+                return SessionEnd::Dropped {
+                    was_authenticated,
+                    reason: format!("Verbindung getrennt: {error}"),
+                };
             }
         }
     }
     let _ = socket.close(None);
+    SessionEnd::DisconnectedByUser
 }
 
 fn handle_host_payload(
@@ -432,22 +522,28 @@ fn handle_host_payload(
     }
 }
 
+pub fn format_direct_ws_url(host: &str, port: u16) -> Result<String, String> {
+    let cleaned = host
+        .trim()
+        .trim_start_matches("ws://")
+        .trim_start_matches("wss://")
+        .trim_end_matches('/');
+    if cleaned.is_empty() {
+        return Err("Bitte eine gültige IP-Adresse oder einen Hostnamen eingeben.".to_owned());
+    }
+    let safe_port = if port == 0 { 3847 } else { port };
+    let is_unbracketed_ipv6 =
+        cleaned.contains(':') && !(cleaned.starts_with('[') && cleaned.ends_with(']'));
+    if is_unbracketed_ipv6 {
+        Ok(format!("ws://[{cleaned}]:{safe_port}/"))
+    } else {
+        Ok(format!("ws://{cleaned}:{safe_port}/"))
+    }
+}
+
 fn build_ws_url(mode: &RemoteClientMode) -> Result<String, String> {
     match mode {
-        RemoteClientMode::Direct { host, port } => {
-            let cleaned = host
-                .trim()
-                .trim_start_matches("ws://")
-                .trim_start_matches("wss://")
-                .trim_end_matches('/');
-            if cleaned.is_empty() {
-                return Err(
-                    "Bitte eine gültige IP-Adresse oder einen Hostnamen eingeben.".to_owned(),
-                );
-            }
-            let safe_port = if *port == 0 { 3847 } else { *port };
-            Ok(format!("ws://{cleaned}:{safe_port}/"))
-        }
+        RemoteClientMode::Direct { host, port } => format_direct_ws_url(host, *port),
         RemoteClientMode::Relay { url, code } => {
             let clean_code: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
             if clean_code.len() < 4 {
@@ -506,4 +602,35 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_direct_ws_url_for_ipv4_and_ipv6() {
+        assert_eq!(
+            format_direct_ws_url("192.168.1.42", 3847).unwrap(),
+            "ws://192.168.1.42:3847/"
+        );
+        assert_eq!(
+            format_direct_ws_url("::1", 3847).unwrap(),
+            "ws://[::1]:3847/"
+        );
+        assert_eq!(
+            format_direct_ws_url("fe80::1", 4000).unwrap(),
+            "ws://[fe80::1]:4000/"
+        );
+        assert_eq!(
+            format_direct_ws_url("[::1]", 3847).unwrap(),
+            "ws://[::1]:3847/"
+        );
+        assert_eq!(
+            format_direct_ws_url("ws://localhost/", 0).unwrap(),
+            "ws://localhost:3847/"
+        );
+        assert!(format_direct_ws_url("   ", 3847).is_err());
+    }
 }

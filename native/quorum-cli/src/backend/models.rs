@@ -1,6 +1,58 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::HashMap;
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_string_map_skip_nulls<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<HashMap<String, Option<String>>>::deserialize(deserializer)?;
+    let Some(map) = raw else {
+        return Ok(HashMap::new());
+    };
+    Ok(map
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|val| (k, val)))
+        .collect())
+}
+
+fn deserialize_custom_models<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<String, Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<HashMap<String, Vec<Value>>>::deserialize(deserializer)?;
+    let Some(map) = raw else {
+        return Ok(HashMap::new());
+    };
+    Ok(map
+        .into_iter()
+        .map(|(k, vals)| {
+            let ids = vals
+                .into_iter()
+                .filter_map(|v| match v {
+                    Value::String(s) => Some(s),
+                    Value::Object(mut obj) => obj
+                        .remove("id")
+                        .and_then(|id| id.as_str().map(ToOwned::to_owned)),
+                    _ => None,
+                })
+                .collect();
+            (k, ids)
+        })
+        .collect())
+}
 
 fn deserialize_js_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
@@ -77,15 +129,15 @@ pub struct Settings {
     pub system_prompt: Option<String>,
     #[serde(default = "default_true")]
     pub sidebar_pinned: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub provider_order: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub disabled_providers: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub hidden_models: HashMap<String, Vec<String>>,
-    #[serde(default)]
-    pub custom_models: HashMap<String, Vec<ModelInfo>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_custom_models")]
+    pub custom_models: HashMap<String, Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub provider_defaults: HashMap<String, ProviderOptions>,
     #[serde(default)]
     pub remote: RemoteSettings,
@@ -199,15 +251,15 @@ pub struct ChatSession {
     pub provider: String,
     #[serde(default)]
     pub cwd: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub pinned: bool,
     #[serde(default)]
     pub goal: Option<quorum_core::goal::GoalState>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub options: ProviderOptions,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_map_skip_nulls")]
     pub provider_sessions: HashMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub messages: Vec<Message>,
     #[serde(default, deserialize_with = "deserialize_js_u64")]
     pub created_at: u64,
@@ -245,7 +297,12 @@ pub struct MessageUsage {
     pub input_tokens: u64,
     #[serde(default, deserialize_with = "deserialize_js_u64")]
     pub output_tokens: u64,
-    #[serde(default, deserialize_with = "deserialize_js_u64")]
+    #[serde(
+        default,
+        rename = "cachedTokens",
+        alias = "cacheRead",
+        deserialize_with = "deserialize_js_u64"
+    )]
     pub cache_read: u64,
     #[serde(default, deserialize_with = "deserialize_js_u64")]
     pub cache_create: u64,
@@ -257,49 +314,184 @@ pub struct MessageUsage {
     pub extra: HashMap<String, Value>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub enum Block {
     Text {
-        #[serde(default)]
         text: String,
     },
     Thinking {
-        #[serde(default)]
+        text: String,
+    },
+    Inject {
         text: String,
     },
     Tool {
-        #[serde(default)]
         id: String,
-        #[serde(default)]
         name: String,
-        #[serde(default)]
         input: Value,
-        #[serde(default)]
         output: Option<String>,
-        #[serde(default)]
         running: Option<bool>,
-        #[serde(default)]
         is_error: Option<bool>,
-        #[serde(default, rename = "parentId")]
         parent_id: Option<String>,
-        #[serde(default)]
         status: Option<String>,
+        extra: HashMap<String, Value>,
     },
     Notice {
-        #[serde(default)]
         level: String,
-        #[serde(default)]
         text: String,
     },
     Image {
-        #[serde(default)]
         path: String,
-        #[serde(default)]
+        engine: Option<String>,
         name: Option<String>,
     },
-    #[serde(other)]
-    Other,
+    Model {
+        project_id: String,
+    },
+    Unknown(Value),
+}
+
+impl Serialize for Block {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Text { text } => {
+                serde_json::json!({ "kind": "text", "text": text }).serialize(serializer)
+            }
+            Self::Thinking { text } => {
+                serde_json::json!({ "kind": "thinking", "text": text }).serialize(serializer)
+            }
+            Self::Inject { text } => {
+                serde_json::json!({ "kind": "inject", "text": text }).serialize(serializer)
+            }
+            Self::Tool {
+                id,
+                name,
+                input,
+                output,
+                running,
+                is_error,
+                parent_id,
+                status,
+                extra,
+            } => {
+                let mut map = serde_json::Map::with_capacity(extra.len() + 9);
+                for (k, v) in extra {
+                    map.insert(k.clone(), v.clone());
+                }
+                map.insert("kind".to_owned(), Value::String("tool".to_owned()));
+                map.insert("id".to_owned(), Value::String(id.clone()));
+                map.insert("name".to_owned(), Value::String(name.clone()));
+                map.insert("input".to_owned(), input.clone());
+                if let Some(out) = output {
+                    map.insert("output".to_owned(), Value::String(out.clone()));
+                }
+                if let Some(r) = running {
+                    map.insert("running".to_owned(), Value::Bool(*r));
+                }
+                if let Some(err) = is_error {
+                    map.insert("isError".to_owned(), Value::Bool(*err));
+                }
+                if let Some(pid) = parent_id {
+                    map.insert("parentId".to_owned(), Value::String(pid.clone()));
+                }
+                if let Some(st) = status {
+                    map.insert("status".to_owned(), Value::String(st.clone()));
+                }
+                Value::Object(map).serialize(serializer)
+            }
+            Self::Notice { level, text } => {
+                serde_json::json!({ "kind": "notice", "level": level, "text": text })
+                    .serialize(serializer)
+            }
+            Self::Image { path, engine, name } => {
+                let mut map = serde_json::Map::with_capacity(4);
+                map.insert("kind".to_owned(), Value::String("image".to_owned()));
+                map.insert("path".to_owned(), Value::String(path.clone()));
+                if let Some(eng) = engine {
+                    map.insert("engine".to_owned(), Value::String(eng.clone()));
+                }
+                if let Some(n) = name {
+                    map.insert("name".to_owned(), Value::String(n.clone()));
+                }
+                Value::Object(map).serialize(serializer)
+            }
+            Self::Model { project_id } => {
+                serde_json::json!({ "kind": "model", "projectId": project_id })
+                    .serialize(serializer)
+            }
+            Self::Unknown(raw) => raw.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Block {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut value = Value::deserialize(deserializer)?;
+        let Some(obj) = value.as_object_mut() else {
+            return Ok(Self::Unknown(value));
+        };
+        let kind = obj
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let take_str = |m: &mut serde_json::Map<String, Value>, key: &str| {
+            m.remove(key)
+                .and_then(|v| v.as_str().map(ToOwned::to_owned))
+                .unwrap_or_default()
+        };
+        let take_opt_str = |m: &mut serde_json::Map<String, Value>, key: &str| {
+            m.remove(key)
+                .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        };
+        match kind.as_str() {
+            "text" => Ok(Self::Text {
+                text: take_str(obj, "text"),
+            }),
+            "thinking" => Ok(Self::Thinking {
+                text: take_str(obj, "text"),
+            }),
+            "inject" => Ok(Self::Inject {
+                text: take_str(obj, "text"),
+            }),
+            "tool" => {
+                obj.remove("kind");
+                let id = take_str(obj, "id");
+                let name = take_str(obj, "name");
+                let input = obj.remove("input").unwrap_or(Value::Null);
+                let output = take_opt_str(obj, "output");
+                let running = obj.remove("running").and_then(|v| v.as_bool());
+                let is_error = obj.remove("isError").and_then(|v| v.as_bool());
+                let parent_id = take_opt_str(obj, "parentId");
+                let status = take_opt_str(obj, "status");
+                let extra: HashMap<String, Value> = std::mem::take(obj).into_iter().collect();
+                Ok(Self::Tool {
+                    id,
+                    name,
+                    input,
+                    output,
+                    running,
+                    is_error,
+                    parent_id,
+                    status,
+                    extra,
+                })
+            }
+            "notice" => Ok(Self::Notice {
+                level: take_str(obj, "level"),
+                text: take_str(obj, "text"),
+            }),
+            "image" => Ok(Self::Image {
+                path: take_str(obj, "path"),
+                engine: take_opt_str(obj, "engine"),
+                name: take_opt_str(obj, "name"),
+            }),
+            "model" => Ok(Self::Model {
+                project_id: take_str(obj, "projectId"),
+            }),
+            _ => Ok(Self::Unknown(value)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -473,4 +665,46 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn roundtrips_extended_blocks_and_lenient_custom_models() {
+        let blocks_json = json!([
+            { "kind": "inject", "text": "live steer" },
+            { "kind": "model", "projectId": "p1", "name": "Sword", "summary": "8 cubes" },
+            { "kind": "image", "path": "/tmp/a.png", "prompt": "cat" },
+            { "kind": "tool", "id": "t1", "name": "bash", "input": {"cmd": "ls"}, "customTag": 42 },
+            { "kind": "future_kind", "foo": "bar" }
+        ]);
+        let blocks: Vec<Block> = serde_json::from_value(blocks_json).unwrap();
+        assert_eq!(blocks.len(), 5);
+        assert!(matches!(blocks[0], Block::Inject { ref text } if text == "live steer"));
+        assert!(matches!(blocks[1], Block::Model { .. }));
+        assert!(matches!(blocks[2], Block::Image { .. }));
+        assert!(
+            matches!(blocks[3], Block::Tool { ref extra, .. } if extra.get("customTag") == Some(&json!(42)))
+        );
+        assert!(matches!(blocks[4], Block::Unknown(_)));
+
+        let back = serde_json::to_value(&blocks).unwrap();
+        assert_eq!(back[3]["customTag"], 42);
+        assert_eq!(back[4]["kind"], "future_kind");
+
+        let settings_json = json!({
+            "customModels": {
+                "openai": ["gpt-4.1", { "id": "o3", "label": "o3" }]
+            }
+        });
+        let settings: Settings = serde_json::from_value(settings_json).unwrap();
+        assert_eq!(
+            settings.custom_models.get("openai").unwrap(),
+            &vec!["gpt-4.1".to_owned(), "o3".to_owned()]
+        );
+    }
 }

@@ -1,7 +1,11 @@
 use super::{card_title, field_caption, inline_toggle, tab_header};
 use crate::app::QuorumApp;
 use crate::i18n::{Lang, tr};
+use crate::state::catalog::{enabled_providers, provider_meta};
+use crate::state::models::CompactionSettings;
+use crate::state::store::short_path;
 use crate::theme::{ACCENT_PRESETS, ThemeMode, em, rgb_u32, with_alpha};
+use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
 use crate::ui::primitives::{
     SegmentedOption, badge, btn, btn_ghost, kbd_chip, section_card, segmented_slider,
@@ -159,44 +163,42 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
                         )),
                 ),
         )
-        .child(
+        .child({
+            let hw_accel = settings.hardware_acceleration.unwrap_or(true);
             section_card(theme)
                 .child(card_title(theme, "Leistung & Grafik", None))
-                .child(
-                    div()
-                        .w_full()
-                        .px(em(12.0))
-                        .py(em(8.0))
-                        .rounded(theme.radius_sm)
-                        .bg(with_alpha(theme.base, 0.50))
-                        .border_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(em(8.0))
-                                .child(icon("cpu", 13.5, theme.ok))
-                                .child(
-                                    div()
-                                        .text_size(em(11.5))
-                                        .text_color(theme.muted)
-                                        .child("GPU-Beschleunigung aktiv"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .font_family("JetBrains Mono")
-                                .text_size(em(10.5))
-                                .text_color(theme.subtle)
-                                .child("GPUI · Vulkan / WGPU nativ"),
-                        ),
-                ),
-        )
-        .child(
+                .child(inline_toggle(
+                    theme,
+                    "set-hw-accel",
+                    "Hardwarebeschleunigung (GPU)",
+                    "Nutzt GPUI Vulkan / Metal / DirectX Rendering für flüssige Animationen.",
+                    hw_accel,
+                    false,
+                    cx.listener(move |this, _ev, _win, cx| {
+                        this.store.data.settings.hardware_acceleration = Some(!hw_accel);
+                        this.provider_ui.hw_accel_restart_needed = true;
+                        this.store.mark_settings_dirty();
+                        cx.notify();
+                    }),
+                ))
+                .when(app.provider_ui.hw_accel_restart_needed, |card| {
+                    card.child(
+                        div()
+                            .w_full()
+                            .px(em(10.0))
+                            .py(em(7.0))
+                            .rounded(theme.radius_sm)
+                            .bg(theme.warn_soft)
+                            .border_1()
+                            .border_color(with_alpha(theme.warn, 0.35))
+                            .text_size(em(11.5))
+                            .text_color(theme.warn)
+                            .child("Neustart von Quorum erforderlich, damit die Grafikänderung wirksam wird."),
+                    )
+                })
+        })
+        .child({
+            let hidden_projects = app.store.data.hidden.clone();
             section_card(theme)
                 .child(card_title(theme, "Workspace", None))
                 .child(
@@ -220,6 +222,13 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
                                 ),
                         ),
                 )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(field_caption(theme, "Schnellstart-Tastenkürzel (Quick Hotkey)"))
+                        .child(app.provider_ui.quick_hotkey_input.clone()),
+                )
                 .child(inline_toggle(
                     theme,
                     "set-sidebar-pin",
@@ -230,8 +239,54 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
                     cx.listener(|this, _ev, _win, cx| {
                         this.toggle_sidebar(cx);
                     }),
-                )),
-        )
+                ))
+                .when(!hidden_projects.is_empty(), |card| {
+                    card.child(
+                        div()
+                            .pt(em(6.0))
+                            .flex()
+                            .flex_col()
+                            .gap(em(6.0))
+                            .child(field_caption(theme, "Ausgeblendete Projekte"))
+                            .children(hidden_projects.into_iter().enumerate().map(|(i, path)| {
+                                let p_restore = path.clone();
+                                div()
+                                    .px(em(10.0))
+                                    .py(em(6.0))
+                                    .rounded(theme.radius_sm)
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(em(8.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(em(12.0))
+                                            .text_color(theme.muted)
+                                            .truncate()
+                                            .child(SharedString::from(short_path(&path))),
+                                    )
+                                    .child(
+                                        btn_ghost(theme)
+                                            .id(SharedString::from(format!("set-unhide-proj-{i}")))
+                                            .px(em(8.0))
+                                            .py(em(3.0))
+                                            .text_size(em(11.5))
+                                            .text_color(theme.accent)
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.store.restore_project(&p_restore);
+                                                cx.notify();
+                                            }))
+                                            .child(tr(lang, "Wiederherstellen")),
+                                    )
+                            })),
+                    )
+                })
+        })
         .child(
             section_card(theme)
                 .child(card_title(theme, "Tastenkürzel", None))
@@ -338,9 +393,59 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     )
                 }),
         )
-        .child(
+        .child({
+            let enabled = enabled_providers(&s.provider_order, &s.disabled_providers);
+            let default_prov = s.default_provider.clone();
+            let auto_compact = s.compaction.as_ref().and_then(|c| c.auto).unwrap_or(true);
+            let compact_thresh = s
+                .compaction
+                .as_ref()
+                .and_then(|c| c.threshold_tokens)
+                .unwrap_or(60_000);
+            let fb_count = s.fallbacks.len();
             section_card(theme)
                 .child(card_title(theme, "Neue Chats", None))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(em(6.0))
+                        .child(field_caption(theme, "Standard-Anbieter für neue Chats"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(em(6.0))
+                                .children(enabled.into_iter().map(|pid| {
+                                    let active = pid == default_prov;
+                                    let pid_set = pid.to_owned();
+                                    btn(theme)
+                                        .id(SharedString::from(format!("set-def-prov-{pid}")))
+                                        .px(em(9.0))
+                                        .py(em(4.0))
+                                        .text_size(em(11.5))
+                                        .bg(if active {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .border_color(if active {
+                                            theme.accent
+                                        } else {
+                                            theme.border
+                                        })
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.store.data.settings.default_provider =
+                                                pid_set.clone();
+                                            this.store.mark_settings_dirty();
+                                            this.detect_single_provider(&pid_set, false, cx);
+                                            cx.notify();
+                                        }))
+                                        .child(provider_dot(pid, 6.5))
+                                        .child(provider_meta(pid).name)
+                                })),
+                        ),
+                )
                 .child(inline_toggle(
                     theme,
                     "set-chat-older",
@@ -377,8 +482,8 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                 .child(inline_toggle(
                     theme,
                     "set-chat-remember",
-                    "Letzten Chat beim Start öffnen",
-                    "Stellt die zuletzt geöffnete Unterhaltung automatisch wieder her.",
+                    "Letzten Anbieter & Einstellungen für neue Chats merken",
+                    "Übernimmt zuletzt gewählten Anbieter, Modell und Modus für neue Chats und stellt den letzten Chat beim Start wieder her.",
                     remember,
                     false,
                     cx.listener(|this, _ev, _win, cx| {
@@ -387,8 +492,127 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                         this.store.mark_settings_dirty();
                         cx.notify();
                     }),
-                )),
-        )
+                ))
+                .child(inline_toggle(
+                    theme,
+                    "set-chat-autocompact",
+                    "Automatische Verlaufskompaktierung",
+                    "Fasst lange Verläufe für zustandslose Anbieter automatisch zusammen.",
+                    auto_compact,
+                    false,
+                    cx.listener(move |this, _ev, _win, cx| {
+                        let entry = this
+                            .store
+                            .data
+                            .settings
+                            .compaction
+                            .get_or_insert_with(CompactionSettings::default);
+                        entry.auto = Some(!auto_compact);
+                        this.store.mark_settings_dirty();
+                        cx.notify();
+                    }),
+                ))
+                .when(auto_compact, |card| {
+                    let thresholds = [
+                        (20_000_u64, "20k"),
+                        (40_000, "40k"),
+                        (60_000, "60k"),
+                        (100_000, "100k"),
+                        (150_000, "150k"),
+                        (200_000, "200k"),
+                    ];
+                    card.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(em(8.0))
+                            .child(
+                                div()
+                                    .text_size(em(11.5))
+                                    .text_color(theme.muted)
+                                    .child("Kompaktierungs-Schwelle (Token)"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(em(4.0))
+                                    .children(thresholds.into_iter().map(|(tok, lbl)| {
+                                        let active = compact_thresh == tok;
+                                        btn(theme)
+                                            .id(SharedString::from(format!("set-comp-th-{tok}")))
+                                            .px(em(7.0))
+                                            .py(em(3.0))
+                                            .text_size(em(11.0))
+                                            .bg(if active {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.surface
+                                            })
+                                            .border_color(if active {
+                                                theme.accent
+                                            } else {
+                                                theme.border
+                                            })
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                let entry = this
+                                                    .store
+                                                    .data
+                                                    .settings
+                                                    .compaction
+                                                    .get_or_insert_with(
+                                                        CompactionSettings::default,
+                                                    );
+                                                entry.threshold_tokens = Some(tok);
+                                                this.store.mark_settings_dirty();
+                                                cx.notify();
+                                            }))
+                                            .child(lbl)
+                                    })),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .pt(em(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(em(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(em(12.5))
+                                        .text_color(theme.text)
+                                        .child("Globale Fallback-Modelle"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(em(11.0))
+                                        .text_color(theme.subtle)
+                                        .child(SharedString::from(if fb_count == 0 {
+                                            "Noch keine Standard-Fallbacks konfiguriert.".to_owned()
+                                        } else {
+                                            format!("{fb_count} Standard-Fallback(s) konfiguriert")
+                                        })),
+                                ),
+                        )
+                        .child(
+                            btn(theme)
+                                .id("set-open-global-fb")
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.store.settings_tab = None;
+                                    this.open_fallback_dialog(true, cx);
+                                }))
+                                .child(icon("life-buoy", 13.0, theme.accent))
+                                .child("Fallbacks verwalten"),
+                        ),
+                )
+        })
         .child(
             section_card(theme)
                 .child(card_title(theme, "Import", None))
@@ -396,7 +620,7 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     theme,
                     "set-chat-import",
                     "Externe CLI-Verläufe automatisch importieren",
-                    "Synchronisiert lokale Claude-, Codex-, Antigravity- und Kimi-Sitzungen.",
+                    "Synchronisiert lokale Claude-, Codex- und Kimi-Sitzungen.",
                     auto_import,
                     false,
                     cx.listener(|this, _ev, _win, cx| {

@@ -689,6 +689,7 @@ impl QuorumTuiApp {
                             is_error: None,
                             parent_id: ev["parentId"].as_str().map(ToOwned::to_owned),
                             status: Some("running".to_owned()),
+                            extra: std::collections::HashMap::new(),
                         });
                     }
                     "tool_end" => {
@@ -726,7 +727,10 @@ impl QuorumTuiApp {
                             ev["inputTokens"].as_u64().unwrap_or(usage.input_tokens);
                         usage.output_tokens =
                             ev["outputTokens"].as_u64().unwrap_or(usage.output_tokens);
-                        usage.cache_read = ev["cacheRead"].as_u64().unwrap_or(usage.cache_read);
+                        usage.cache_read = ev["cachedTokens"]
+                            .as_u64()
+                            .or_else(|| ev["cacheRead"].as_u64())
+                            .unwrap_or(usage.cache_read);
                         usage.cost_usd = ev["costUsd"].as_f64().or(usage.cost_usd);
                     }
                     "done" => {
@@ -768,9 +772,27 @@ impl QuorumTuiApp {
             self.running_sessions.remove(&sid);
             self.run_to_session.remove(run_id);
             let backend = Arc::clone(&self.backend);
-            let ack = run_id.to_owned();
+            let ack_chat = sid.clone();
+            let ack_msg = self
+                .data
+                .sessions
+                .iter()
+                .find(|s| s.id == sid)
+                .and_then(|s| s.messages.last())
+                .map(|m| m.id.clone())
+                .unwrap_or_default();
+            let ack_run = run_id.to_owned();
             thread::spawn(move || {
-                let _ = backend.call("store:ack", &[json!([ack])]);
+                let _ = backend.call(
+                    "store:ack",
+                    &[json!({
+                        "completed": [{
+                            "chatId": ack_chat,
+                            "messageId": ack_msg,
+                            "runId": ack_run,
+                        }]
+                    })],
+                );
             });
             self.mark_dirty(false);
             self.push_remote_snapshot();

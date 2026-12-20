@@ -139,6 +139,10 @@ impl TextInput {
         self.theme = theme;
     }
 
+    pub fn set_password(&mut self, mask: bool) {
+        self.password = mask;
+    }
+
     pub fn text(&self) -> &str {
         &self.value
     }
@@ -621,6 +625,15 @@ impl TextInput {
                 let Some(item) = cx.read_from_clipboard() else {
                     return;
                 };
+                if let Some(text) = item.text()
+                    && !text.is_empty()
+                {
+                    self.insert_str(&text);
+                    self.caret_epoch = self.caret_epoch.wrapping_add(1);
+                    self.emit_change(window, cx);
+                    cx.notify();
+                    return;
+                }
                 if let Some(cb) = self.on_paste_image.clone()
                     && let Some(image) = item.entries().iter().find_map(|entry| match entry {
                         ClipboardEntry::Image(img) => Some(img.clone()),
@@ -628,13 +641,6 @@ impl TextInput {
                     })
                 {
                     window.defer(cx, move |window, cx| cb(&image, window, cx));
-                    return;
-                }
-                if let Some(text) = item.text() {
-                    self.insert_str(&text);
-                    self.caret_epoch = self.caret_epoch.wrapping_add(1);
-                    self.emit_change(window, cx);
-                    cx.notify();
                 }
             }
             "z" => {

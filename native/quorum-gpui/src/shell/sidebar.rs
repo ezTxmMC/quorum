@@ -1,8 +1,10 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::catalog::provider_meta;
+use crate::state::context::effective_chat_mode;
 use crate::state::models::ChatSession;
-use crate::state::store::{Route, SettingsTab, format_ago, short_path};
+use crate::state::store::{Route, SettingsTab, format_ago, search_snippet, short_path};
+use crate::state::usage::local_midnight_ms;
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
@@ -93,16 +95,28 @@ fn cached_sidebar_projection(app: &QuorumApp, query: &str) -> Arc<SidebarProject
         .filter(|s| !s.pinned.unwrap_or(false))
         .collect();
     let unpinned_count = unpinned.len();
-    let groups = group_sessions(&unpinned, group_by)
-        .into_iter()
-        .map(|(k, label, items)| {
-            let indices = items
-                .into_iter()
-                .filter_map(|s| id_to_idx.get(s.id.as_str()).copied())
-                .collect();
-            (k, label, indices)
-        })
-        .collect();
+    let projects = if query.trim().is_empty() {
+        app.store.data.projects.as_slice()
+    } else {
+        &[]
+    };
+    let groups = group_sessions(
+        &unpinned,
+        group_by,
+        sort_by,
+        sort_order,
+        projects,
+        &app.store.data.hidden,
+    )
+    .into_iter()
+    .map(|(k, label, items)| {
+        let indices = items
+            .into_iter()
+            .filter_map(|s| id_to_idx.get(s.id.as_str()).copied())
+            .collect();
+        (k, label, indices)
+    })
+    .collect();
 
     let proj = Arc::new(SidebarProjection {
         pinned,
@@ -358,7 +372,18 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                     .child(icon("search", 13.0, theme.subtle))
                     .child(div().flex_1().min_w_0().child(app.sidebar_search.clone()))
                     .when(!needle.is_empty(), |row| {
+                        let match_total = proj.pinned.len() + proj.unpinned_count;
                         row.child(
+                            div()
+                                .px(em(5.0))
+                                .py(em(1.0))
+                                .rounded_full()
+                                .bg(theme.surface)
+                                .text_size(em(10.0))
+                                .text_color(theme.subtle)
+                                .child(SharedString::from(match_total.to_string())),
+                        )
+                        .child(
                             icon_btn(theme, 20.0)
                                 .id("sb-search-clear")
                                 .tooltip(simple_tooltip(
@@ -459,13 +484,13 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         ),
                                     ),
                             )
-                            .when(!pinned_collapsed, |list| {
+                            .when(!pinned_collapsed || !needle.is_empty(), |list| {
                                 list.children(proj.pinned.iter().filter_map(|&idx| {
                                     app.store
                                         .data
                                         .sessions
                                         .get(idx)
-                                        .map(|s| render_chat_row(app, s, cx))
+                                        .map(|s| render_chat_row(app, s, group_by, needle, cx))
                                 }))
                             }),
                     )
@@ -604,20 +629,59 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         }))
                                         .child(tr(lang, "Suche leeren")),
                                 )
+                            })
+                            .when(!has_query, |col| {
+                                col.child(
+                                    btn(theme)
+                                        .id("sb-empty-import")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.open_import_modal(cx);
+                                        }))
+                                        .child(icon("download", 12.5, theme.accent))
+                                        .child(tr(lang, "Sessions importieren")),
+                                )
                             }),
                     )
                 })
-                .when(!main_section_collapsed, |body| {
+                .when(!main_section_collapsed || !needle.is_empty(), |body| {
                     body.children(proj.groups.iter().map(|(group_key, group_label, items)| {
-                        let collapsed = app.store.collapsed_groups.contains(group_key);
+                        let collapsed =
+                            needle.is_empty() && app.store.collapsed_groups.contains(group_key);
                         let toggle_key = group_key.clone();
                         let row_group = SharedString::from(format!("sb-grp-g-{group_key}"));
-                        let new_in_cwd = if group_by == "project" && !group_key.is_empty() {
-                            Some(group_key.clone())
+                        let is_real_project = group_by == "project"
+                            && !group_key.is_empty()
+                            && group_key != "__none__";
+                        let group_new_target = if is_real_project {
+                            Some(("project", group_key.clone()))
+                        } else if group_by == "provider" && !group_key.is_empty() {
+                            Some(("provider", group_key.clone()))
+                        } else if group_by == "mode" && !group_key.is_empty() {
+                            Some(("mode", group_key.clone()))
                         } else {
                             None
                         };
+                        let confirming_hide = is_real_project
+                            && app.confirm_hide_project.as_deref() == Some(group_key.as_str());
+                        let proj_move_key = group_key.clone();
+                        let proj_hide_key = group_key.clone();
+                        let proj_hide_confirm_key = group_key.clone();
                         let count = items.len();
+                        // Even when a group is collapsed, keep the currently active chat visible.
+                        let active_in_collapsed: Vec<usize> = if collapsed {
+                            items
+                                .iter()
+                                .copied()
+                                .filter(|&idx| {
+                                    app.store.data.sessions.get(idx).is_some_and(|s| {
+                                        app.store.active_session_id.as_deref()
+                                            == Some(s.id.as_str())
+                                    })
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         div()
                             .w_full()
                             .flex()
@@ -684,7 +748,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                 .items_center()
                                                 .gap(em(2.0))
                                                 .flex_shrink_0()
-                                                .when_some(new_in_cwd, |slot, cwd_path| {
+                                                .when_some(group_new_target, |slot, (kind, val)| {
                                                     slot.child(
                                                         div()
                                                             .opacity(0.0)
@@ -694,32 +758,127 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                             .child(
                                                                 icon_btn(theme, 20.0)
                                                                     .id(SharedString::from(format!(
-                                                                        "sb-grp-new-{cwd_path}"
+                                                                        "sb-grp-new-{kind}-{val}"
                                                                     )))
                                                                     .tooltip(simple_tooltip(
                                                                         *theme,
-                                                                        tr(
-                                                                            lang,
-                                                                            "Neuer Chat in diesem Projekt",
-                                                                        ),
+                                                                        tr(lang, "Neuer Chat"),
                                                                         None,
                                                                     ))
                                                                     .on_click(cx.listener(
                                                                         move |this, _ev, _win, cx| {
-                                                                            this.new_chat(
-                                                                                Some(
-                                                                                    cwd_path
-                                                                                        .clone(),
+                                                                            match kind {
+                                                                                "project" => this.new_chat(
+                                                                                    Some(val.clone()),
+                                                                                    None,
+                                                                                    cx,
                                                                                 ),
-                                                                                None,
-                                                                                cx,
-                                                                            );
+                                                                                "provider" => this.new_chat(
+                                                                                    None,
+                                                                                    Some(val.clone()),
+                                                                                    cx,
+                                                                                ),
+                                                                                "mode" => {
+                                                                                    this.new_chat(None, None, cx);
+                                                                                    this.switch_chat_mode_active(
+                                                                                        &val, cx,
+                                                                                    );
+                                                                                }
+                                                                                _ => {}
+                                                                            }
                                                                         },
                                                                     ))
                                                                     .child(icon_for_btn(
                                                                         "plus", 12.0, theme,
                                                                     )),
                                                             ),
+                                                    )
+                                                })
+                                                .when(is_real_project, |slot| {
+                                                    slot.child(
+                                                        div()
+                                                            .opacity(if confirming_hide {
+                                                                1.0
+                                                            } else {
+                                                                0.0
+                                                            })
+                                                            .group_hover(row_group.clone(), |s| {
+                                                                s.opacity(1.0)
+                                                            })
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(em(2.0))
+                                                            .child(
+                                                                icon_btn(theme, 20.0)
+                                                                    .id(SharedString::from(format!(
+                                                                        "sb-grp-mv-{proj_move_key}"
+                                                                    )))
+                                                                    .tooltip(simple_tooltip(
+                                                                        *theme,
+                                                                        tr(lang, "Projektordner verschieben"),
+                                                                        None,
+                                                                    ))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _ev, _win, cx| {
+                                                                            this.pick_move_project(
+                                                                                proj_move_key.clone(),
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                                    .child(icon_for_btn(
+                                                                        "folder-input",
+                                                                        11.5,
+                                                                        theme,
+                                                                    )),
+                                                            )
+                                                            .child(if confirming_hide {
+                                                                btn_ghost(theme)
+                                                                    .id(SharedString::from(format!(
+                                                                        "sb-grp-hide-ok-{proj_hide_confirm_key}"
+                                                                    )))
+                                                                    .px(em(5.0))
+                                                                    .py(em(1.5))
+                                                                    .bg(theme.bad_soft)
+                                                                    .text_size(em(10.0))
+                                                                    .text_color(theme.bad)
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _ev, _win, cx| {
+                                                                            this.confirm_hide_project =
+                                                                                None;
+                                                                            this.store.remove_project(
+                                                                                &proj_hide_confirm_key,
+                                                                            );
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child("Ausblenden?")
+                                                                    .into_any_element()
+                                                            } else {
+                                                                icon_btn(theme, 20.0)
+                                                                    .id(SharedString::from(format!(
+                                                                        "sb-grp-hide-{proj_hide_key}"
+                                                                    )))
+                                                                    .tooltip(simple_tooltip(
+                                                                        *theme,
+                                                                        tr(lang, "Projekt ausblenden"),
+                                                                        None,
+                                                                    ))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _ev, _win, cx| {
+                                                                            this.confirm_hide_project =
+                                                                                Some(
+                                                                                    proj_hide_key
+                                                                                        .clone(),
+                                                                                );
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child(icon_for_btn(
+                                                                        "eye-off", 11.5, theme,
+                                                                    ))
+                                                                    .into_any_element()
+                                                            }),
                                                     )
                                                 })
                                                 .child(
@@ -734,7 +893,12 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                         ),
                                 )
                             })
-                            .when(!collapsed, |list| {
+                            .when(!collapsed || !active_in_collapsed.is_empty(), |list| {
+                                let render_indices: &[usize] = if collapsed {
+                                    &active_in_collapsed
+                                } else {
+                                    items.as_slice()
+                                };
                                 list.child(
                                     div()
                                         .w_full()
@@ -748,12 +912,12 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                 .border_l_1()
                                                 .border_color(theme.border)
                                         })
-                                        .children(items.iter().filter_map(|&idx| {
+                                        .children(render_indices.iter().filter_map(|&idx| {
                                             app.store
                                                 .data
                                                 .sessions
                                                 .get(idx)
-                                                .map(|s| render_chat_row(app, s, cx))
+                                                .map(|s| render_chat_row(app, s, group_by, needle, cx))
                                         })),
                                 )
                             })
@@ -815,6 +979,8 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
 fn render_chat_row(
     app: &QuorumApp,
     session: &ChatSession,
+    group_by: &str,
+    needle: &str,
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
@@ -829,7 +995,13 @@ fn render_chat_row(
     let sid_tab = session.id.clone();
     let sid_pin = session.id.clone();
     let sid_rename = session.id.clone();
+    let sid_move = session.id.clone();
     let sid_del = session.id.clone();
+    let snippet = (!needle.is_empty())
+        .then(|| search_snippet(session, needle))
+        .flatten();
+    let proj_sub = (group_by != "project" && !session.cwd.trim().is_empty())
+        .then(|| project_basename(&session.cwd));
 
     if is_renaming {
         return div()
@@ -908,7 +1080,9 @@ fn render_chat_row(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                        if ev.click_count >= 2 {
+                        if ev.modifiers.control || ev.modifiers.platform {
+                            this.select_chat(&sid_open, true, cx);
+                        } else if ev.click_count >= 2 {
                             this.start_chat_rename(&sid_dbl, win, cx);
                         } else {
                             this.select_chat(&sid_open, false, cx);
@@ -920,15 +1094,39 @@ fn render_chat_row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(em(12.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
+                        .flex()
+                        .flex_col()
+                        .gap(em(1.0))
+                        .child(
+                            div()
+                                .text_size(em(12.5))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if active { theme.text } else { theme.muted })
+                                .truncate()
+                                .child(SharedString::from(session.title.clone())),
+                        )
+                        .when_some(snippet, |col, snip| {
+                            col.child(
+                                div()
+                                    .text_size(em(10.5))
+                                    .text_color(theme.accent)
+                                    .truncate()
+                                    .child(SharedString::from(snip)),
+                            )
                         })
-                        .text_color(if active { theme.text } else { theme.muted })
-                        .truncate()
-                        .child(SharedString::from(session.title.clone())),
+                        .when_some(proj_sub, |col, folder| {
+                            col.child(
+                                div()
+                                    .text_size(em(10.0))
+                                    .text_color(theme.subtle)
+                                    .truncate()
+                                    .child(SharedString::from(folder)),
+                            )
+                        }),
                 ),
         )
         .child(
@@ -1006,6 +1204,19 @@ fn render_chat_row(
                 )
                 .child(
                     icon_btn(theme, 22.0)
+                        .id(SharedString::from(format!("mv-row-{}", session.id)))
+                        .tooltip(simple_tooltip(
+                            *theme,
+                            tr(lang, "In Ordner verschieben"),
+                            None,
+                        ))
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.pick_move_session(sid_move.clone(), cx);
+                        }))
+                        .child(icon_for_btn("folder-input", 11.5, theme)),
+                )
+                .child(
+                    icon_btn(theme, 22.0)
                         .id(SharedString::from(format!("tab-row-{}", session.id)))
                         .tooltip(simple_tooltip(*theme, tr(lang, "In Tab öffnen"), None))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
@@ -1057,6 +1268,7 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
         ("project", "folder", "Projekt"),
         ("date", "calendar", "Datum"),
         ("provider", "cpu", "Anbieter"),
+        ("mode", "layers", "Modus"),
         ("none", "list", "Ohne Gruppierung"),
     ];
     let sort_choices = [
@@ -1065,7 +1277,18 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
         ("title", "a-large-small", "Titel"),
         ("messages", "messages-square", "Anzahl Nachrichten"),
     ];
-    let left_offset = (app.sidebar_width - 210.0).max(16.0);
+    let left_offset = (app.sidebar_width - 216.0).max(14.0);
+    let top_offset = if app
+        .store
+        .data
+        .sessions
+        .iter()
+        .any(|s| s.pinned.unwrap_or(false))
+    {
+        178.0
+    } else {
+        142.0
+    };
 
     backdrop_in(
         "sb-view-popover-bg",
@@ -1080,7 +1303,7 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
             .child(
                 div()
                     .absolute()
-                    .top(em(152.0))
+                    .top(em(top_offset))
                     .left(em(left_offset))
                     .child(pop_in(
                         "sb-view-popover-pop",
@@ -1167,6 +1390,22 @@ fn render_view_options_popover(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                                             Some(next.to_owned());
                                         this.store.mark_settings_dirty();
                                         cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(div().my(em(4.0)).child(h_divider(theme)))
+                            .child(
+                                menu_option_row(
+                                    theme,
+                                    "sb-view-import".to_owned(),
+                                    "download",
+                                    "Sessions importieren …",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _ev, _win, cx| {
+                                        this.sidebar_view_menu_open = false;
+                                        this.open_import_modal(cx);
                                     },
                                 )),
                             ),
@@ -1453,17 +1692,41 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
 fn group_sessions<'a>(
     sessions: &[&'a ChatSession],
     group_by: &str,
+    sort_by: &str,
+    sort_order: &str,
+    projects: &[String],
+    hidden: &[String],
 ) -> Vec<(String, String, Vec<&'a ChatSession>)> {
     if group_by == "none" {
         return vec![("all".to_owned(), String::new(), sessions.to_vec())];
     }
 
     let mut buckets: BTreeMap<String, (String, Vec<&'a ChatSession>)> = BTreeMap::new();
+    if group_by == "project" {
+        for proj in projects {
+            if !proj.trim().is_empty() && !hidden.iter().any(|h| h == proj) {
+                buckets
+                    .entry(proj.clone())
+                    .or_insert_with(|| (project_basename(proj), Vec::new()));
+            }
+        }
+    }
+
     for &session in sessions {
         let (key, label) = match group_by {
             "provider" => {
                 let meta = provider_meta(&session.provider);
                 (session.provider.clone(), meta.name.to_owned())
+            }
+            "mode" => {
+                let mode = effective_chat_mode(&session.options);
+                let lbl = match mode {
+                    "text" => "Text",
+                    "image" => "Bildgenerierung",
+                    "model" => "Modellgenerierung",
+                    _ => "Coding",
+                };
+                (mode.to_owned(), lbl.to_owned())
             }
             "date" => {
                 let bucket = date_bucket(session.updated_at);
@@ -1473,6 +1736,9 @@ fn group_sessions<'a>(
                 if session.cwd.trim().is_empty() {
                     ("__none__".to_owned(), "Ohne Ordner".to_owned())
                 } else {
+                    if hidden.iter().any(|h| h == &session.cwd) {
+                        continue;
+                    }
                     let display = project_basename(&session.cwd);
                     (session.cwd.clone(), display)
                 }
@@ -1490,10 +1756,34 @@ fn group_sessions<'a>(
         .map(|(k, (label, items))| (k, label, items))
         .collect();
     if group_by != "date" {
+        let asc = sort_order == "asc";
         out.sort_by(|a, b| {
-            let max_a = a.2.iter().map(|s| s.updated_at).max().unwrap_or(0);
-            let max_b = b.2.iter().map(|s| s.updated_at).max().unwrap_or(0);
-            max_b.cmp(&max_a)
+            // Pin "Ohne Ordner" to the bottom.
+            if a.0 == "__none__" && b.0 != "__none__" {
+                return std::cmp::Ordering::Greater;
+            }
+            if b.0 == "__none__" && a.0 != "__none__" {
+                return std::cmp::Ordering::Less;
+            }
+            let ord = match sort_by {
+                "title" => a.1.to_lowercase().cmp(&b.1.to_lowercase()),
+                "created" => {
+                    let ca = a.2.iter().map(|s| s.created_at).max().unwrap_or(0);
+                    let cb = b.2.iter().map(|s| s.created_at).max().unwrap_or(0);
+                    ca.cmp(&cb)
+                }
+                "messages" => {
+                    let ma: usize = a.2.iter().map(|s| s.message_count()).sum();
+                    let mb: usize = b.2.iter().map(|s| s.message_count()).sum();
+                    ma.cmp(&mb)
+                }
+                _ => {
+                    let ua = a.2.iter().map(|s| s.updated_at).max().unwrap_or(0);
+                    let ub = b.2.iter().map(|s| s.updated_at).max().unwrap_or(0);
+                    ua.cmp(&ub)
+                }
+            };
+            if asc { ord } else { ord.reverse() }
         });
     }
     out
@@ -1510,18 +1800,20 @@ fn project_basename(cwd: &str) -> String {
 }
 
 fn date_bucket(ts_ms: u64) -> (&'static str, &'static str) {
-    let now = crate::state::store::now_ms();
-    let age_days = now.saturating_sub(ts_ms) / 86_400_000;
-    if age_days == 0 {
+    let today_start = local_midnight_ms(crate::state::store::now_ms());
+    if ts_ms >= today_start {
         return ("0_today", "Heute");
     }
-    if age_days == 1 {
+    let yesterday_start = today_start.saturating_sub(86_400_000);
+    if ts_ms >= yesterday_start {
         return ("1_yesterday", "Gestern");
     }
-    if age_days <= 7 {
+    let week_start = today_start.saturating_sub(7 * 86_400_000);
+    if ts_ms >= week_start {
         return ("2_week", "Letzte 7 Tage");
     }
-    if age_days <= 30 {
+    let month_start = today_start.saturating_sub(30 * 86_400_000);
+    if ts_ms >= month_start {
         return ("3_month", "Letzte 30 Tage");
     }
     ("4_older", "Älter")

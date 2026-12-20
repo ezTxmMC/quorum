@@ -4,12 +4,13 @@ use crate::state::store::Route;
 use crate::state::usage::format_time_hm;
 use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
+use crate::ui::markdown::render_markdown;
 use crate::ui::motion::{spinning_icon, tab_enter};
 use crate::ui::primitives::{
     SegmentedOption, animated_progress_bar, badge, btn, btn_danger, btn_ghost, btn_primary,
-    section_card, segmented_slider,
+    icon_btn, section_card, segmented_slider, status_dot,
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
+use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*};
 
 pub(super) fn render_remote_settings_tab(
     app: &QuorumApp,
@@ -47,21 +48,74 @@ pub(super) fn render_remote_settings_tab(
                         .child("Remote-Tab öffnen"),
                 ),
         )
-        .child(section_card(theme).child(inline_toggle(
-            theme,
-            "set-remote-enabled",
-            "Remote-Host auf diesem PC aktivieren",
-            "Erlaubt Verbindungen von Quorum Remote (Android & Desktop).",
-            enabled,
-            false,
-            cx.listener(|this, _ev, _win, cx| {
-                let next = !this.store.data.settings.remote.enabled.unwrap_or(false);
-                this.store.data.settings.remote.enabled = Some(next);
-                this.store.mark_settings_dirty();
-                this.apply_remote_host_config(cx);
-                cx.notify();
-            }),
-        )))
+        .child(
+            section_card(theme).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(em(8.0))
+                    .child(div().flex_1().child(inline_toggle(
+                        theme,
+                        "set-remote-enabled",
+                        "Remote-Host auf diesem PC aktivieren",
+                        "Erlaubt Verbindungen von Quorum Remote (Android & Desktop).",
+                        enabled,
+                        false,
+                        cx.listener(|this, _ev, _win, cx| {
+                            let next = !this.store.data.settings.remote.enabled.unwrap_or(false);
+                            this.store.data.settings.remote.enabled = Some(next);
+                            this.store.mark_settings_dirty();
+                            this.apply_remote_host_config(cx);
+                            cx.notify();
+                        }),
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(6.0))
+                            .child(badge(
+                                theme,
+                                if host.listening {
+                                    format!("Aktiv :{}", host.port)
+                                } else {
+                                    "Inaktiv".to_owned()
+                                },
+                                if host.listening {
+                                    theme.ok
+                                } else {
+                                    theme.subtle
+                                },
+                                if host.listening {
+                                    theme.ok_soft
+                                } else {
+                                    theme.overlay
+                                },
+                            ))
+                            .when(relay_enabled, |r| {
+                                r.child(badge(
+                                    theme,
+                                    if host.relay_connected {
+                                        "Relay verbunden"
+                                    } else {
+                                        "Relay getrennt"
+                                    },
+                                    if host.relay_connected {
+                                        theme.ok
+                                    } else {
+                                        theme.warn
+                                    },
+                                    if host.relay_connected {
+                                        theme.ok_soft
+                                    } else {
+                                        theme.warn_soft
+                                    },
+                                ))
+                            }),
+                    ),
+            ),
+        )
         .child(
             section_card(theme)
                 .child(card_title(
@@ -92,11 +146,37 @@ pub(super) fn render_remote_settings_tab(
                         )
                         .child(
                             div()
-                                .w(em(150.0))
+                                .w(em(180.0))
                                 .flex()
                                 .flex_col()
                                 .child(field_caption(theme, "Relay-Code"))
-                                .child(app.host_relay_code_input.clone()),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(em(4.0))
+                                        .child(
+                                            div().flex_1().child(app.host_relay_code_input.clone()),
+                                        )
+                                        .child(
+                                            icon_btn(theme, 28.0)
+                                                .id("set-remote-copy-relay")
+                                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                    let code = this
+                                                        .host_relay_code_input
+                                                        .read(cx)
+                                                        .text()
+                                                        .trim()
+                                                        .to_owned();
+                                                    if !code.is_empty() {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(code),
+                                                        );
+                                                        this.set_toast("Relay-Code kopiert.", cx);
+                                                    }
+                                                }))
+                                                .child(icon("copy", 12.5, theme.muted)),
+                                        ),
+                                ),
                         ),
                 )
                 .child(
@@ -169,15 +249,40 @@ pub(super) fn render_remote_settings_tab(
                             },
                         )),
                 )
-                .child(
+                .child({
+                    let pw_empty = app.host_password_input.read(cx).text().trim().is_empty();
+                    let pw_vis = app.provider_ui.host_password_visible;
                     div()
                         .flex()
+                        .items_center()
                         .gap(em(8.0))
                         .child(div().flex_1().child(app.host_password_input.clone()))
                         .child(
+                            icon_btn(theme, 28.0)
+                                .id("set-remote-pw-vis")
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    let next = !this.provider_ui.host_password_visible;
+                                    this.provider_ui.host_password_visible = next;
+                                    this.host_password_input.update(cx, |i, cx| {
+                                        i.set_password(!next);
+                                        cx.notify();
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(icon(
+                                    if pw_vis { "eye-off" } else { "eye" },
+                                    13.0,
+                                    theme.muted,
+                                )),
+                        )
+                        .child(
                             btn_primary(theme)
                                 .id("set-remote-pw-save")
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                .when(pw_empty, |b| b.opacity(0.45))
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    if pw_empty {
+                                        return;
+                                    }
                                     let pw = this.host_password_input.read(cx).text().to_owned();
                                     this.set_remote_host_password(Some(pw), cx);
                                 }))
@@ -194,8 +299,8 @@ pub(super) fn render_remote_settings_tab(
                                     .child(icon("trash-2", 13.0, theme.bad))
                                     .child("Entfernen"),
                             )
-                        }),
-                ),
+                        })
+                }),
         )
         .child(
             section_card(theme)
@@ -214,6 +319,9 @@ pub(super) fn render_remote_settings_tab(
                 })
                 .children(remote.trusted_devices.iter().map(|dev| {
                     let dev_id = dev.id.clone();
+                    let online = host.clients.iter().any(|c| {
+                        c.device_id == dev.id || c.device_name.eq_ignore_ascii_case(&dev.name)
+                    });
                     div()
                         .w_full()
                         .px(em(10.0))
@@ -228,13 +336,20 @@ pub(super) fn render_remote_settings_tab(
                                 .flex()
                                 .items_center()
                                 .gap(em(8.0))
+                                .child(status_dot(
+                                    if online { theme.ok } else { theme.subtle },
+                                    em(7.0),
+                                ))
                                 .child(icon("smartphone", 13.5, theme.muted))
                                 .child(
                                     div()
                                         .text_size(em(12.5))
                                         .text_color(theme.text)
                                         .child(SharedString::from(dev.name.clone())),
-                                ),
+                                )
+                                .when(online, |r| {
+                                    r.child(badge(theme, "Online", theme.ok, theme.ok_soft))
+                                }),
                         )
                         .child(
                             btn_danger(theme)
@@ -278,6 +393,8 @@ pub(super) fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
     };
     let checking = upd.status == "checking";
     let downloading = upd.status == "downloading";
+    let installing = upd.status == "installing";
+    let busy = checking || downloading || installing;
     let entity_ch = cx.entity().downgrade();
 
     div()
@@ -383,8 +500,11 @@ pub(super) fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
                         .child(
                             btn_primary(theme)
                                 .id("upd-check-btn")
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.check_updates(cx);
+                                .when(busy, |b| b.opacity(0.55))
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    if !busy {
+                                        this.check_updates(cx);
+                                    }
                                 }))
                                 .child(if checking {
                                     spinning_icon(
@@ -444,6 +564,23 @@ pub(super) fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
         .child(render_update_status_card(app, cx))
         .when(downloading, |d| {
             let pct = upd.progress.unwrap_or(0.0);
+            let mut stats_parts = Vec::new();
+            if let (Some(tr_b), Some(tot_b)) = (upd.transferred, upd.total_bytes)
+                && tot_b > 0
+            {
+                stats_parts.push(format!(
+                    "{:.1} / {:.1} MB",
+                    tr_b as f64 / 1_048_576.0,
+                    tot_b as f64 / 1_048_576.0
+                ));
+            }
+            if let Some(bps) = upd.bytes_per_second
+                && bps > 0
+            {
+                stats_parts.push(format!("{:.1} MB/s", bps as f64 / 1_048_576.0));
+            }
+            stats_parts.push(format!("{} %", pct.round() as u32));
+            let stats_lbl = stats_parts.join(" · ");
             d.child(tab_enter(
                 "upd-dl-progress-card",
                 section_card(theme)
@@ -464,7 +601,7 @@ pub(super) fn render_updates_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
                                     .font_family("JetBrains Mono")
                                     .text_size(em(11.5))
                                     .text_color(theme.accent)
-                                    .child(SharedString::from(format!("{} %", pct.round() as u32))),
+                                    .child(SharedString::from(stats_lbl)),
                             ),
                     )
                     .child(animated_progress_bar(
@@ -562,6 +699,30 @@ fn render_update_status_card(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                 ))
             })
             .into_any_element(),
+        "installing" => div()
+            .w_full()
+            .p(em(14.0))
+            .rounded(theme.radius_lg)
+            .bg(with_alpha(theme.accent_soft, 0.65))
+            .border_1()
+            .border_color(with_alpha(theme.accent, 0.35))
+            .flex()
+            .items_center()
+            .gap(em(12.0))
+            .child(spinning_icon(
+                "upd-inst-spin",
+                "loader-circle",
+                18.0,
+                theme.accent,
+            ))
+            .child(
+                div()
+                    .text_size(em(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child("Update wird installiert und Quorum neu gestartet …"),
+            )
+            .into_any_element(),
         "available" | "ready" => {
             let is_ready = status == "ready";
             let tone = if is_ready { theme.ok } else { theme.accent };
@@ -571,6 +732,20 @@ fn render_update_status_card(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                 theme.accent_soft
             };
             let ver = upd.latest_version.as_deref().unwrap_or("Neu");
+            let mut meta_parts = Vec::new();
+            if let Some(ref tag) = upd.tag {
+                meta_parts.push(tag.clone());
+            }
+            if let Some(sz) = upd.asset_size
+                && sz > 0
+            {
+                meta_parts.push(format!("{:.1} MB", sz as f64 / 1_048_576.0));
+            }
+            if let Some(ref pub_at) = upd.published_at {
+                let date_part = pub_at.split('T').next().unwrap_or(pub_at);
+                meta_parts.push(date_part.to_owned());
+            }
+            let meta_line = meta_parts.join(" · ");
             div()
                 .w_full()
                 .p(em(14.0))
@@ -579,9 +754,8 @@ fn render_update_status_card(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                 .border_1()
                 .border_color(with_alpha(tone, 0.35))
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(em(12.0))
+                .flex_col()
+                .gap(em(10.0))
                 .child(
                     div()
                         .flex()
@@ -604,16 +778,33 @@ fn render_update_status_card(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                             format!("Update verfügbar: {ver}")
                                         })),
                                 )
-                                .child(
-                                    div().text_size(em(11.5)).text_color(theme.muted).child(
-                                        SharedString::from(
-                                            upd.notes
-                                                .clone()
-                                                .unwrap_or_else(|| format!("Kanal: {channel}")),
-                                        ),
-                                    ),
-                                ),
+                                .when(!meta_line.is_empty(), |c| {
+                                    c.child(
+                                        div()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(em(10.5))
+                                            .text_color(theme.subtle)
+                                            .child(SharedString::from(meta_line)),
+                                    )
+                                }),
                         ),
+                )
+                .when_some(
+                    upd.notes.as_deref().filter(|n| !n.trim().is_empty()),
+                    |col, notes| {
+                        col.child(
+                            div()
+                                .id("upd-notes-scroll")
+                                .max_h(em(220.0))
+                                .overflow_y_scroll()
+                                .p(em(10.0))
+                                .rounded(theme.radius_sm)
+                                .bg(with_alpha(theme.base, 0.45))
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(render_markdown(theme, app.lang, notes, "upd-notes", false)),
+                        )
+                    },
                 )
                 .into_any_element()
         }

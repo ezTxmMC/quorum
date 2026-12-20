@@ -20,6 +20,9 @@ use gpui::{
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub(super) type TerminalLineClickCallback =
+    std::rc::Rc<dyn Fn(usize, bool, &mut Window, &mut gpui::App)>;
+
 pub(super) struct TerminalViewportProps<'a> {
     pub scroll_id: &'static str,
     pub scroll_handle: &'a ScrollHandle,
@@ -31,6 +34,8 @@ pub(super) struct TerminalViewportProps<'a> {
     pub focused: bool,
     pub cursor_style: &'a str,
     pub cursor_blink: bool,
+    pub selected_range: Option<(usize, usize)>,
+    pub on_line_click: Option<TerminalLineClickCallback>,
 }
 
 pub struct TerminalResizeDrag;
@@ -77,7 +82,7 @@ pub fn render_terminal_drawer(
     let line_height = term_settings.line_height.unwrap_or(1.35);
     let cursor_style = term_settings.cursor_style.as_deref().unwrap_or("block");
     let cursor_blink = term_settings.cursor_blink.unwrap_or(true) && window.is_window_active();
-    let max_visible = term_settings.scrollback.unwrap_or(2000).clamp(200, 1200) as usize;
+    let max_visible = term_settings.scrollback.unwrap_or(2000).clamp(200, 50_000) as usize;
     let active_tab = term.active_tab();
     let active_tab_id = active_tab.map(|t| t.id.clone());
     let active_exited = active_tab.is_some_and(|t| t.exited);
@@ -174,6 +179,17 @@ pub fn render_terminal_drawer(
                     focused,
                     cursor_style,
                     cursor_blink,
+                    selected_range: app.terminal_selection_range(),
+                    on_line_click: Some({
+                        let weak = cx.entity().downgrade();
+                        std::rc::Rc::new(move |idx, shift, win, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.terminal_shell_menu_open = false;
+                                this.select_terminal_line(idx, shift, cx);
+                                win.focus(&this.terminal_focus, cx);
+                            });
+                        })
+                    }),
                 })),
         );
 
@@ -661,6 +677,9 @@ pub(super) fn build_grid_measurer(
 
 pub(super) fn render_terminal_viewport(props: TerminalViewportProps<'_>) -> AnyElement {
     let row_h = props.font_size * props.line_height;
+    let sel_bg = with_alpha(props.term_theme.cursor, 0.22);
+    let sel_range = props.selected_range;
+    let on_click = props.on_line_click;
     div()
         .id(props.scroll_id)
         .track_scroll(props.scroll_handle)
@@ -674,15 +693,27 @@ pub(super) fn render_terminal_viewport(props: TerminalViewportProps<'_>) -> AnyE
         .text_color(props.term_theme.fg)
         .flex()
         .flex_col()
-        .children(props.lines.iter().map(|line| {
-            render_styled_line(
+        .children(props.lines.iter().enumerate().map(|(idx, line)| {
+            let selected = sel_range.is_some_and(|(lo, hi)| idx >= lo && idx <= hi);
+            let inner = render_styled_line(
                 line,
                 props.term_theme,
                 props.focused,
                 props.cursor_style,
                 props.cursor_blink,
                 row_h,
-            )
+            );
+            let cb = on_click.clone();
+            div()
+                .id(SharedString::from(format!("{}-ln-{idx}", props.scroll_id)))
+                .w_full()
+                .when(selected, |d| d.bg(sel_bg))
+                .when_some(cb, |d, handler| {
+                    d.on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
+                        handler(idx, ev.modifiers.shift, win, cx);
+                    })
+                })
+                .child(inner)
         }))
         .into_any_element()
 }

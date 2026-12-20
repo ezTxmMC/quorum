@@ -2,8 +2,11 @@ use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::catalog::{
     all_models_for_provider, apply_mode_patch, canonical_model, current_mode_id,
-    default_visible_model, effort_label, mode_icon, mode_label, model_display_label, model_efforts,
-    modes_for_provider, provider_meta,
+    default_visible_model, effort_label, image_engine_label, mode_icon, mode_label,
+    model_display_label, model_efforts, modes_for_provider, provider_meta,
+};
+use crate::state::context::{
+    LiveActivityKind, activity_label, current_live_activity, effective_chat_mode,
 };
 use crate::state::models::{Message, SpeedTier};
 use crate::state::store::{DockPanel, SettingsTab, format_ago, now_ms, short_path};
@@ -12,7 +15,7 @@ use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
 use crate::ui::icons::icon;
 use crate::ui::markdown::{
-    cached_image_exists, render_block, render_compaction, render_usage_footer,
+    cached_image_exists, render_block, render_compaction, render_markdown, render_usage_footer,
 };
 use crate::ui::motion::{
     SPRING_SNAPPY, backdrop_in, chevron_indicator, msg_send_in, panel_slide_in, pop_in,
@@ -83,7 +86,6 @@ struct ComposerMeta {
     ultracode: bool,
     supports_direct: bool,
     supports_ultracode: bool,
-    text_only: bool,
     cwd_short: String,
     msg_count: usize,
     chat_tokens: u64,
@@ -163,19 +165,30 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     let current_model_info = current_model_id
         .as_deref()
         .and_then(|mid| all_models.iter().find(|m| m.id == mid));
-    let model_label = current_model_info
-        .map(model_display_label)
-        .or_else(|| {
-            current_model_id.as_deref().map(|mid| {
-                let fallback = crate::state::models::ModelInfo {
-                    id: mid.to_owned(),
-                    label: mid.to_owned(),
-                    ..Default::default()
-                };
-                model_display_label(&fallback)
+    let chat_kind = effective_chat_mode(&session.options).to_owned();
+    let model_label = if chat_kind == "image" {
+        session
+            .options
+            .image_gen
+            .as_deref()
+            .filter(|e| !e.trim().is_empty())
+            .map(|e| image_engine_label(e).to_owned())
+            .unwrap_or_else(|| tr(lang, "Bildmodell wählen").to_owned())
+    } else {
+        current_model_info
+            .map(model_display_label)
+            .or_else(|| {
+                current_model_id.as_deref().map(|mid| {
+                    let fallback = crate::state::models::ModelInfo {
+                        id: mid.to_owned(),
+                        label: mid.to_owned(),
+                        ..Default::default()
+                    };
+                    model_display_label(&fallback)
+                })
             })
-        })
-        .unwrap_or_else(|| meta.name.to_owned());
+            .unwrap_or_else(|| meta.name.to_owned())
+    };
     let efforts = model_efforts(&provider, current_model_info);
     let current_effort = session.options.effort.clone();
     let speed_tiers = current_model_info
@@ -185,17 +198,6 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
     let modes = modes_for_provider(&provider);
     let mode_id = current_mode_id(&provider, &session.options);
     let active_mode_label = mode_label(&provider, mode_id);
-    let chat_kind = session
-        .options
-        .chat_mode
-        .as_deref()
-        .map(|m| match m {
-            "text" | "direct" => "text",
-            "image" => "image",
-            _ => "coding",
-        })
-        .unwrap_or("coding")
-        .to_owned();
     let text_only = matches!(provider.as_str(), "ollama" | "local" | "api");
     let can_send = app.composer_has_text || !app.attachments.is_empty();
 
@@ -216,7 +218,6 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         ultracode: session.options.ultracode.unwrap_or(false),
         supports_direct: meta.supports_direct,
         supports_ultracode: meta.supports_ultracode,
-        text_only,
         cwd_short: short_path(&session.cwd),
         msg_count: session.message_count(),
         chat_tokens,
@@ -232,6 +233,9 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             .size_full()
             .flex()
             .min_h_0()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _win, cx| {
+                this.attach_external_paths(paths.paths(), cx);
+            }))
             .child(
                 div()
                     .flex_1()
@@ -277,15 +281,19 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
 
     if session.messages.is_empty() {
         let headline = match chat_kind.as_str() {
-            "text" => "Fragen, schreiben und besprechen",
-            "image" => "Bilder erzeugen und bearbeiten",
-            _ => "Mit Dateien und Werkzeugen am Projekt arbeiten",
+            "text" => tr(lang, "Fragen, schreiben und besprechen"),
+            "image" => tr(lang, "Bilder erzeugen und bearbeiten"),
+            "model" => tr(lang, "3D-Modelle erstellen und anpassen"),
+            _ => tr(lang, "Mit Dateien und Werkzeugen am Projekt arbeiten"),
         };
         return div()
             .relative()
             .size_full()
             .flex()
             .min_h_0()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _win, cx| {
+                this.attach_external_paths(paths.paths(), cx);
+            }))
             .child(
                 div()
                     .flex_1()
@@ -306,39 +314,46 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             .child(headline),
                     )
                     .child(render_composer_block(app, &composer_meta, true, cx))
-                    .when(
-                        chat_kind == "coding" && !text_only && !composer_meta.cwd_short.is_empty(),
-                        |d| {
-                            d.child(
-                                div()
-                                    .id("empty-chat-cwd-pill")
-                                    .mt(em(16.0))
-                                    .px(em(12.0))
-                                    .py(em(5.0))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .bg(with_alpha(theme.surface, 0.60))
-                                    .flex()
-                                    .items_center()
-                                    .gap(em(7.0))
-                                    .text_size(em(12.5))
-                                    .text_color(theme.muted)
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.border_color(theme.border_strong)
-                                            .bg(theme.hover)
-                                            .text_color(theme.text)
-                                    })
-                                    .tooltip(simple_tooltip(*theme, session.cwd.clone(), None))
-                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                        this.pick_cwd_for_active_chat(cx);
-                                    }))
-                                    .child(icon("folder", 14.0, theme.subtle))
-                                    .child(SharedString::from(composer_meta.cwd_short.clone())),
-                            )
-                        },
-                    ),
+                    .when(chat_kind == "coding" && !text_only, |d| {
+                        let cwd_label = if composer_meta.cwd_short.is_empty() {
+                            tr(lang, "Ordner wählen").to_owned()
+                        } else {
+                            composer_meta.cwd_short.clone()
+                        };
+                        let cwd_tip = if session.cwd.is_empty() {
+                            tr(lang, "Arbeitsordner wählen").to_owned()
+                        } else {
+                            session.cwd.clone()
+                        };
+                        d.child(
+                            div()
+                                .id("empty-chat-cwd-pill")
+                                .mt(em(16.0))
+                                .px(em(12.0))
+                                .py(em(5.0))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(with_alpha(theme.surface, 0.60))
+                                .flex()
+                                .items_center()
+                                .gap(em(7.0))
+                                .text_size(em(12.5))
+                                .text_color(theme.muted)
+                                .cursor_pointer()
+                                .hover(|s| {
+                                    s.border_color(theme.border_strong)
+                                        .bg(theme.hover)
+                                        .text_color(theme.text)
+                                })
+                                .tooltip(simple_tooltip(*theme, cwd_tip, None))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.pick_cwd_for_active_chat(cx);
+                                }))
+                                .child(icon("folder", 14.0, theme.subtle))
+                                .child(SharedString::from(cwd_label)),
+                        )
+                    }),
             )
             .when(app.store.options_open, |d| {
                 d.child(render_options_panel(app, &session_id, cx))
@@ -363,7 +378,12 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .unwrap_or(DEFAULT_VISIBLE_MESSAGES);
     let start_idx = total_msgs.saturating_sub(visible_limit);
     let hidden_msgs = start_idx;
-    let last_idx = total_msgs.saturating_sub(1);
+    let active_live_msg_id = app
+        .store
+        .runs
+        .values()
+        .find(|r| r.session_id == session_id)
+        .map(|r| r.message_id.clone());
     let sid_load_more = session_id.clone();
 
     let max_y: f32 = app.chat_scroll.max_offset().y.into();
@@ -460,7 +480,8 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                 .children(session.messages[start_idx..].iter().enumerate().map(
                                     |(offset, msg)| {
                                         let i = start_idx + offset;
-                                        let is_live = running && i == last_idx;
+                                        let is_live =
+                                            active_live_msg_id.as_deref() == Some(msg.id.as_str());
                                         let is_hit = search_matches.contains(&i);
                                         let is_focus_hit = focused_match_msg == Some(i);
                                         let rendered =
@@ -513,7 +534,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                         cx.notify();
                                     }))
                                     .child(icon("arrow-down", 12.5, theme.accent))
-                                    .child(tr(app.lang, "Nach unten")),
+                                    .child(tr(app.lang, "Zum Ende scrollen")),
                             )),
                     )
                 })
@@ -551,8 +572,18 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                     .children(queued.into_iter().map(|item| {
                                         let sid_rm = session_id.clone();
                                         let sid_ed = session_id.clone();
+                                        let sid_now = session_id.clone();
                                         let qid = item.id.clone();
                                         let qid_ed = item.id.clone();
+                                        let qid_now = item.id.clone();
+                                        let att_cnt = item.images.len()
+                                            + item.attachments.len()
+                                            + item.files.len();
+                                        let display_text = if att_cnt > 0 {
+                                            format!("{} (+{att_cnt})", item.text)
+                                        } else {
+                                            item.text
+                                        };
                                         div()
                                             .w_full()
                                             .flex()
@@ -570,7 +601,26 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                                     .text_size(em(12.0))
                                                     .text_color(theme.text)
                                                     .truncate()
-                                                    .child(SharedString::from(item.text)),
+                                                    .child(SharedString::from(display_text)),
+                                            )
+                                            .child(
+                                                icon_btn(theme, 22.0)
+                                                    .id(SharedString::from(format!(
+                                                        "q-now-{qid_now}"
+                                                    )))
+                                                    .tooltip(simple_tooltip(
+                                                        *theme,
+                                                        tr(app.lang, "Jetzt senden"),
+                                                        None,
+                                                    ))
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            this.send_queued_now(
+                                                                &sid_now, &qid_now, cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(icon_for_btn("send", 11.5, theme)),
                                             )
                                             .child(
                                                 icon_btn(theme, 22.0)
@@ -742,6 +792,7 @@ fn render_composer_block(
     let (chat_ico, chat_label) = match meta.chat_kind.as_str() {
         "text" => ("message-square", "Text"),
         "image" => ("image", "Bild"),
+        "model" => ("box", "3D"),
         _ => ("code-2", "Coding"),
     };
     let mode_ico = mode_icon(meta.mode_id);
@@ -784,6 +835,19 @@ fn render_composer_block(
     } else {
         None
     };
+    let active_banner = app.store.banners.get(&meta.session_id).cloned();
+    let is_compacting = app.store.compacting.contains(&meta.session_id);
+    let missing_provider_warn = app
+        .store
+        .statuses
+        .get(&meta.provider)
+        .filter(|st| !st.installed)
+        .map(|_| {
+            format!(
+                "{} ist derzeit nicht installiert oder nicht erreichbar.",
+                provider_meta(&meta.provider).name
+            )
+        });
 
     div()
         .w_full()
@@ -791,6 +855,148 @@ fn render_composer_block(
         .flex()
         .flex_col()
         .gap(em(6.0))
+        .when_some(missing_provider_warn, |col, warn_text| {
+            let prov_open = meta.provider.clone();
+            col.child(
+                div()
+                    .w_full()
+                    .px(em(12.0))
+                    .py(em(7.0))
+                    .rounded(theme.radius)
+                    .bg(theme.warn_soft)
+                    .border_1()
+                    .border_color(with_alpha(theme.warn, 0.35))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(em(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(7.0))
+                            .child(icon("triangle-alert", 13.5, theme.warn))
+                            .child(
+                                div()
+                                    .text_size(em(12.0))
+                                    .text_color(theme.text)
+                                    .child(SharedString::from(warn_text)),
+                            ),
+                    )
+                    .child(
+                        btn_ghost(theme)
+                            .id("chat-missing-prov-setup")
+                            .text_size(em(11.5))
+                            .text_color(theme.accent)
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                this.open_provider_settings(&prov_open, cx);
+                            }))
+                            .child(tr(app.lang, "Einrichten")),
+                    ),
+            )
+        })
+        .when(is_compacting, |col| {
+            col.child(
+                div()
+                    .w_full()
+                    .px(em(12.0))
+                    .py(em(7.0))
+                    .rounded(theme.radius)
+                    .bg(theme.accent_soft)
+                    .border_1()
+                    .border_color(with_alpha(theme.accent, 0.35))
+                    .flex()
+                    .items_center()
+                    .gap(em(8.0))
+                    .child(spinning_icon(
+                        "chat-compacting-spin",
+                        "loader-circle",
+                        13.0,
+                        theme.accent,
+                    ))
+                    .child(
+                        div()
+                            .text_size(em(12.0))
+                            .text_color(theme.text)
+                            .child(tr(app.lang, "Verlauf wird kompaktiert …")),
+                    ),
+            )
+        })
+        .when_some(active_banner, |col, banner| {
+            let sid_undo = meta.session_id.clone();
+            let sid_dismiss = meta.session_id.clone();
+            let is_warn = banner.kind == "warn" || banner.kind == "error";
+            let tone = if is_warn { theme.warn } else { theme.accent };
+            let bg = if is_warn {
+                theme.warn_soft
+            } else {
+                theme.accent_soft
+            };
+            col.child(
+                div()
+                    .w_full()
+                    .px(em(12.0))
+                    .py(em(7.0))
+                    .rounded(theme.radius)
+                    .bg(bg)
+                    .border_1()
+                    .border_color(with_alpha(tone, 0.35))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(em(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(7.0))
+                            .flex_1()
+                            .min_w_0()
+                            .child(icon(
+                                if is_warn { "triangle-alert" } else { "info" },
+                                13.5,
+                                tone,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(em(12.0))
+                                    .text_color(theme.text)
+                                    .child(SharedString::from(banner.text)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(4.0))
+                            .flex_shrink_0()
+                            .when(banner.undo_compact, |row| {
+                                row.child(
+                                    btn_ghost(theme)
+                                        .id("chat-banner-undo-compact")
+                                        .text_size(em(11.5))
+                                        .text_color(theme.accent)
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.undo_compact(&sid_undo, cx);
+                                        }))
+                                        .child(icon("undo-2", 12.0, theme.accent))
+                                        .child(tr(app.lang, "Rückgängig")),
+                                )
+                            })
+                            .child(
+                                icon_btn(theme, 22.0)
+                                    .id("chat-banner-dismiss")
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.store.set_banner(&sid_dismiss, None);
+                                        cx.notify();
+                                    }))
+                                    .child(icon_for_btn("x", 11.5, theme)),
+                            ),
+                    ),
+            )
+        })
         .when_some(live_agents_bar, |col, bar| col.child(bar))
         .when_some(meta.goal.as_ref(), |col, goal| {
             col.child(render_goal_banner(app, &meta.session_id, goal, cx))
@@ -929,10 +1135,12 @@ fn render_composer_block(
                             .flex_wrap()
                             .gap(em(6.0))
                             .children(app.attachments.iter().enumerate().map(|(i, path)| {
+                                let is_img =
+                                    is_previewable_image(path) && cached_image_exists(path);
                                 div()
                                     .px(em(8.0))
                                     .py(em(3.0))
-                                    .rounded_full()
+                                    .rounded(theme.radius_sm)
                                     .bg(theme.surface)
                                     .border_1()
                                     .border_color(theme.border)
@@ -941,7 +1149,15 @@ fn render_composer_block(
                                     .gap(em(6.0))
                                     .text_size(em(11.0))
                                     .text_color(theme.muted)
-                                    .child(icon("file", 11.5, theme.subtle))
+                                    .child(if is_img {
+                                        gpui::img(std::path::PathBuf::from(path))
+                                            .w(em(24.0))
+                                            .h(em(24.0))
+                                            .rounded(em(4.0))
+                                            .into_any_element()
+                                    } else {
+                                        icon("file", 11.5, theme.subtle)
+                                    })
                                     .child(SharedString::from(short_path(path)))
                                     .child(
                                         div()
@@ -989,47 +1205,54 @@ fn render_composer_block(
                                 }))
                                 .child(icon_for_btn("paperclip", 14.5, theme)),
                         )
-                        .when(!meta.text_only, |row| {
-                            row.child(
-                                div()
-                                    .relative()
-                                    .child(
-                                        btn_ghost(theme)
-                                            .id("composer-chatmode-btn")
-                                            .px(em(8.0))
-                                            .py(em(4.0))
-                                            .gap(em(5.0))
-                                            .bg(if app.chat_mode_popover_open {
-                                                theme.hover
-                                            } else {
-                                                gpui::transparent_black()
-                                            })
-                                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                let next = !this.chat_mode_popover_open;
-                                                this.clear_composer_popover_flags();
-                                                this.chat_mode_popover_open = next;
-                                                cx.notify();
-                                            }))
-                                            .child(icon(chat_ico, 14.0, theme.muted))
-                                            .child(
-                                                div()
-                                                    .text_size(em(12.5))
-                                                    .text_color(theme.muted)
-                                                    .child(chat_label),
-                                            )
-                                            .child(chevron_indicator(
-                                                app.chat_mode_popover_open,
-                                                theme.subtle,
-                                            )),
-                                    )
-                                    .when(app.chat_mode_popover_open, |anchor| {
-                                        anchor.child(anchored_above_popover(
-                                            "chat-mode-pop",
-                                            render_chat_mode_card(app, &meta.chat_kind, cx),
-                                        ))
-                                    }),
-                            )
-                        })
+                        .child(
+                            div()
+                                .relative()
+                                .child(
+                                    btn_ghost(theme)
+                                        .id("composer-chatmode-btn")
+                                        .px(em(8.0))
+                                        .py(em(4.0))
+                                        .gap(em(5.0))
+                                        .when(meta.running, |d| d.opacity(0.5))
+                                        .bg(if app.chat_mode_popover_open {
+                                            theme.hover
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            if this
+                                                .store
+                                                .active_session_id
+                                                .as_deref()
+                                                .is_some_and(|id| this.store.is_session_running(id))
+                                            {
+                                                return;
+                                            }
+                                            let next = !this.chat_mode_popover_open;
+                                            this.clear_composer_popover_flags();
+                                            this.chat_mode_popover_open = next;
+                                            cx.notify();
+                                        }))
+                                        .child(icon(chat_ico, 14.0, theme.muted))
+                                        .child(
+                                            div()
+                                                .text_size(em(12.5))
+                                                .text_color(theme.muted)
+                                                .child(chat_label),
+                                        )
+                                        .child(chevron_indicator(
+                                            app.chat_mode_popover_open,
+                                            theme.subtle,
+                                        )),
+                                )
+                                .when(app.chat_mode_popover_open, |anchor| {
+                                    anchor.child(anchored_above_popover(
+                                        "chat-mode-pop",
+                                        render_chat_mode_card(app, &meta.chat_kind, cx),
+                                    ))
+                                }),
+                        )
                         .child(
                             div()
                                 .relative()
@@ -1233,6 +1456,29 @@ fn render_composer_block(
                                     .child(SharedString::from(format!("~{est_tokens} tok"))),
                             )
                         })
+                        .child(
+                            icon_btn(theme, 28.0)
+                                .id("composer-options-btn")
+                                .bg(if app.store.options_open {
+                                    theme.active
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .tooltip(simple_tooltip(
+                                    *theme,
+                                    tr(app.lang, "Chat- & CLI-Optionen"),
+                                    None,
+                                ))
+                                .on_click(cx.listener(|this, _ev, _win, cx| {
+                                    this.clear_composer_popover_flags();
+                                    this.store.options_open = !this.store.options_open;
+                                    if this.store.options_open {
+                                        this.sync_option_inputs_from_active(cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon_for_btn("sliders-horizontal", 14.0, theme)),
+                        )
                         .when(meta.msg_count >= 4, |row| {
                             let sid_compact = meta.session_id.clone();
                             row.child(
@@ -1283,6 +1529,24 @@ fn render_composer_block(
                                     .child(icon("square", 13.0, theme.bad)),
                             )
                         })
+                        .when(
+                            meta.running && meta.supports_direct && meta.can_send,
+                            |row| {
+                                row.child(
+                                    icon_btn(theme, 30.0)
+                                        .id("composer-queue-btn")
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(app.lang, "In Warteschlange einreihen"),
+                                            Some("Alt+Enter"),
+                                        ))
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.submit_composer_force_queue(cx);
+                                        }))
+                                        .child(icon_for_btn("list-plus", 14.5, theme)),
+                                )
+                            },
+                        )
                         .child(
                             div()
                                 .id("composer-send-btn")
@@ -1665,10 +1929,16 @@ fn render_chat_mode_card(
             "Bildgenerierung",
             "Bilder erzeugen und bearbeiten",
         ),
+        (
+            "model",
+            "box",
+            "Modellgenerierung",
+            "3D-Modelle erstellen und iterieren",
+        ),
     ];
 
     island_float(theme)
-        .w(em(288.0))
+        .w(em(296.0))
         .p(em(5.0))
         .rounded(theme.radius)
         .flex()
@@ -1694,11 +1964,7 @@ fn render_chat_mode_card(
                 })
                 .hover(|s| s.bg(theme.hover))
                 .on_click(cx.listener(move |this, _ev, _win, cx| {
-                    this.store.update_active_options(|opts| {
-                        opts.chat_mode = Some(id.to_owned());
-                    });
-                    this.chat_mode_popover_open = false;
-                    cx.notify();
+                    this.switch_chat_mode_active(id, cx);
                 }))
                 .child(
                     div()
@@ -2042,12 +2308,109 @@ fn render_message(
     let theme = &app.theme;
     let lang = app.lang;
     let is_user = msg.role == "user";
+    let is_system = msg.role == "system";
     let msg_group = SharedString::from(format!("msg-g-{}", msg.id));
     let time_str = if msg.created_at > 0 {
         Some(format_time_hm(msg.created_at))
     } else {
         None
     };
+
+    if is_system {
+        let key = format!("compact-{}", msg.id);
+        let open = app.store.expanded_thinking.contains(&key);
+        let key_toggle = key.clone();
+        let body = msg
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                crate::state::models::Block::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let comp_label = match msg.compaction.as_ref() {
+            Some(c) => {
+                let kind_lbl = if c.auto.unwrap_or(false) {
+                    tr(lang, "Automatisch kompaktiert")
+                } else {
+                    tr(lang, "Verlauf kompaktiert")
+                };
+                let saved = c.tokens_before.saturating_sub(c.tokens_after);
+                if saved > 0 {
+                    format!(
+                        "{kind_lbl} · {} Nachr. · −{} Tok",
+                        c.messages,
+                        fmt_compact_tokens(saved)
+                    )
+                } else {
+                    format!("{kind_lbl} · {} Nachr.", c.messages)
+                }
+            }
+            None => tr(lang, "System-Zusammenfassung").to_owned(),
+        };
+        return div()
+            .w_full()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(with_alpha(theme.accent, 0.35))
+            .bg(with_alpha(theme.surface, 0.45))
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(SharedString::from(format!("sys-card-{}", msg.id)))
+                    .w_full()
+                    .px(em(12.0))
+                    .py(em(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(em(8.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                        if !this.store.expanded_thinking.remove(&key_toggle) {
+                            this.store.expanded_thinking.insert(key_toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(7.0))
+                            .child(icon("fold-vertical", 13.5, theme.accent))
+                            .child(
+                                div()
+                                    .text_size(em(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted)
+                                    .child(SharedString::from(comp_label)),
+                            ),
+                    )
+                    .child(icon(
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        12.5,
+                        theme.subtle,
+                    )),
+            )
+            .when(open && !body.is_empty(), |col| {
+                col.child(
+                    div()
+                        .w_full()
+                        .px(em(14.0))
+                        .py(em(10.0))
+                        .border_t_1()
+                        .border_color(with_alpha(theme.border, 0.7))
+                        .child(render_markdown(theme, lang, &body, &key, false)),
+                )
+            })
+            .into_any_element();
+    }
 
     if is_user {
         let user_text = msg
@@ -2059,14 +2422,16 @@ fn render_message(
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let user_images: Vec<String> = msg
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                crate::state::models::Block::Image { path, .. } => Some(path.clone()),
-                _ => None,
-            })
-            .collect();
+        let mut user_images: Vec<String> = msg.images.clone();
+        for b in &msg.blocks {
+            if let crate::state::models::Block::Image { path, .. } = b
+                && !user_images.contains(path)
+            {
+                user_images.push(path.clone());
+            }
+        }
+        let user_files = msg.files.clone();
+        let user_inline_atts = msg.attachments.clone();
         let sid_copy = session_id.to_owned();
         let mid_copy = msg.id.clone();
         let sid_edit = session_id.to_owned();
@@ -2105,14 +2470,23 @@ fn render_message(
                     .gap(em(8.0))
                     .when(!user_images.is_empty(), |col| {
                         col.child(div().flex().flex_wrap().gap(em(6.0)).children(
-                            user_images.into_iter().map(|path| {
+                            user_images.into_iter().enumerate().map(|(ii, path)| {
+                                let p_open = path.clone();
                                 if cached_image_exists(&path) {
-                                    return gpui::img(std::path::PathBuf::from(path))
-                                        .max_w(em(220.0))
-                                        .max_h(em(160.0))
-                                        .rounded(theme.radius_sm)
-                                        .border_1()
-                                        .border_color(theme.border)
+                                    return div()
+                                        .id(SharedString::from(format!("uimg-{}-{ii}", msg.id)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.open_lightbox_image(p_open.clone(), None, cx);
+                                        }))
+                                        .child(
+                                            gpui::img(std::path::PathBuf::from(path))
+                                                .max_w(em(220.0))
+                                                .max_h(em(160.0))
+                                                .rounded(theme.radius_sm)
+                                                .border_1()
+                                                .border_color(theme.border),
+                                        )
                                         .into_any_element();
                                 }
                                 div()
@@ -2133,6 +2507,66 @@ fn render_message(
                             }),
                         ))
                     })
+                    .when(
+                        !user_files.is_empty() || !user_inline_atts.is_empty(),
+                        |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(em(5.0))
+                                    .children(user_files.into_iter().enumerate().map(|(fi, f)| {
+                                        let fname = f.name.clone();
+                                        let fpath = f.path.clone();
+                                        let ftext = f.text.clone();
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "ufile-{}-{fi}",
+                                                msg.id
+                                            )))
+                                            .px(em(8.0))
+                                            .py(em(3.5))
+                                            .rounded(theme.radius_sm)
+                                            .bg(theme.overlay)
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(5.0))
+                                            .text_size(em(11.0))
+                                            .text_color(theme.muted)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.open_lightbox_file(
+                                                    fname.clone(),
+                                                    fpath.clone(),
+                                                    ftext.clone(),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(icon("file-text", 11.5, theme.subtle))
+                                            .child(SharedString::from(f.name))
+                                    }))
+                                    .children(user_inline_atts.into_iter().map(|att| {
+                                        div()
+                                            .px(em(8.0))
+                                            .py(em(3.5))
+                                            .rounded(theme.radius_sm)
+                                            .bg(theme.overlay)
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(5.0))
+                                            .text_size(em(11.0))
+                                            .text_color(theme.muted)
+                                            .child(icon("image", 11.5, theme.subtle))
+                                            .child(SharedString::from(att.name))
+                                    })),
+                            )
+                        },
+                    )
                     .when(!user_text.is_empty(), |col| {
                         col.child(
                             div()
@@ -2204,12 +2638,49 @@ fn render_message(
     let sid_del = session_id.to_owned();
     let mid_del = msg.id.clone();
 
+    let active_run_id = live.then(|| app.store.active_run_id(session_id)).flatten();
+
     div()
         .group(msg_group.clone())
         .w_full()
         .flex()
         .flex_col()
         .gap(em(10.0))
+        .when_some(msg.handoff.as_ref(), |col, ho| {
+            let from_name = provider_meta(&ho.from).name;
+            let to_name = provider_meta(prov).name;
+            let label = format!(
+                "{from_name} → {to_name} · {} · {} Nachr. · ~{} Tok",
+                tr(lang, "Übergabe"),
+                ho.messages,
+                fmt_compact_tokens(ho.tokens)
+            );
+            col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(em(8.0))
+                    .child(div().flex_1().h(px(1.0)).bg(theme.border))
+                    .child(
+                        div()
+                            .px(em(10.0))
+                            .py(em(3.0))
+                            .rounded_full()
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .gap(em(5.0))
+                            .text_size(em(10.5))
+                            .text_color(theme.subtle)
+                            .child(icon("arrow-right-left", 11.0, theme.accent))
+                            .child(SharedString::from(label)),
+                    )
+                    .child(div().flex_1().h(px(1.0)).bg(theme.border)),
+            )
+        })
         .child(
             div()
                 .w_full()
@@ -2317,32 +2788,295 @@ fn render_message(
                 None
             };
             let entity_base = cx.entity().downgrade();
-            msg.blocks.iter().enumerate().map(move |(bi, block)| {
-                let key = format!("{}-{bi}", msg.id);
-                let expanded = app.store.expanded_thinking.contains(&key);
-                let toggle_key = key.clone();
-                let entity = entity_base.clone();
-                let block_live = match block {
-                    crate::state::models::Block::Text { .. } => live && Some(bi) == last_text_idx,
-                    _ => live,
-                };
-                render_block(
-                    theme,
-                    lang,
-                    block,
-                    key,
-                    expanded,
-                    block_live,
-                    move |_win, cx| {
-                        let _ = entity.update(cx, |this, cx| {
-                            if !this.store.expanded_thinking.remove(&toggle_key) {
-                                this.store.expanded_thinking.insert(toggle_key.clone());
-                            }
-                            cx.notify();
-                        });
-                    },
-                )
-            })
+            msg.blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| !matches!(b, crate::state::models::Block::Unknown(_)))
+                .map(move |(bi, block)| {
+                    let key = format!("{}-{bi}", msg.id);
+                    if let crate::state::models::Block::Model { project_id } = block {
+                        let pid = project_id.clone();
+                        let ent = entity_base.clone();
+                        return div()
+                            .w_full()
+                            .px(em(12.0))
+                            .py(em(9.0))
+                            .rounded(theme.radius)
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(em(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(8.0))
+                                    .child(icon("box", 15.0, theme.accent))
+                                    .child(
+                                        div()
+                                            .text_size(em(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .child(SharedString::from(format!(
+                                                "3D-Modell ({})",
+                                                project_id
+                                            ))),
+                                    ),
+                            )
+                            .child(
+                                btn(theme)
+                                    .id(SharedString::from(format!("open-3d-{key}")))
+                                    .on_click(move |_ev, _win, cx| {
+                                        let _ = ent.update(cx, |this, cx| {
+                                            this.open_threed_project_from_chat(&pid, cx);
+                                        });
+                                    })
+                                    .child(icon("external-link", 12.0, theme.accent))
+                                    .child(tr(lang, "3D-Modell öffnen")),
+                            )
+                            .into_any_element();
+                    }
+                    if let crate::state::models::Block::Image { path, engine } = block {
+                        let exists = cached_image_exists(path);
+                        let p_open = path.clone();
+                        let e_open = engine.clone();
+                        let p_save = path.clone();
+                        let p_reveal = path.clone();
+                        let p_copy = path.clone();
+                        let ent_open = entity_base.clone();
+                        let ent_save = entity_base.clone();
+                        let ent_rev = entity_base.clone();
+                        let ent_copy = entity_base.clone();
+                        return div()
+                            .flex()
+                            .flex_col()
+                            .gap(em(6.0))
+                            .when(exists, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("gen-img-{key}")))
+                                        .cursor_pointer()
+                                        .on_click(move |_ev, _win, cx| {
+                                            let _ = ent_open.update(cx, |this, cx| {
+                                                this.open_lightbox_image(
+                                                    p_open.clone(),
+                                                    e_open.clone(),
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                        .child(
+                                            gpui::img(std::path::PathBuf::from(path))
+                                                .max_w(em(440.0))
+                                                .max_h(em(340.0))
+                                                .rounded(theme.radius)
+                                                .border_1()
+                                                .border_color(theme.border),
+                                        ),
+                                )
+                            })
+                            .when(!exists, |d| {
+                                d.child(
+                                    div()
+                                        .px(em(10.0))
+                                        .py(em(6.0))
+                                        .rounded(theme.radius_sm)
+                                        .bg(theme.surface)
+                                        .text_size(em(11.5))
+                                        .text_color(theme.subtle)
+                                        .child(SharedString::from(format!("Bild: {path}"))),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(6.0))
+                                    .when_some(engine.as_deref(), |row, eng| {
+                                        row.child(
+                                            div()
+                                                .text_size(em(10.5))
+                                                .text_color(theme.subtle)
+                                                .child(SharedString::from(
+                                                    image_engine_label(eng).to_owned(),
+                                                )),
+                                        )
+                                    })
+                                    .child(
+                                        btn_ghost(theme)
+                                            .id(SharedString::from(format!("img-save-{key}")))
+                                            .px(em(6.0))
+                                            .py(em(2.0))
+                                            .text_size(em(10.5))
+                                            .on_click(move |_ev, _win, cx| {
+                                                let _ = ent_save.update(cx, |this, cx| {
+                                                    this.save_image_as(&p_save, cx);
+                                                });
+                                            })
+                                            .child(icon("download", 11.0, theme.subtle))
+                                            .child(tr(lang, "Speichern unter")),
+                                    )
+                                    .child(
+                                        btn_ghost(theme)
+                                            .id(SharedString::from(format!("img-rev-{key}")))
+                                            .px(em(6.0))
+                                            .py(em(2.0))
+                                            .text_size(em(10.5))
+                                            .on_click(move |_ev, _win, cx| {
+                                                let _ = ent_rev.update(cx, |this, cx| {
+                                                    this.reveal_path(&p_reveal, cx);
+                                                });
+                                            })
+                                            .child(icon("folder-open", 11.0, theme.subtle))
+                                            .child(tr(lang, "Im Ordner zeigen")),
+                                    )
+                                    .child(
+                                        btn_ghost(theme)
+                                            .id(SharedString::from(format!("img-cp-{key}")))
+                                            .px(em(6.0))
+                                            .py(em(2.0))
+                                            .text_size(em(10.5))
+                                            .on_click(move |_ev, _win, cx| {
+                                                let _ = ent_copy.update(cx, |this, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(p_copy.clone()),
+                                                    );
+                                                    this.set_toast("Bildpfad kopiert.", cx);
+                                                });
+                                            })
+                                            .child(icon("copy", 11.0, theme.subtle))
+                                            .child(tr(lang, "Pfad")),
+                                    ),
+                            )
+                            .into_any_element();
+                    }
+                    let is_tool = matches!(block, crate::state::models::Block::Tool { .. });
+                    let expanded = if is_tool {
+                        app.store.expanded_tools.contains(&key)
+                    } else {
+                        app.store.expanded_thinking.contains(&key)
+                    };
+                    let toggle_key = key.clone();
+                    let entity = entity_base.clone();
+                    let block_live = match block {
+                        crate::state::models::Block::Text { .. } => {
+                            live && Some(bi) == last_text_idx
+                        }
+                        _ => live,
+                    };
+                    render_block(
+                        theme,
+                        lang,
+                        block,
+                        key,
+                        expanded,
+                        block_live,
+                        move |_win, cx| {
+                            let _ = entity.update(cx, |this, cx| {
+                                let set = if is_tool {
+                                    &mut this.store.expanded_tools
+                                } else {
+                                    &mut this.store.expanded_thinking
+                                };
+                                if !set.remove(&toggle_key) {
+                                    set.insert(toggle_key.clone());
+                                }
+                                cx.notify();
+                            });
+                        },
+                    )
+                })
+        })
+        .when(live, |col| {
+            let act = current_live_activity(&msg.blocks);
+            let en = lang == crate::i18n::Lang::En;
+            let verb = activity_label(act.kind, en);
+            let act_ico = match act.kind {
+                LiveActivityKind::Command => "terminal",
+                LiveActivityKind::Search => "search",
+                LiveActivityKind::Edit => "file-pen",
+                LiveActivityKind::Read => "file-text",
+                LiveActivityKind::Thinking => "brain",
+                _ => "loader-circle",
+            };
+            col.child(
+                div()
+                    .w_full()
+                    .px(em(10.0))
+                    .py(em(6.0))
+                    .rounded(theme.radius_sm)
+                    .bg(with_alpha(theme.accent_soft, 0.55))
+                    .border_1()
+                    .border_color(with_alpha(theme.accent, 0.30))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(em(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(7.0))
+                            .flex_1()
+                            .min_w_0()
+                            .child(spinning_icon(
+                                SharedString::from(format!("live-act-spin-{}", msg.id)),
+                                act_ico,
+                                13.0,
+                                theme.accent,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(em(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.accent)
+                                    .flex_shrink_0()
+                                    .child(verb),
+                            )
+                            .when(!act.summary.is_empty(), |r| {
+                                r.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(11.0))
+                                        .text_color(theme.muted)
+                                        .truncate()
+                                        .child(SharedString::from(act.summary)),
+                                )
+                            })
+                            .when(act.count > 1, |r| {
+                                r.child(
+                                    div()
+                                        .px(em(6.0))
+                                        .py(em(1.0))
+                                        .rounded_full()
+                                        .bg(theme.surface)
+                                        .text_size(em(10.0))
+                                        .text_color(theme.subtle)
+                                        .child(SharedString::from(format!("+{}", act.count - 1))),
+                                )
+                            }),
+                    )
+                    .when_some(active_run_id, |r, rid| {
+                        r.child(
+                            btn_ghost(theme)
+                                .id(SharedString::from(format!("live-act-stop-{}", msg.id)))
+                                .px(em(7.0))
+                                .py(em(2.5))
+                                .text_size(em(11.0))
+                                .text_color(theme.bad)
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.stop_run(&rid, cx);
+                                }))
+                                .child(icon("square", 10.5, theme.bad))
+                                .child(tr(lang, "Stopp")),
+                        )
+                    }),
+            )
         })
         .when_some(msg.error.clone(), |d, err| {
             let sid_retry = session_id.to_owned();
@@ -2398,9 +3132,12 @@ fn render_message(
                     ),
             )
         })
-        .when_some(msg.usage.as_ref(), |d, usage| {
-            d.child(render_usage_footer(theme, usage))
-        })
+        .when_some(
+            msg.usage
+                .as_ref()
+                .and_then(|u| render_usage_footer(theme, u, msg.model.as_deref(), prov)),
+            |d, footer| d.child(footer),
+        )
         .into_any_element()
 }
 
@@ -2410,10 +3147,83 @@ fn render_options_panel(
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
-    let sid = session_id.to_owned();
+    let lang = app.lang;
+    let Some(sess) = app
+        .store
+        .data
+        .sessions
+        .iter()
+        .find(|s| s.id == session_id)
+        .cloned()
+    else {
+        return div().into_any_element();
+    };
+    let prov = sess.provider.clone();
+    let prov_name = provider_meta(&prov).name;
+    let modes = modes_for_provider(&prov);
+    let cur_mode = current_mode_id(&prov, &sess.options);
+    let is_ask_headless = cur_mode == "ask" && matches!(prov.as_str(), "claude" | "codex");
+    let custom_models = app
+        .store
+        .data
+        .settings
+        .custom_models
+        .get(&prov)
+        .map(Vec::as_slice);
+    let cur_model_info = sess.options.model.as_deref().and_then(|mid| {
+        all_models_for_provider(&prov, &app.store.statuses, custom_models)
+            .into_iter()
+            .find(|m| m.id == canonical_model(&prov, mid))
+    });
+    let efforts = model_efforts(&prov, cur_model_info.as_ref());
+    let add_dirs = sess.options.add_dirs.clone();
+    let is_claude = prov == "claude";
+    let is_codex = prov == "codex";
+    let is_agy = prov == "antigravity";
+    let is_cli = !matches!(prov.as_str(), "ollama" | "local" | "api");
+
+    let live_input = sess.options.live_input.unwrap_or(true);
+    let chrome = sess.options.chrome.unwrap_or(false);
+    let worktree = sess.options.worktree.unwrap_or(false);
+    let oss = sess.options.oss.unwrap_or(false);
+    let sandbox_term = sess.options.sandbox_terminal.unwrap_or(false);
+    let ephemeral = sess.options.ephemeral.unwrap_or(false);
+
+    type AppToggleFn = Box<dyn Fn(&mut QuorumApp, &mut Context<QuorumApp>)>;
+    let toggle_row = |id: &'static str, label: &'static str, on: bool, on_toggle: AppToggleFn| {
+        div()
+            .id(id)
+            .px(em(9.0))
+            .py(em(6.5))
+            .rounded(theme.radius_sm)
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(em(8.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.hover))
+            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                on_toggle(this, cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .text_size(em(12.0))
+                    .text_color(theme.text)
+                    .child(tr(lang, label)),
+            )
+            .child(toggle_pill_animated(
+                SharedString::from(format!("{id}-pill")),
+                theme,
+                on,
+            ))
+    };
 
     let panel = div()
-        .w(em(360.0))
+        .w(em(372.0))
         .h_full()
         .flex_shrink_0()
         .border_l_1()
@@ -2436,13 +3246,13 @@ fn render_options_panel(
                         .flex()
                         .items_center()
                         .gap(em(7.0))
-                        .child(icon("sliders-horizontal", 14.0, theme.muted))
+                        .child(icon("sliders-horizontal", 14.0, theme.accent))
                         .child(
                             div()
                                 .text_size(em(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
-                                .child("CLI-Optionen"),
+                                .child(SharedString::from(format!("{prov_name} · Optionen"))),
                         ),
                 )
                 .child(
@@ -2465,6 +3275,132 @@ fn render_options_panel(
                 .flex()
                 .flex_col()
                 .gap(em(14.0))
+                .when(!modes.is_empty(), |col| {
+                    let p_for_mode = prov.clone();
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(em(6.0))
+                            .child(section_eyebrow(theme, tr(lang, "BERECHTIGUNGEN")))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(em(5.0))
+                                    .children(modes.iter().map(|m| {
+                                        let active = m.id == cur_mode;
+                                        let p = p_for_mode.clone();
+                                        let mid = m.id;
+                                        btn(theme)
+                                            .id(SharedString::from(format!("opt-mode-{mid}")))
+                                            .px(em(8.0))
+                                            .py(em(4.0))
+                                            .text_size(em(11.5))
+                                            .bg(if active {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.surface
+                                            })
+                                            .border_color(if active {
+                                                theme.accent
+                                            } else {
+                                                theme.border
+                                            })
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.store.update_active_options(|opts| {
+                                                    apply_mode_patch(&p, mid, opts);
+                                                });
+                                                cx.notify();
+                                            }))
+                                            .child(m.label)
+                                    })),
+                            )
+                            .when(is_ask_headless, |c| {
+                                c.child(
+                                    div()
+                                        .px(em(9.0))
+                                        .py(em(6.0))
+                                        .rounded(theme.radius_sm)
+                                        .bg(theme.warn_soft)
+                                        .border_1()
+                                        .border_color(with_alpha(theme.warn, 0.35))
+                                        .text_size(em(11.0))
+                                        .text_color(theme.warn)
+                                        .child(tr(
+                                            lang,
+                                            "Hinweis: Im Headless-Modus werden interaktive Nachfragen blockiert.",
+                                        )),
+                                )
+                            }),
+                    )
+                })
+                .when(!efforts.is_empty(), |col| {
+                    let cur_eff = sess.options.effort.clone();
+                    let p_eff = prov.clone();
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(em(6.0))
+                            .child(section_eyebrow(theme, tr(lang, "DENKTIEFE")))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(em(5.0))
+                                    .child(
+                                        btn(theme)
+                                            .id("opt-eff-auto")
+                                            .px(em(8.0))
+                                            .py(em(4.0))
+                                            .text_size(em(11.5))
+                                            .bg(if cur_eff.is_none() {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.surface
+                                            })
+                                            .border_color(if cur_eff.is_none() {
+                                                theme.accent
+                                            } else {
+                                                theme.border
+                                            })
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.store.update_active_options(|o| o.effort = None);
+                                                cx.notify();
+                                            }))
+                                            .child("Auto"),
+                                    )
+                                    .children(efforts.into_iter().map(|eff| {
+                                        let active = cur_eff.as_deref() == Some(eff.as_str());
+                                        let lbl = effort_label(&p_eff, &eff);
+                                        let val = eff.clone();
+                                        btn(theme)
+                                            .id(SharedString::from(format!("opt-eff-{eff}")))
+                                            .px(em(8.0))
+                                            .py(em(4.0))
+                                            .text_size(em(11.5))
+                                            .bg(if active {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.surface
+                                            })
+                                            .border_color(if active {
+                                                theme.accent
+                                            } else {
+                                                theme.border
+                                            })
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                let v = val.clone();
+                                                this.store
+                                                    .update_active_options(|o| o.effort = Some(v));
+                                                cx.notify();
+                                            }))
+                                            .child(lbl)
+                                    })),
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -2475,7 +3411,7 @@ fn render_options_panel(
                                 .text_size(em(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.muted)
-                                .child("System-Prompt (dieser Chat)"),
+                                .child("System-Prompt (dieser Chat, speichert live)"),
                         )
                         .child(app.system_prompt_input.clone())
                         .child({
@@ -2486,23 +3422,15 @@ fn render_options_panel(
                                 .system_prompt
                                 .as_deref()
                                 .is_some_and(|s| !s.trim().is_empty());
-                            let active_prov = app
-                                .store
-                                .active_session()
-                                .map(|s| s.provider.clone())
-                                .unwrap_or_else(|| {
-                                    app.store.data.settings.default_provider.clone()
-                                });
                             let has_prov = app
                                 .store
                                 .data
                                 .settings
                                 .provider_defaults
-                                .get(&active_prov)
+                                .get(&prov)
                                 .and_then(|o| o.system_prompt.as_deref())
                                 .is_some_and(|s| !s.trim().is_empty());
-                            let prov_name = provider_meta(&active_prov).name;
-                            let prov_for_click = active_prov.clone();
+                            let prov_for_click = prov.clone();
                             div()
                                 .mt(em(2.0))
                                 .p(em(8.0))
@@ -2608,57 +3536,594 @@ fn render_options_panel(
                                 )
                         }),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(em(5.0))
+                .when(is_cli, |col| {
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(em(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(section_eyebrow(theme, tr(lang, "ZUSÄTZLICHE ORDNER")))
+                                    .child(
+                                        btn_ghost(theme)
+                                            .id("opt-add-dir-btn")
+                                            .px(em(7.0))
+                                            .py(em(2.5))
+                                            .text_size(em(11.0))
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.add_dir_for_active_chat(cx);
+                                            }))
+                                            .child(icon("folder-plus", 12.0, theme.accent))
+                                            .child(tr(lang, "Hinzufügen")),
+                                    ),
+                            )
+                            .children(add_dirs.into_iter().enumerate().map(|(di, dir)| {
+                                div()
+                                    .px(em(8.0))
+                                    .py(em(4.5))
+                                    .rounded(theme.radius_sm)
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(em(6.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(em(11.5))
+                                            .text_color(theme.text)
+                                            .truncate()
+                                            .child(SharedString::from(short_path(&dir))),
+                                    )
+                                    .child(
+                                        icon_btn_danger(theme, 20.0)
+                                            .id(SharedString::from(format!("opt-rm-dir-{di}")))
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.remove_add_dir(di, cx);
+                                            }))
+                                            .child(icon_for_danger_btn("x", 11.0, theme)),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("opt-adv-toggle")
+                            .px(em(8.0))
+                            .py(em(6.0))
+                            .rounded(theme.radius_sm)
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.hover))
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.options_advanced_open = !this.options_advanced_open;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(em(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(tr(lang, "Erweiterte CLI-Optionen")),
+                            )
+                            .child(icon(
+                                if app.options_advanced_open {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                13.0,
+                                theme.subtle,
+                            )),
+                    )
+                    .when(app.options_advanced_open, |adv| {
+                        adv.when(is_claude, |c| {
+                            c.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(em(8.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(div().text_size(em(11.0)).text_color(theme.muted).child("Erlaubte Tools (allowedTools)"))
+                                            .child(app.opt_inputs.allowed_tools.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(div().text_size(em(11.0)).text_color(theme.muted).child("Verbotene Tools (disallowedTools)"))
+                                            .child(app.opt_inputs.disallowed_tools.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(div().text_size(em(11.0)).text_color(theme.muted).child("MCP-Konfiguration"))
+                                                    .child(
+                                                        btn_ghost(theme)
+                                                            .id("opt-pick-mcp")
+                                                            .px(em(6.0))
+                                                            .py(em(2.0))
+                                                            .text_size(em(10.5))
+                                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                                this.pick_option_file_for_active_chat("mcpConfig", cx);
+                                                            }))
+                                                            .child("Datei"),
+                                                    ),
+                                            )
+                                            .child(app.opt_inputs.mcp_config.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(div().text_size(em(11.0)).text_color(theme.muted).child("Agenten JSON (agentsJson)"))
+                                            .child(app.opt_inputs.agents_json.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(div().text_size(em(11.0)).text_color(theme.muted).child("Max. Budget (USD)"))
+                                            .child(app.opt_inputs.max_budget.clone()),
+                                    )
+                                    .child(toggle_row(
+                                        "opt-live-input",
+                                        "Direkt-Eingabe (Live Input)",
+                                        live_input,
+                                        Box::new(move |this, _cx| {
+                                            this.store.update_active_options(|o| {
+                                                o.live_input = Some(!live_input);
+                                            });
+                                        }),
+                                    ))
+                                    .child(toggle_row(
+                                        "opt-chrome",
+                                        "Chrome-Integration",
+                                        chrome,
+                                        Box::new(move |this, _cx| {
+                                            this.store.update_active_options(|o| {
+                                                o.chrome = Some(!chrome);
+                                            });
+                                        }),
+                                    ))
+                                    .child(toggle_row(
+                                        "opt-claude-worktree",
+                                        "Git-Worktree isolieren",
+                                        worktree,
+                                        Box::new(move |this, _cx| {
+                                            this.store.update_active_options(|o| {
+                                                o.worktree = Some(!worktree);
+                                            });
+                                        }),
+                                    )),
+                            )
+                        })
+                        .when(is_codex, |c| {
+                            c.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(em(8.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(div().text_size(em(11.0)).text_color(theme.muted).child("Profil (profile)"))
+                                            .child(app.opt_inputs.profile.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(div().text_size(em(11.0)).text_color(theme.muted).child("Lokaler Anbieter (localProvider)"))
+                                            .child(app.opt_inputs.local_provider.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(div().text_size(em(11.0)).text_color(theme.muted).child("Config Overrides"))
+                                            .child(app.opt_inputs.config_overrides.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(div().text_size(em(11.0)).text_color(theme.muted).child("JSON Schema"))
+                                                    .child(
+                                                        btn_ghost(theme)
+                                                            .id("opt-pick-schema-codex")
+                                                            .px(em(6.0))
+                                                            .py(em(2.0))
+                                                            .text_size(em(10.5))
+                                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                                this.pick_option_file_for_active_chat("jsonSchema", cx);
+                                                            }))
+                                                            .child("Datei"),
+                                                    ),
+                                            )
+                                            .child(app.opt_inputs.json_schema.clone()),
+                                    )
+                                    .child(toggle_row(
+                                        "opt-oss",
+                                        "Open-Source-Modus (--oss)",
+                                        oss,
+                                        Box::new(move |this, _cx| {
+                                            this.store.update_active_options(|o| o.oss = Some(!oss));
+                                        }),
+                                    ))
+                                    .child(toggle_row(
+                                        "opt-codex-worktree",
+                                        "Git-Worktree isolieren",
+                                        worktree,
+                                        Box::new(move |this, _cx| {
+                                            this.store.update_active_options(|o| {
+                                                o.worktree = Some(!worktree);
+                                            });
+                                        }),
+                                    )),
+                            )
+                        })
+                        .when(is_agy, |c| {
+                            c.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(em(8.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(div().text_size(em(11.0)).text_color(theme.muted).child("Projekt (project)"))
+                                            .child(app.opt_inputs.project.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(div().text_size(em(11.0)).text_color(theme.muted).child("Agent (agent)"))
+                                            .child(app.opt_inputs.agent.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(em(4.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(div().text_size(em(11.0)).text_color(theme.muted).child("JSON Schema"))
+                                                    .child(
+                                                        btn_ghost(theme)
+                                                            .id("opt-pick-schema-agy")
+                                                            .px(em(6.0))
+                                                            .py(em(2.0))
+                                                            .text_size(em(10.5))
+                                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                                this.pick_option_file_for_active_chat("jsonSchema", cx);
+                                                            }))
+                                                            .child("Datei"),
+                                                    ),
+                                            )
+                                            .child(app.opt_inputs.json_schema.clone()),
+                                    )
+                                    .child(toggle_row(
+                                        "opt-sandbox-term",
+                                        "Sandbox-Terminal",
+                                        sandbox_term,
+                                        Box::new(move |this, _cx| {
+                                            this.store.update_active_options(|o| {
+                                                o.sandbox_terminal = Some(!sandbox_term);
+                                            });
+                                        }),
+                                    )),
+                            )
+                        })
+                        .child(toggle_row(
+                            "opt-ephemeral",
+                            "Sitzung nicht speichern (ephemeral)",
+                            ephemeral,
+                            Box::new(move |this, _cx| {
+                                this.store.update_active_options(|o| {
+                                    o.ephemeral = Some(!ephemeral);
+                                });
+                            }),
+                        ))
                         .child(
                             div()
-                                .text_size(em(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.muted)
-                                .child("Zusätzliche CLI-Argumente"),
+                                .flex()
+                                .flex_col()
+                                .gap(em(4.0))
+                                .child(
+                                    div()
+                                        .text_size(em(11.0))
+                                        .text_color(theme.muted)
+                                        .child("Zusätzliche CLI-Argumente"),
+                                )
+                                .child(app.extra_args_input.clone()),
                         )
-                        .child(app.extra_args_input.clone()),
-                )
+                    })
+                })
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(8.0))
-                        .child(
-                            btn_primary(theme)
-                                .id("opt-save-btn")
-                                .flex_1()
-                                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                    let sp = this.system_prompt_input.read(cx).text().to_owned();
-                                    let ea = this.extra_args_input.read(cx).text().to_owned();
-                                    if let Some(s) =
-                                        this.store.data.sessions.iter_mut().find(|s| s.id == sid)
-                                    {
-                                        s.options.system_prompt =
-                                            if sp.trim().is_empty() { None } else { Some(sp) };
-                                        s.options.extra_args =
-                                            if ea.trim().is_empty() { None } else { Some(ea) };
-                                        this.store.mark_session_dirty(&sid);
-                                    }
-                                    this.set_toast("CLI-Optionen gespeichert.", cx);
-                                }))
-                                .child("Übernehmen"),
-                        )
-                        .child(
-                            btn(theme)
-                                .id("opt-pick-cwd")
-                                .on_click(cx.listener(|this, _ev, _win, cx| {
-                                    this.pick_cwd_for_active_chat(cx);
-                                }))
-                                .child(icon("folder", 13.0, theme.muted))
-                                .child("Ordner"),
-                        ),
+                    div().flex().items_center().gap(em(8.0)).child(
+                        btn(theme)
+                            .id("opt-pick-cwd")
+                            .flex_1()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.pick_cwd_for_active_chat(cx);
+                            }))
+                            .child(icon("folder", 13.0, theme.muted))
+                            .child(tr(lang, "Arbeitsordner wechseln")),
+                    ),
                 ),
         );
     panel_slide_in("cli-options-slide", panel).into_any_element()
+}
+
+fn is_previewable_image(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+            )
+        })
+}
+
+pub fn render_lightbox_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let Some(item) = app.lightbox.clone() else {
+        return div().into_any_element();
+    };
+    let theme = &app.theme;
+    let lang = app.lang;
+
+    let body: AnyElement = match item {
+        crate::app::LightboxItem::ImagePath { path, engine } => {
+            let p_save = path.clone();
+            let p_rev = path.clone();
+            let p_cp = path.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap(em(12.0))
+                .items_center()
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(em(10.0))
+                        .child(
+                            div()
+                                .text_size(em(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(SharedString::from(short_path(&path))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .child(
+                                    btn(theme)
+                                        .id("lb-save-as")
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.save_image_as(&p_save, cx);
+                                        }))
+                                        .child(icon("download", 12.0, theme.muted))
+                                        .child(tr(lang, "Speichern unter")),
+                                )
+                                .child(
+                                    btn(theme)
+                                        .id("lb-reveal")
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.reveal_path(&p_rev, cx);
+                                        }))
+                                        .child(icon("folder-open", 12.0, theme.muted))
+                                        .child(tr(lang, "Ordner")),
+                                )
+                                .child(
+                                    btn(theme)
+                                        .id("lb-copy-path")
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                p_cp.clone(),
+                                            ));
+                                            this.set_toast("Bildpfad kopiert.", cx);
+                                        }))
+                                        .child(icon("copy", 12.0, theme.muted))
+                                        .child(tr(lang, "Pfad")),
+                                )
+                                .child(
+                                    icon_btn(theme, 26.0)
+                                        .id("lb-close")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.lightbox = None;
+                                            cx.notify();
+                                        }))
+                                        .child(icon_for_btn("x", 14.0, theme)),
+                                ),
+                        ),
+                )
+                .when(cached_image_exists(&path), |c| {
+                    c.child(
+                        gpui::img(std::path::PathBuf::from(&path))
+                            .max_w(em(840.0))
+                            .max_h(em(620.0))
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(theme.border),
+                    )
+                })
+                .when_some(engine, |c, eng| {
+                    c.child(
+                        div()
+                            .text_size(em(11.5))
+                            .text_color(theme.subtle)
+                            .child(SharedString::from(image_engine_label(&eng).to_owned())),
+                    )
+                })
+                .into_any_element()
+        }
+        crate::app::LightboxItem::TextFile {
+            name,
+            path,
+            content,
+        } => {
+            let content_copy = content.clone();
+            div()
+                .w(em(720.0))
+                .max_w(relative(0.92))
+                .flex()
+                .flex_col()
+                .gap(em(10.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(em(8.0))
+                        .child(
+                            div()
+                                .text_size(em(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(SharedString::from(name)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .when_some(path, |r, p| {
+                                    r.child(
+                                        btn(theme)
+                                            .id("lb-file-reveal")
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.reveal_path(&p, cx);
+                                            }))
+                                            .child(icon("folder-open", 12.0, theme.muted))
+                                            .child(tr(lang, "Ordner")),
+                                    )
+                                })
+                                .child(
+                                    btn(theme)
+                                        .id("lb-file-copy")
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                content_copy.clone(),
+                                            ));
+                                            this.set_toast("Dateiinhalt kopiert.", cx);
+                                        }))
+                                        .child(icon("copy", 12.0, theme.muted))
+                                        .child(tr(lang, "Kopieren")),
+                                )
+                                .child(
+                                    icon_btn(theme, 26.0)
+                                        .id("lb-file-close")
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.lightbox = None;
+                                            cx.notify();
+                                        }))
+                                        .child(icon_for_btn("x", 14.0, theme)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("lb-file-scroll")
+                        .w_full()
+                        .max_h(em(520.0))
+                        .overflow_y_scroll()
+                        .p(em(12.0))
+                        .rounded(theme.radius_sm)
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .font_family("JetBrains Mono")
+                        .text_size(em(12.0))
+                        .line_height(em(18.5))
+                        .text_color(theme.text)
+                        .child(SharedString::from(content)),
+                )
+                .into_any_element()
+        }
+    };
+
+    backdrop_in(
+        "lightbox-bg",
+        div()
+            .id("lightbox-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(with_alpha(theme.base, 0.72))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(em(24.0))
+            .on_click(cx.listener(|this, _ev, _win, cx| {
+                this.lightbox = None;
+                cx.notify();
+            }))
+            .child(pop_in(
+                "lightbox-card",
+                island_float(theme)
+                    .id("lightbox-inner")
+                    .max_w(relative(0.94))
+                    .max_h(relative(0.92))
+                    .p(em(16.0))
+                    .rounded(theme.radius)
+                    .on_click(|_ev, _win, cx| cx.stop_propagation())
+                    .child(body),
+            )),
+    )
+    .into_any_element()
 }
 
 pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -2667,6 +4132,40 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
     }
     let theme = &app.theme;
     let lang = app.lang;
+    let filter_prov = app.import_filter_provider.as_str();
+    let query = app.import_search.read(cx).text().trim().to_lowercase();
+
+    let filtered: Vec<_> = app
+        .store
+        .import_entries
+        .iter()
+        .filter(|e| filter_prov == "all" || e.provider == filter_prov)
+        .filter(|e| {
+            if query.is_empty() {
+                return true;
+            }
+            e.title.to_lowercase().contains(&query)
+                || e.cwd.to_lowercase().contains(&query)
+                || e.provider.to_lowercase().contains(&query)
+        })
+        .cloned()
+        .collect();
+    let new_entries: Vec<_> = filtered
+        .iter()
+        .filter(|e| !app.is_entry_imported(e))
+        .cloned()
+        .collect();
+    let selected_entries: Vec<_> = new_entries
+        .iter()
+        .filter(|e| {
+            app.import_selected
+                .contains(&format!("{}:{}", e.provider, e.session_id))
+        })
+        .cloned()
+        .collect();
+    let sel_count = selected_entries.len();
+    let new_count = new_entries.len();
+    let busy = app.import_loading;
 
     backdrop_in(
         "import-modal-bg",
@@ -2686,9 +4185,9 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                 "import-modal-pop",
                 island_float(theme)
                     .id("import-modal-card")
-                    .w(em(640.0))
+                    .w(em(680.0))
                     .max_w(relative(0.92))
-                    .h(em(480.0))
+                    .h(em(540.0))
                     .max_h(relative(0.88))
                     .flex()
                     .flex_col()
@@ -2726,11 +4225,13 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                     .child(
                                         btn(theme)
                                             .id("import-refresh-btn")
-                                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                                this.open_import_modal(cx);
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                if !busy {
+                                                    this.open_import_modal(cx);
+                                                }
                                             }))
                                             .child(icon("refresh-cw", 12.5, theme.muted))
-                                            .child("Aktualisieren"),
+                                            .child(tr(lang, "Aktualisieren")),
                                     )
                                     .child(
                                         icon_btn(theme, 28.0)
@@ -2745,6 +4246,118 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                     )
                     .child(
                         div()
+                            .w_full()
+                            .px(em(14.0))
+                            .py(em(8.0))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .flex_col()
+                            .gap(em(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(em(8.0))
+                                    .child(
+                                        div().flex().items_center().gap(em(4.0)).children(
+                                            [
+                                                ("all", "Alle"),
+                                                ("claude", "Claude Code"),
+                                                ("codex", "GPT Codex"),
+                                                ("kimi", "Kimi Code"),
+                                            ]
+                                            .into_iter()
+                                            .map(
+                                                |(pid, lbl)| {
+                                                    let active = filter_prov == pid;
+                                                    btn(theme)
+                                                        .id(SharedString::from(format!(
+                                                            "imp-flt-{pid}"
+                                                        )))
+                                                        .px(em(8.0))
+                                                        .py(em(3.5))
+                                                        .text_size(em(11.5))
+                                                        .bg(if active {
+                                                            theme.accent_soft
+                                                        } else {
+                                                            theme.surface
+                                                        })
+                                                        .border_color(if active {
+                                                            theme.accent
+                                                        } else {
+                                                            theme.border
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _ev, _win, cx| {
+                                                                this.import_filter_provider =
+                                                                    pid.to_owned();
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(lbl)
+                                                },
+                                            ),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(5.0))
+                                            .when(sel_count > 0, |r| {
+                                                let batch = selected_entries.clone();
+                                                r.child(
+                                                    btn_primary(theme)
+                                                        .id("imp-batch-sel")
+                                                        .px(em(8.0))
+                                                        .py(em(3.5))
+                                                        .text_size(em(11.5))
+                                                        .on_click(cx.listener(
+                                                            move |this, _ev, _win, cx| {
+                                                                this.import_selected.clear();
+                                                                this.import_entries_batch(
+                                                                    batch.clone(),
+                                                                    true,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(SharedString::from(format!(
+                                                            "Auswahl ({sel_count})"
+                                                        ))),
+                                                )
+                                            })
+                                            .when(new_count > 0, |r| {
+                                                let batch_all = new_entries.clone();
+                                                r.child(
+                                                    btn(theme)
+                                                        .id("imp-batch-all")
+                                                        .px(em(8.0))
+                                                        .py(em(3.5))
+                                                        .text_size(em(11.5))
+                                                        .on_click(cx.listener(
+                                                            move |this, _ev, _win, cx| {
+                                                                this.import_selected.clear();
+                                                                this.import_entries_batch(
+                                                                    batch_all.clone(),
+                                                                    true,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(SharedString::from(format!(
+                                                            "Alle neuen ({new_count})"
+                                                        ))),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(app.import_search.clone()),
+                    )
+                    .child(
+                        div()
                             .id("import-list-scroll")
                             .flex_1()
                             .min_h_0()
@@ -2753,7 +4366,7 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             .flex()
                             .flex_col()
                             .gap(em(6.0))
-                            .when(app.import_loading, |d| {
+                            .when(busy, |d| {
                                 d.child(
                                     div()
                                         .p(em(20.0))
@@ -2769,7 +4382,7 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                             14.0,
                                             theme.accent,
                                         ))
-                                        .child(tr(lang, "Suche CLI-Sitzungen …")),
+                                        .child(tr(lang, "Suche / importiere CLI-Sitzungen …")),
                                 )
                             })
                             .when_some(app.import_error.clone(), |d, err| {
@@ -2786,22 +4399,22 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                 )
                             })
                             .when(
-                                !app.import_loading
-                                    && app.import_error.is_none()
-                                    && app.store.import_entries.is_empty(),
+                                !busy && app.import_error.is_none() && filtered.is_empty(),
                                 |d| {
                                     d.child(
                                         div()
                                             .p(em(20.0))
                                             .text_size(em(12.5))
                                             .text_color(theme.subtle)
-                                            .child(
-                                                "Keine importierbaren externen CLI-Sitzungen gefunden.",
-                                            ),
+                                            .child("Keine passenden CLI-Sitzungen gefunden."),
                                     )
                                 },
                             )
-                            .children(app.store.import_entries.iter().map(|entry| {
+                            .children(filtered.into_iter().map(|entry| {
+                                let already = app.is_entry_imported(&entry);
+                                let key = format!("{}:{}", entry.provider, entry.session_id);
+                                let checked = app.import_selected.contains(&key);
+                                let key_toggle = key.clone();
                                 let entry_owned = entry.clone();
                                 div()
                                     .w_full()
@@ -2810,7 +4423,8 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                     .rounded(theme.radius_sm)
                                     .bg(theme.surface)
                                     .border_1()
-                                    .border_color(theme.border)
+                                    .border_color(if checked { theme.accent } else { theme.border })
+                                    .when(already, |d| d.opacity(0.55))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -2822,6 +4436,40 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                             .gap(em(10.0))
                                             .min_w_0()
                                             .flex_1()
+                                            .when(!already, |r| {
+                                                r.child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "imp-chk-{key}"
+                                                        )))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(
+                                                            move |this, _ev, _win, cx| {
+                                                                if !this
+                                                                    .import_selected
+                                                                    .remove(&key_toggle)
+                                                                {
+                                                                    this.import_selected
+                                                                        .insert(key_toggle.clone());
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(icon(
+                                                            if checked {
+                                                                "square-check"
+                                                            } else {
+                                                                "square"
+                                                            },
+                                                            14.5,
+                                                            if checked {
+                                                                theme.accent
+                                                            } else {
+                                                                theme.subtle
+                                                            },
+                                                        )),
+                                                )
+                                            })
                                             .child(provider_mark(&entry.provider, 13.0))
                                             .child(
                                                 div()
@@ -2851,17 +4499,26 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                                     ),
                                             ),
                                     )
-                                    .child(
+                                    .child(if already {
+                                        div()
+                                            .text_size(em(11.0))
+                                            .text_color(theme.subtle)
+                                            .child("Importiert")
+                                            .into_any_element()
+                                    } else {
                                         btn_primary(theme)
                                             .id(SharedString::from(format!(
                                                 "imp-btn-{}-{}",
                                                 entry.provider, entry.session_id
                                             )))
                                             .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                                this.import_single_entry(&entry_owned, cx);
+                                                if !busy {
+                                                    this.import_single_entry(&entry_owned, cx);
+                                                }
                                             }))
-                                            .child("Importieren"),
-                                    )
+                                            .child("Importieren")
+                                            .into_any_element()
+                                    })
                             })),
                     ),
             )),

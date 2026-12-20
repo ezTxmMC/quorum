@@ -119,29 +119,49 @@ pub fn format_date_time(ts_ms: u64) -> String {
     format!("{day:02}.{month:02}.{year} {}", format_time_hm(ts_ms))
 }
 
-pub fn format_month_label(month_key: &str) -> String {
+pub fn format_month_label_lang(month_key: &str, en: bool) -> String {
     let Some((y_str, m_str)) = month_key.split_once('-') else {
         return month_key.to_owned();
     };
     let Ok(month) = m_str.parse::<u32>() else {
         return month_key.to_owned();
     };
-    let name = match month {
-        1 => "Januar",
-        2 => "Februar",
-        3 => "März",
-        4 => "April",
-        5 => "Mai",
-        6 => "Juni",
-        7 => "Juli",
-        8 => "August",
-        9 => "September",
-        10 => "Oktober",
-        11 => "November",
-        12 => "Dezember",
+    let name = match (month, en) {
+        (1, true) => "January",
+        (2, true) => "February",
+        (3, true) => "March",
+        (4, true) => "April",
+        (5, true) => "May",
+        (6, true) => "June",
+        (7, true) => "July",
+        (8, true) => "August",
+        (9, true) => "September",
+        (10, true) => "October",
+        (11, true) => "November",
+        (12, true) => "December",
+        (1, false) => "Januar",
+        (2, false) => "Februar",
+        (3, false) => "März",
+        (4, false) => "April",
+        (5, false) => "Mai",
+        (6, false) => "Juni",
+        (7, false) => "Juli",
+        (8, false) => "August",
+        (9, false) => "September",
+        (10, false) => "Oktober",
+        (11, false) => "November",
+        (12, false) => "Dezember",
         _ => return month_key.to_owned(),
     };
     format!("{name} {y_str}")
+}
+
+pub fn local_midnight_ms(ts_ms: u64) -> u64 {
+    let offset = local_utc_offset_secs();
+    let local_secs = (ts_ms / 1000) as i64 + offset;
+    let midnight_local = local_secs.div_euclid(86_400) * 86_400;
+    let midnight_utc = midnight_local - offset;
+    midnight_utc.max(0) as u64 * 1000
 }
 
 pub fn local_day_key(ts_ms: u64) -> String {
@@ -161,26 +181,47 @@ pub fn prime_local_utc_offset() {
 fn local_utc_offset_secs() -> i64 {
     static OFFSET: OnceLock<i64> = OnceLock::new();
     *OFFSET.get_or_init(|| {
-        let Ok(out) = Command::new("date").arg("+%z").output() else {
-            return 0;
-        };
-        let s = String::from_utf8_lossy(&out.stdout);
-        let trimmed = s.trim();
-        if trimmed.len() != 5 {
-            return 0;
+        #[cfg(windows)]
+        {
+            let Ok(out) = Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "[int][TimeZoneInfo]::Local.GetUtcOffset([DateTimeOffset]::Now).TotalSeconds",
+                ])
+                .output()
+            else {
+                return 0;
+            };
+            return String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(0);
         }
-        let sign = match trimmed.as_bytes()[0] {
-            b'-' => -1_i64,
-            b'+' => 1_i64,
-            _ => return 0,
-        };
-        let Ok(hours) = trimmed[1..3].parse::<i64>() else {
-            return 0;
-        };
-        let Ok(mins) = trimmed[3..5].parse::<i64>() else {
-            return 0;
-        };
-        sign * (hours * 3600 + mins * 60)
+        #[cfg(not(windows))]
+        {
+            let Ok(out) = Command::new("date").arg("+%z").output() else {
+                return 0;
+            };
+            let s = String::from_utf8_lossy(&out.stdout);
+            let trimmed = s.trim();
+            if trimmed.len() != 5 {
+                return 0;
+            }
+            let sign = match trimmed.as_bytes()[0] {
+                b'-' => -1_i64,
+                b'+' => 1_i64,
+                _ => return 0,
+            };
+            let Ok(hours) = trimmed[1..3].parse::<i64>() else {
+                return 0;
+            };
+            let Ok(mins) = trimmed[3..5].parse::<i64>() else {
+                return 0;
+            };
+            sign * (hours * 3600 + mins * 60)
+        }
     })
 }
 
@@ -464,6 +505,60 @@ pub fn extract_usage_entries(data: &PersistedData) -> Vec<UsageEntry> {
                 fresh_input,
                 cached_input,
                 output: delta_out,
+                cost,
+            });
+        }
+    }
+    // Also include historical multiRuns turns (matches 0f74578:shared/usage-stats.ts).
+    for run in &data.multi_runs {
+        let run_ts = run["updatedAt"]
+            .as_u64()
+            .or_else(|| run["createdAt"].as_u64())
+            .unwrap_or(0);
+        let Some(turns) = run["turns"].as_array() else {
+            continue;
+        };
+        for turn in turns {
+            let Some(msg) = turn.get("message") else {
+                continue;
+            };
+            let Ok(parsed_msg) =
+                serde_json::from_value::<crate::state::models::Message>(msg.clone())
+            else {
+                continue;
+            };
+            let Some(provider) = parsed_msg.provider.as_deref() else {
+                continue;
+            };
+            let Some(usage) = parsed_msg.usage.as_ref() else {
+                continue;
+            };
+            let raw_input = usage.input_tokens.unwrap_or(0);
+            let raw_output = usage.output_tokens.unwrap_or(0);
+            let raw_cached = usage.cached_tokens.unwrap_or(0);
+            let separate_cache = provider == "antigravity" || raw_cached > raw_input;
+            let cached_input = if separate_cache {
+                raw_cached
+            } else {
+                raw_cached.min(raw_input)
+            };
+            let fresh_input = if separate_cache {
+                raw_input
+            } else {
+                raw_input.saturating_sub(cached_input)
+            };
+            let cost = api_cost_usd(usage, parsed_msg.model.as_deref(), provider);
+            let timestamp = if parsed_msg.created_at > 0 {
+                parsed_msg.created_at
+            } else {
+                run_ts
+            };
+            entries.push(UsageEntry {
+                provider: provider.to_owned(),
+                timestamp,
+                fresh_input,
+                cached_input,
+                output: raw_output,
                 cost,
             });
         }
@@ -1282,6 +1377,7 @@ Last 24 hours
                 window_minutes: 10_080,
                 resets_at: 2_000_100_000,
             }),
+            credits: None,
             at: 1_700_000_000_000,
         };
         let meters = current_meters("codex", None, Some(&codex), 1_700_000_000_000);

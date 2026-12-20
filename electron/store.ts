@@ -180,12 +180,63 @@ function rewriteMigratedHubJson(legacy: string, target: string): number {
       settings.defaultCwd = updatedCwd;
       changes += 1;
     }
+    const updatedLlama = replacePathPrefix(settings.llamaBinary, legacy, target);
+    if (updatedLlama) {
+      settings.llamaBinary = updatedLlama;
+      changes += 1;
+    }
+    if (settings.ollama && typeof settings.ollama === 'object') {
+      const ollama = settings.ollama as Record<string, unknown>;
+      const updatedOllamaBin = replacePathPrefix(ollama.binary, legacy, target);
+      if (updatedOllamaBin) {
+        ollama.binary = updatedOllamaBin;
+        changes += 1;
+      }
+    }
     if (changes === 0) {
       return 0;
     }
     const tmp = `${hubPath}.migrate.tmp`;
     writeFileSync(tmp, JSON.stringify(doc));
     renameSync(tmp, hubPath);
+    return changes;
+  } catch {
+    return 0;
+  }
+}
+
+function rewriteMigratedModelsJson(legacy: string, target: string): number {
+  const modelsPath = join(target, 'models.json');
+  if (!existsSync(modelsPath)) {
+    return 0;
+  }
+  try {
+    const raw = readFileSync(modelsPath, 'utf8');
+    if (!raw.includes(legacy)) {
+      return 0;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    const records = Array.isArray(parsed)
+      ? parsed
+      : (parsed && typeof parsed === 'object' && Array.isArray((parsed as { models?: unknown }).models)
+          ? (parsed as { models: unknown[] }).models
+          : []);
+    let changes = 0;
+    for (const item of records) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const updated = replacePathPrefix(rec.path, legacy, target);
+      if (updated) {
+        rec.path = updated;
+        changes += 1;
+      }
+    }
+    if (changes === 0) {
+      return 0;
+    }
+    const tmp = `${modelsPath}.migrate.tmp`;
+    writeFileSync(tmp, JSON.stringify(parsed, null, 2));
+    renameSync(tmp, modelsPath);
     return changes;
   } catch {
     return 0;
@@ -201,7 +252,7 @@ export function migrateLegacyDataDir(legacy: string, target: string): { migrated
   if (existsSync(join(target, MIGRATION_MARKER)) || hasExistingQuorumData(target)) {
     return { migrated: false, copiedFiles: 0, rewrittenPaths: 0 };
   }
-  const lockPath = join(target, '.migration.node.lock');
+  const lockPath = join(target, '.migration.lock');
   let lockFd: number | undefined;
   try {
     lockFd = openSync(lockPath, 'wx');
@@ -219,7 +270,7 @@ export function migrateLegacyDataDir(legacy: string, target: string): { migrated
       }
       copiedFiles += copyTreeNonDestructive(join(legacy, name), join(target, name));
     }
-    const rewrittenPaths = rewriteMigratedHubJson(legacy, target);
+    const rewrittenPaths = rewriteMigratedHubJson(legacy, target) + rewriteMigratedModelsJson(legacy, target);
     const markerPath = join(target, MIGRATION_MARKER);
     const markerTmp = `${markerPath}.tmp`;
     writeFileSync(markerTmp, JSON.stringify({ from: legacy, copiedFiles, rewrittenPaths, migratedAt: Math.floor(Date.now() / 1000) }, null, 2));

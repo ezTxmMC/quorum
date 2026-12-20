@@ -1,8 +1,11 @@
 use crate::i18n::{Lang, tr};
+use crate::state::catalog::image_engine_label;
+use crate::state::context::{LiveActivityKind, classify_tool_kind, summarize_tool_input};
 use crate::state::models::{Block, CompactionInfo, MessageUsage};
+use crate::state::usage::api_cost_usd;
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::motion::spinning_icon;
+use crate::ui::motion::{pulsing_text, spinning_icon};
 use crate::ui::primitives::badge;
 use gpui::{
     AnyElement, ClipboardItem, FontStyle, FontWeight, HighlightStyle, InteractiveText,
@@ -82,17 +85,42 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+fn fence_opener(trimmed: &str) -> Option<(u8, usize, &str)> {
+    let first = *trimmed.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == first).count();
+    if count < 3 {
+        return None;
+    }
+    let rest = &trimmed[count..];
+    if first == b'`' && rest.contains('`') {
+        return None;
+    }
+    Some((first, count, rest.trim()))
+}
+
+fn is_fence_closer(trimmed: &str, ch: u8, min_len: usize) -> bool {
+    let count = trimmed.bytes().take_while(|&b| b == ch).count();
+    count >= min_len && trimmed[count..].trim().is_empty()
+}
+
 /// Splits streaming markdown at the last completed top-level blank line outside an open code fence
 /// so the stable prefix stays O(1) cached while only the active trailing block is re-parsed.
 fn split_stable_markdown_prefix(input: &str) -> (&str, &str) {
-    let mut in_fence = false;
+    let mut open_fence: Option<(u8, usize)> = None;
     let mut split_at = 0usize;
     let mut offset = 0usize;
     for raw_line in input.split_inclusive('\n') {
         let trimmed = raw_line.trim();
-        if trimmed.starts_with("```") {
-            in_fence = !in_fence;
-        } else if !in_fence && trimmed.is_empty() {
+        if let Some((fch, flen)) = open_fence {
+            if is_fence_closer(trimmed, fch, flen) {
+                open_fence = None;
+            }
+        } else if let Some((fch, flen, _)) = fence_opener(trimmed) {
+            open_fence = Some((fch, flen));
+        } else if trimmed.is_empty() {
             split_at = offset + raw_line.len();
         }
         offset += raw_line.len();
@@ -225,6 +253,7 @@ pub enum MdNode {
         ordered: bool,
         index: usize,
         indent: usize,
+        checked: Option<bool>,
         inline: ParsedInline,
     },
     Quote(Vec<ParsedInline>),
@@ -250,20 +279,19 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
 
     while let Some(raw_line) = lines.next() {
         let trimmed = raw_line.trim();
-        if let Some(fence_lang) = trimmed.strip_prefix("```") {
+        if let Some((fch, flen, fence_lang)) = fence_opener(trimmed) {
             flush_para(&mut para, &mut nodes);
             let mut code_lines = Vec::new();
             for next_line in lines.by_ref() {
-                if next_line.trim_start().starts_with("```") {
+                if is_fence_closer(next_line.trim(), fch, flen) {
                     break;
                 }
                 code_lines.push(next_line);
             }
-            let lang_str = fence_lang.trim();
             let code_str = code_lines.join("\n");
-            let tokens = tokenize_code(&code_str, lang_str);
+            let tokens = tokenize_code(&code_str, fence_lang);
             nodes.push(MdNode::CodeBlock {
-                lang: SharedString::from(lang_str.to_owned()),
+                lang: SharedString::from(fence_lang.to_owned()),
                 code: SharedString::from(code_str),
                 tokens,
             });
@@ -341,19 +369,33 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
         if let Some(rest) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
             .or_else(|| trimmed.strip_prefix("• "))
         {
             flush_para(&mut para, &mut nodes);
+            let (checked, item_text) = if let Some(after) = rest.strip_prefix("[ ] ") {
+                (Some(false), after)
+            } else if let Some(after) = rest
+                .strip_prefix("[x] ")
+                .or_else(|| rest.strip_prefix("[X] "))
+            {
+                (Some(true), after)
+            } else {
+                (None, rest)
+            };
             nodes.push(MdNode::ListItem {
                 ordered: false,
                 index: 0,
                 indent,
-                inline: parse_inline(rest),
+                checked,
+                inline: parse_inline(item_text),
             });
             continue;
         }
 
-        if let Some((num_part, rest)) = trimmed.split_once(". ")
+        if let Some((num_part, rest)) = trimmed
+            .split_once(". ")
+            .or_else(|| trimmed.split_once(") "))
             && !num_part.is_empty()
             && num_part.chars().all(|c| c.is_ascii_digit())
             && let Ok(index) = num_part.parse::<usize>()
@@ -363,6 +405,7 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
                 ordered: true,
                 index,
                 indent,
+                checked: None,
                 inline: parse_inline(rest),
             });
             continue;
@@ -397,7 +440,7 @@ fn parse_heading_line(trimmed: &str) -> Option<(u8, &str)> {
 fn strip_blockquote_prefix(trimmed: &str) -> Option<&str> {
     trimmed
         .strip_prefix("> ")
-        .or_else(|| (trimmed == ">").then_some(""))
+        .or_else(|| trimmed.strip_prefix('>'))
 }
 
 fn looks_like_table_row(trimmed: &str) -> bool {
@@ -412,20 +455,77 @@ fn is_table_separator(trimmed: &str) -> bool {
 }
 
 fn split_table_cells(row: &str) -> Vec<String> {
-    let trimmed = row.trim().trim_start_matches('|').trim_end_matches('|');
-    trimmed
-        .split('|')
-        .map(|cell| cell.trim().to_owned())
-        .collect()
+    let trimmed = row.trim();
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = if trimmed.ends_with('|') && !trimmed.ends_with("\\|") {
+        &trimmed[..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            chars.next();
+            cur.push('|');
+        } else if ch == '|' {
+            cells.push(cur.trim().to_owned());
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    cells.push(cur.trim().to_owned());
+    cells
 }
 
 pub fn parse_inline(input: &str) -> ParsedInline {
     let mut text = String::with_capacity(input.len());
     let mut spans = Vec::new();
     let mut links = Vec::new();
-    let mut rest = input;
+    parse_inline_into(input, &mut text, &mut spans, &mut links);
+    ParsedInline {
+        text: SharedString::from(text),
+        spans,
+        links,
+    }
+}
 
+fn parse_inline_into(
+    input: &str,
+    text: &mut String,
+    spans: &mut Vec<(Range<usize>, InlineKind)>,
+    links: &mut Vec<(Range<usize>, SharedString)>,
+) {
+    let mut rest = input;
     while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('\\')
+            && let Some(esc) = after.chars().next()
+            && matches!(
+                esc,
+                '\\' | '`'
+                    | '*'
+                    | '_'
+                    | '{'
+                    | '}'
+                    | '['
+                    | ']'
+                    | '('
+                    | ')'
+                    | '#'
+                    | '+'
+                    | '-'
+                    | '.'
+                    | '!'
+                    | '~'
+                    | '|'
+            )
+        {
+            text.push(esc);
+            rest = &after[esc.len_utf8()..];
+            continue;
+        }
         if let Some(after) = rest.strip_prefix('`')
             && let Some(end) = after.find('`')
             && end > 0
@@ -438,7 +538,7 @@ pub fn parse_inline(input: &str) -> ParsedInline {
         }
         if let Some((label, url, consumed)) = parse_md_link(rest) {
             let start = text.len();
-            text.push_str(label);
+            parse_inline_into(label, text, spans, links);
             let range = start..text.len();
             spans.push((range.clone(), InlineKind::Link));
             links.push((range, SharedString::from(url.to_owned())));
@@ -459,7 +559,18 @@ pub fn parse_inline(input: &str) -> ParsedInline {
             && end > 0
         {
             let start = text.len();
-            text.push_str(&after[..end]);
+            parse_inline_into(&after[..end], text, spans, links);
+            spans.push((start..text.len(), InlineKind::Bold));
+            rest = &after[end + 2..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("__")
+            && !text.ends_with(|c: char| c.is_alphanumeric())
+            && let Some(end) = after.find("__")
+            && end > 0
+        {
+            let start = text.len();
+            parse_inline_into(&after[..end], text, spans, links);
             spans.push((start..text.len(), InlineKind::Bold));
             rest = &after[end + 2..];
             continue;
@@ -469,7 +580,7 @@ pub fn parse_inline(input: &str) -> ParsedInline {
             && end > 0
         {
             let start = text.len();
-            text.push_str(&after[..end]);
+            parse_inline_into(&after[..end], text, spans, links);
             spans.push((start..text.len(), InlineKind::Strike));
             rest = &after[end + 2..];
             continue;
@@ -482,7 +593,22 @@ pub fn parse_inline(input: &str) -> ParsedInline {
             && !after[..end].ends_with(' ')
         {
             let start = text.len();
-            text.push_str(&after[..end]);
+            parse_inline_into(&after[..end], text, spans, links);
+            spans.push((start..text.len(), InlineKind::Italic));
+            rest = &after[end + 1..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('_')
+            && !text.ends_with(|c: char| c.is_alphanumeric())
+            && !after.starts_with('_')
+            && !after.starts_with(' ')
+            && let Some(end) = after.find('_')
+            && end > 0
+            && !after[..end].ends_with(' ')
+            && !after[end + 1..].starts_with(|c: char| c.is_alphanumeric())
+        {
+            let start = text.len();
+            parse_inline_into(&after[..end], text, spans, links);
             spans.push((start..text.len(), InlineKind::Italic));
             rest = &after[end + 1..];
             continue;
@@ -491,12 +617,6 @@ pub fn parse_inline(input: &str) -> ParsedInline {
             text.push(ch);
             rest = &rest[ch.len_utf8()..];
         }
-    }
-
-    ParsedInline {
-        text: SharedString::from(text),
-        spans,
-        links,
     }
 }
 
@@ -508,7 +628,24 @@ fn parse_md_link(input: &str) -> Option<(&str, &str, usize)> {
         return None;
     }
     let after_paren = &after_open[close_bracket + 2..];
-    let close_paren = after_paren.find(')')?;
+    // Support balanced parentheses inside URLs like Wikipedia links.
+    let mut depth = 0usize;
+    let mut close_paren = None;
+    for (idx, ch) in after_paren.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    close_paren = Some(idx);
+                    break;
+                }
+                depth -= 1;
+            }
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    let close_paren = close_paren?;
     let url = after_paren[..close_paren].trim();
     if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
         return None;
@@ -524,8 +661,22 @@ fn parse_bare_url(input: &str) -> Option<(&str, usize)> {
     let mut end = input
         .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
         .unwrap_or(input.len());
-    while end > 0 && matches!(input.as_bytes()[end - 1], b'.' | b',' | b';' | b')' | b']') {
-        end -= 1;
+    while end > 0 {
+        let last = input.as_bytes()[end - 1];
+        if matches!(last, b'.' | b',' | b';' | b']') {
+            end -= 1;
+        } else if last == b')' {
+            let slice = &input[..end];
+            let opens = slice.bytes().filter(|&b| b == b'(').count();
+            let closes = slice.bytes().filter(|&b| b == b')').count();
+            if closes > opens {
+                end -= 1;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
     }
     if end <= "https://".len() {
         return None;
@@ -588,6 +739,26 @@ fn tokenize_code(code: &str, lang: &str) -> Vec<CodeToken> {
         if b == b'"' || b == b'\'' || b == b'`' {
             let quote = b;
             let start = i;
+            let is_rust = matches!(lang_l.as_str(), "rust" | "rs");
+            // In Rust, `'a`, `'static`, `'_` are lifetimes/labels, NOT single-quoted strings.
+            if quote == b'\''
+                && is_rust
+                && i + 1 < len
+                && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+            {
+                let single_char_lit = i + 2 < len && bytes[i + 2] == b'\'';
+                if !single_char_lit {
+                    i += 1;
+                    while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                    tokens.push(CodeToken {
+                        range: start..i,
+                        kind: CodeTokenKind::TypeName,
+                    });
+                    continue;
+                }
+            }
             i += 1;
             let mut closed = false;
             while i < len {
@@ -735,6 +906,17 @@ fn render_inline(
     base_color: gpui::Hsla,
     elem_id: SharedString,
 ) -> AnyElement {
+    render_inline_sized(theme, inline, base_color, elem_id, 14.0, 22.5)
+}
+
+fn render_inline_sized(
+    theme: &Theme,
+    inline: &ParsedInline,
+    base_color: gpui::Hsla,
+    elem_id: SharedString,
+    font_size_em: f32,
+    line_height_em: f32,
+) -> AnyElement {
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> =
         Vec::with_capacity(inline.spans.len());
     let mut font_overrides: Vec<(Range<usize>, SharedString)> = Vec::new();
@@ -805,8 +987,8 @@ fn render_inline(
 
     div()
         .w_full()
-        .text_size(em(14.0))
-        .line_height(em(22.5))
+        .text_size(em(font_size_em))
+        .line_height(em(line_height_em))
         .text_color(base_color)
         .child(content)
         .into_any_element()
@@ -1170,24 +1352,24 @@ pub fn render_markdown(
         .children(nodes.iter().enumerate().map(|(idx, node)| {
             match node {
                 MdNode::Heading { level, inline } => {
-                    let size = match level {
-                        1 => em(19.0),
-                        2 => em(16.5),
-                        3 => em(14.8),
-                        4 => em(13.8),
-                        _ => em(13.0),
+                    let (size_em, lh_em) = match level {
+                        1 => (19.5_f32, 26.0_f32),
+                        2 => (16.8_f32, 23.5_f32),
+                        3 => (15.0_f32, 22.0_f32),
+                        4 => (14.0_f32, 21.0_f32),
+                        _ => (13.2_f32, 20.0_f32),
                     };
                     div()
                         .w_full()
                         .pt(em(5.0))
-                        .text_size(size)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child(render_inline(
+                        .child(render_inline_sized(
                             theme,
                             inline,
                             theme.text,
                             SharedString::from(format!("hd-{block_uid}-{idx}")),
+                            size_em,
+                            lh_em,
                         ))
                         .into_any_element()
                 }
@@ -1227,14 +1409,34 @@ pub fn render_markdown(
                     ordered,
                     index,
                     indent,
+                    checked,
                     inline,
                 } => {
-                    let bullet = if *ordered {
-                        format!("{index}.")
-                    } else if *indent > 0 {
-                        "◦".to_owned()
+                    let marker: AnyElement = if let Some(is_checked) = checked {
+                        icon(
+                            if *is_checked {
+                                "square-check"
+                            } else {
+                                "square"
+                            },
+                            13.5,
+                            if *is_checked { theme.ok } else { theme.subtle },
+                        )
                     } else {
-                        "•".to_owned()
+                        let bullet = if *ordered {
+                            format!("{index}.")
+                        } else if *indent > 0 {
+                            "◦".to_owned()
+                        } else {
+                            "•".to_owned()
+                        };
+                        div()
+                            .text_size(em(13.5))
+                            .line_height(em(22.5))
+                            .text_color(theme.subtle)
+                            .flex_shrink_0()
+                            .child(SharedString::from(bullet))
+                            .into_any_element()
                     };
                     div()
                         .w_full()
@@ -1244,11 +1446,8 @@ pub fn render_markdown(
                         .pl(em(6.0 + (*indent as f32) * 14.0))
                         .child(
                             div()
-                                .text_size(em(13.5))
-                                .line_height(em(22.5))
-                                .text_color(theme.subtle)
-                                .flex_shrink_0()
-                                .child(SharedString::from(bullet)),
+                                .pt(if checked.is_some() { em(4.0) } else { em(0.0) })
+                                .child(marker),
                         )
                         .child(div().flex_1().min_w_0().child(render_inline(
                             theme,
@@ -1276,34 +1475,63 @@ pub fn render_block(
     lang: Lang,
     block: &Block,
     block_key: String,
-    thinking_expanded: bool,
+    expanded: bool,
     live: bool,
-    on_toggle_thinking: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     match block {
         Block::Text { text } => render_markdown(theme, lang, text, &block_key, live),
         Block::Inject { text } => div()
             .w_full()
-            .px(em(10.0))
-            .py(em(6.0))
-            .rounded(theme.radius_sm)
-            .border_1()
-            .border_color(with_alpha(theme.accent, 0.3))
-            .bg(theme.accent_soft)
-            .text_size(em(12.0))
-            .text_color(theme.text)
-            .child(SharedString::from(text.clone()))
+            .flex()
+            .justify_end()
+            .child(
+                div()
+                    .max_w(em(680.0))
+                    .px(em(12.0))
+                    .py(em(7.0))
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(with_alpha(theme.accent, 0.35))
+                    .bg(theme.accent_soft)
+                    .flex()
+                    .flex_col()
+                    .gap(em(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(5.0))
+                            .text_size(em(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.accent)
+                            .child(icon("send", 10.5, theme.accent))
+                            .child(tr(lang, "Direkt")),
+                    )
+                    .child(
+                        div()
+                            .text_size(em(13.0))
+                            .line_height(em(20.0))
+                            .text_color(theme.text)
+                            .child(SharedString::from(text.clone())),
+                    ),
+            )
             .into_any_element(),
         Block::Thinking { text } => {
             let toggle_id = SharedString::from(format!("think-{block_key}"));
             let char_count = text.chars().count();
+            let is_open = expanded || live;
             div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .rounded(theme.radius)
                 .border_1()
-                .border_color(with_alpha(theme.border, 0.8))
+                .border_color(if live {
+                    with_alpha(theme.accent, 0.35)
+                } else {
+                    with_alpha(theme.border, 0.8)
+                })
                 .bg(with_alpha(theme.surface, 0.50))
                 .overflow_hidden()
                 .child(
@@ -1317,14 +1545,28 @@ pub fn render_block(
                         .py(em(8.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(with_alpha(theme.hover, 0.5)))
-                        .on_click(move |_ev, win, cx| on_toggle_thinking(win, cx))
-                        .child(icon("brain", 14.0, theme.subtle))
-                        .child(
+                        .on_click(move |_ev, win, cx| on_toggle(win, cx))
+                        .child(icon(
+                            "brain",
+                            14.0,
+                            if live { theme.accent } else { theme.subtle },
+                        ))
+                        .child(if live {
+                            pulsing_text(
+                                SharedString::from(format!("think-lbl-{block_key}")),
+                                div()
+                                    .text_size(em(12.5))
+                                    .text_color(theme.muted)
+                                    .child(tr(lang, "Denkt nach …")),
+                            )
+                            .into_any_element()
+                        } else {
                             div()
                                 .text_size(em(12.5))
                                 .text_color(theme.subtle)
-                                .child(tr(lang, "Gedankengang")),
-                        )
+                                .child(tr(lang, "Gedankengang"))
+                                .into_any_element()
+                        })
                         .when(char_count > 0, |d| {
                             d.child(
                                 div()
@@ -1334,7 +1576,7 @@ pub fn render_block(
                             )
                         })
                         .child(icon(
-                            if thinking_expanded {
+                            if is_open {
                                 "chevron-down"
                             } else {
                                 "chevron-right"
@@ -1343,10 +1585,13 @@ pub fn render_block(
                             theme.subtle,
                         )),
                 )
-                .when(thinking_expanded, |d| {
+                .when(is_open && !text.is_empty(), |d| {
                     d.child(
                         div()
+                            .id(SharedString::from(format!("think-body-{block_key}")))
                             .w_full()
+                            .max_h(em(200.0))
+                            .overflow_y_scroll()
                             .px(em(12.0))
                             .py(em(9.0))
                             .border_t_1()
@@ -1362,18 +1607,22 @@ pub fn render_block(
         Block::Tool {
             name,
             input,
+            output,
             running,
             is_error,
             ..
         } => {
-            // Historical (non-live) messages can never be running; prevent stale flags from
-            // keeping a 30 FPS spinner running forever on idle chats.
             let is_running = live && running.unwrap_or(false);
             let failed = is_error.unwrap_or(false);
             let agent_pill = format_inline_agent_pill(name, input);
-            if !live && !is_running && agent_pill.is_none() {
-                return div().into_any_element();
-            }
+            let kind = classify_tool_kind(name);
+            let kind_ico = match kind {
+                LiveActivityKind::Command => "terminal",
+                LiveActivityKind::Search => "search",
+                LiveActivityKind::Edit => "file-pen",
+                LiveActivityKind::Read => "file-text",
+                _ => "wrench",
+            };
             let tone = if is_running {
                 theme.accent
             } else if failed {
@@ -1384,75 +1633,134 @@ pub fn render_block(
                 theme.ok
             };
             let (pill_icon, label, subtitle) = match agent_pill {
-                Some((ico, lbl, sub)) => (Some(ico), lbl, sub),
-                None => (None, name.clone(), None),
+                Some((ico, lbl, sub)) => (ico, lbl, sub),
+                None => {
+                    let sum = summarize_tool_input(name, input);
+                    let sub = (sum != *name).then_some(sum);
+                    (kind_ico, name.clone(), sub)
+                }
             };
+            let has_details = !input.is_null() || output.as_deref().is_some_and(|s| !s.is_empty());
+            let toggle_id = SharedString::from(format!("tool-card-{block_key}"));
+
             div()
+                .w_full()
                 .flex()
-                .items_center()
-                .gap(em(7.0))
-                .px(em(10.0))
-                .py(em(5.0))
+                .flex_col()
                 .rounded(theme.radius_sm)
-                .bg(if pill_icon.is_some() {
-                    with_alpha(theme.surface, 0.85)
-                } else {
-                    with_alpha(theme.surface, 0.6)
-                })
+                .bg(with_alpha(theme.surface, 0.65))
                 .border_1()
                 .border_color(if is_running {
-                    with_alpha(theme.accent, 0.4)
+                    with_alpha(theme.accent, 0.42)
+                } else if failed {
+                    with_alpha(theme.bad, 0.35)
                 } else {
                     theme.border
                 })
-                .child(if is_running {
-                    spinning_icon(
-                        SharedString::from(format!("tool-spin-{block_key}")),
-                        "loader-circle",
-                        13.0,
-                        tone,
-                    )
-                    .into_any_element()
-                } else if let Some(ico) = pill_icon {
-                    icon(ico, 13.0, if failed { theme.bad } else { theme.accent })
-                } else {
-                    icon(
-                        if failed {
-                            "circle-alert"
-                        } else {
-                            "circle-check"
-                        },
-                        13.0,
-                        tone,
-                    )
-                })
+                .overflow_hidden()
                 .child(
                     div()
-                        .font_family(if pill_icon.is_some() {
-                            "Inter"
-                        } else {
-                            "JetBrains Mono"
+                        .id(toggle_id)
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(em(7.0))
+                        .px(em(10.0))
+                        .py(em(5.5))
+                        .when(has_details, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(with_alpha(theme.hover, 0.55)))
+                                .on_click(move |_ev, win, cx| on_toggle(win, cx))
                         })
-                        .text_size(em(12.0))
-                        .font_weight(if pill_icon.is_some() {
-                            FontWeight::MEDIUM
+                        .child(if is_running {
+                            spinning_icon(
+                                SharedString::from(format!("tool-spin-{block_key}")),
+                                "loader-circle",
+                                13.0,
+                                tone,
+                            )
+                            .into_any_element()
                         } else {
-                            FontWeight::NORMAL
+                            icon(if failed { "circle-alert" } else { pill_icon }, 13.0, tone)
                         })
-                        .text_color(if pill_icon.is_some() {
-                            theme.text
-                        } else {
-                            theme.muted
+                        .child(
+                            div()
+                                .font_family("JetBrains Mono")
+                                .text_size(em(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .flex_shrink_0()
+                                .child(SharedString::from(label)),
+                        )
+                        .when_some(subtitle, |row, sub| {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(em(11.0))
+                                    .text_color(theme.subtle)
+                                    .truncate()
+                                    .child(SharedString::from(sub)),
+                            )
                         })
-                        .child(SharedString::from(label)),
+                        .when(has_details, |row| {
+                            row.child(icon(
+                                if expanded {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                11.5,
+                                theme.subtle,
+                            ))
+                        }),
                 )
-                .when_some(subtitle, |row, sub| {
-                    row.child(
+                .when(expanded && has_details, |col| {
+                    let input_pretty = (!input.is_null())
+                        .then(|| serde_json::to_string_pretty(input).unwrap_or_default())
+                        .filter(|s| !s.is_empty());
+                    col.child(
                         div()
-                            .text_size(em(11.0))
-                            .text_color(theme.subtle)
-                            .truncate()
-                            .child(SharedString::from(sub)),
+                            .id(SharedString::from(format!("tool-detail-{block_key}")))
+                            .w_full()
+                            .max_h(em(240.0))
+                            .overflow_y_scroll()
+                            .border_t_1()
+                            .border_color(with_alpha(theme.border, 0.7))
+                            .bg(with_alpha(theme.base, 0.35))
+                            .p(em(10.0))
+                            .flex()
+                            .flex_col()
+                            .gap(em(8.0))
+                            .when_some(input_pretty, |d, inp| {
+                                d.child(
+                                    div()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(11.0))
+                                        .line_height(em(16.5))
+                                        .text_color(theme.muted)
+                                        .child(SharedString::from(inp)),
+                                )
+                            })
+                            .when_some(
+                                output
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned),
+                                |d, out| {
+                                    d.child(
+                                        div()
+                                            .pt(em(6.0))
+                                            .border_t_1()
+                                            .border_color(with_alpha(theme.border, 0.5))
+                                            .font_family("JetBrains Mono")
+                                            .text_size(em(11.0))
+                                            .line_height(em(16.5))
+                                            .text_color(if failed { theme.bad } else { theme.text })
+                                            .child(SharedString::from(out)),
+                                    )
+                                },
+                            ),
                     )
                 })
                 .into_any_element()
@@ -1486,12 +1794,12 @@ pub fn render_block(
                             .child(SharedString::from(format!("{label_prefix}: {path}"))),
                     )
                 })
-                .when_some(engine.clone(), |d, eng| {
+                .when_some(engine.as_deref(), |d, eng| {
                     d.child(
                         div()
                             .text_size(em(10.5))
                             .text_color(theme.subtle)
-                            .child(SharedString::from(eng)),
+                            .child(SharedString::from(image_engine_label(eng).to_owned())),
                     )
                 })
                 .into_any_element()
@@ -1610,12 +1918,21 @@ pub fn render_compaction(theme: &Theme, lang: Lang, info: &CompactionInfo) -> An
     badge(theme, text, theme.accent, theme.accent_soft).into_any_element()
 }
 
-pub fn render_usage_footer(theme: &Theme, usage: &MessageUsage) -> AnyElement {
+pub fn render_usage_footer(
+    theme: &Theme,
+    usage: &MessageUsage,
+    model: Option<&str>,
+    provider: &str,
+) -> Option<AnyElement> {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(in_t) = usage.input_tokens {
+    if let Some(in_t) = usage.input_tokens
+        && in_t > 0
+    {
         parts.push(format!("↑ {}", fmt_tokens(in_t)));
     }
-    if let Some(out_t) = usage.output_tokens {
+    if let Some(out_t) = usage.output_tokens
+        && out_t > 0
+    {
         parts.push(format!("↓ {}", fmt_tokens(out_t)));
     }
     if let Some(cached) = usage.cached_tokens
@@ -1623,9 +1940,11 @@ pub fn render_usage_footer(theme: &Theme, usage: &MessageUsage) -> AnyElement {
     {
         parts.push(format!("Cache {}", fmt_tokens(cached)));
     }
-    if let Some(cost) = usage.cost_usd
-        && cost > 0.0
-    {
+    let est_cost = usage.cost_usd.filter(|c| *c > 0.0).or_else(|| {
+        let computed = api_cost_usd(usage, model, provider);
+        (computed > 0.0005).then_some(computed)
+    });
+    if let Some(cost) = est_cost {
         parts.push(format!("≈ ${cost:.3}"));
     }
     if let Some(ms) = usage.duration_ms
@@ -1638,23 +1957,31 @@ pub fn render_usage_footer(theme: &Theme, usage: &MessageUsage) -> AnyElement {
     {
         parts.push(format!("{turns}×"));
     }
-    div()
-        .pt(em(2.0))
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(em(12.0))
-        .text_size(em(11.0))
-        .text_color(theme.subtle)
-        .children(
-            parts
-                .into_iter()
-                .map(|p| div().child(SharedString::from(p))),
-        )
-        .into_any_element()
+    if parts.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .pt(em(2.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(em(12.0))
+            .text_size(em(11.0))
+            .text_color(theme.subtle)
+            .children(
+                parts
+                    .into_iter()
+                    .map(|p| div().child(SharedString::from(p))),
+            )
+            .into_any_element(),
+    )
 }
 
 pub fn fmt_tokens(count: u64) -> String {
+    if count >= 1_000_000_000 {
+        return format!("{:.1}B", count as f64 / 1_000_000_000.0);
+    }
     if count >= 1_000_000 {
         return format!("{:.1}M", count as f64 / 1_000_000.0);
     }
@@ -1712,5 +2039,45 @@ mod tests {
         let (prefix2, tail2) = split_stable_markdown_prefix(open_fence);
         assert_eq!(prefix2, "Absatz 1.\n\n");
         assert!(tail2.starts_with("```rust"));
+    }
+
+    #[test]
+    fn handles_gfm_tasks_tilde_fences_escaped_pipes_and_rust_lifetimes() {
+        let md = "- [ ] Todo\n- [x] Done\n\n| Col | Val |\n|---|---|\n| a\\|b | ok |\n\n~~~rust\nfn foo<'a>(s: &'static str) -> &'a str { let c = 'x'; s }\n~~~";
+        let nodes = parse_markdown(md);
+        assert!(matches!(
+            nodes[0],
+            MdNode::ListItem {
+                checked: Some(false),
+                ..
+            }
+        ));
+        assert!(matches!(
+            nodes[1],
+            MdNode::ListItem {
+                checked: Some(true),
+                ..
+            }
+        ));
+        if let MdNode::Table { rows, .. } = &nodes[2] {
+            assert_eq!(rows[0][0].text.as_ref(), "a|b");
+        } else {
+            panic!("expected table");
+        }
+        if let MdNode::CodeBlock {
+            lang, code, tokens, ..
+        } = &nodes[3]
+        {
+            assert_eq!(lang, "rust");
+            // Lifetimes `'a` and `'static` must NOT turn the rest of the line into a string token!
+            let string_tokens: Vec<&str> = tokens
+                .iter()
+                .filter(|t| t.kind == CodeTokenKind::String)
+                .map(|t| &code[t.range.clone()])
+                .collect();
+            assert_eq!(string_tokens, vec!["'x'"]);
+        } else {
+            panic!("expected tilde code block");
+        }
     }
 }

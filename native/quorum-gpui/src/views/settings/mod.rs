@@ -1,4 +1,7 @@
 mod general;
+mod provider_api_acp;
+mod provider_local_ollama;
+mod provider_sandbox;
 mod providers;
 mod remote_updates;
 mod terminal;
@@ -29,59 +32,76 @@ const SETTINGS_INDEX: &[SearchEntry] = &[
     SearchEntry {
         tab: SettingsTab::General,
         title: "Darstellung",
-        keywords: "theme dunkel hell sprache language akzentfarbe farbe design",
+        keywords: "theme dark light dunkel hell sprache language accent akzentfarbe farbe design appearance",
     },
     SearchEntry {
         tab: SettingsTab::General,
         title: "Leistung & Grafik",
-        keywords: "hardwarebeschleunigung gpu vulkan grafik performance rendering",
+        keywords: "hardwarebeschleunigung hardware acceleration gpu vulkan grafik performance rendering",
     },
     SearchEntry {
         tab: SettingsTab::General,
-        title: "Workspace",
-        keywords: "projektordner ordner seitenleiste sidebar anheften",
+        title: "Workspace & Ausgeblendete Projekte",
+        keywords: "projektordner folder workspace seitenleiste sidebar pin hidden projects ausgeblendete hotkey quick",
     },
     SearchEntry {
         tab: SettingsTab::General,
         title: "Tastenkürzel",
-        keywords: "shortcuts tasten kürzel keyboard strg",
+        keywords: "shortcuts tasten kürzel keyboard hotkeys strg ctrl",
     },
     SearchEntry {
         tab: SettingsTab::Chat,
         title: "Globaler System-Prompt",
-        keywords: "overall global system prompt anweisungen instructions regeln alle chats",
+        keywords: "overall global system prompt anweisungen instructions rules regeln alle chats",
     },
     SearchEntry {
         tab: SettingsTab::Chat,
-        title: "Neue Chats & Modellauswahl",
-        keywords: "ältere modelle nutzung chatbox letzter chat import",
+        title: "Kompaktierung & Fallbacks",
+        keywords: "compaction kompaktierung auto compact token threshold fallback limit standard provider",
+    },
+    SearchEntry {
+        tab: SettingsTab::Chat,
+        title: "Neue Chats & Import",
+        keywords: "ältere older legacy modelle nutzung usage composer letzter chat remember import",
     },
     SearchEntry {
         tab: SettingsTab::Providers,
-        title: "Anbieter & Standardwerte",
-        keywords: "cli claude codex antigravity kimi opencode ollama api sortieren deaktivieren system prompt modell effort modus binary pfad argumente",
+        title: "Anbieter, API, ACP, Ollama & Sandbox",
+        keywords: "cli claude codex antigravity kimi opencode ollama local llama api acp sandbox install custom models hide sortieren deaktivieren system prompt modell effort modus binary pfad argumente",
     },
     SearchEntry {
         tab: SettingsTab::Terminal,
         title: "Terminal & Shell",
-        keywords: "bash zsh fish shell pfad schriftgröße font",
+        keywords: "bash zsh fish shell pfad schriftgröße font nerd scrollback cursor theme",
     },
     SearchEntry {
         tab: SettingsTab::Remote,
         title: "Quorum Remote",
-        keywords: "remote android handy mobile lan ip relay code passwort argon2",
+        keywords: "remote android handy mobile lan ip relay code passwort password argon2 devices",
     },
     SearchEntry {
         tab: SettingsTab::Usage,
         title: "Nutzung & Kontingente",
-        keywords: "token kosten verbrauch limits statistik kimi claude codex",
+        keywords: "token kosten cost verbrauch usage limits statistik kimi claude codex credits",
     },
     SearchEntry {
         tab: SettingsTab::Updates,
         title: "Software-Updates",
-        keywords: "update version kanal release beta dev sha256",
+        keywords: "update version kanal channel release beta dev sha256 notes",
     },
 ];
+
+fn settings_tab_label(tab: SettingsTab, lang: crate::i18n::Lang) -> &'static str {
+    match tab {
+        SettingsTab::General => tr(lang, "Allgemein"),
+        SettingsTab::Chat => "Chat",
+        SettingsTab::Providers => tr(lang, "Anbieter"),
+        SettingsTab::Terminal => tr(lang, "Terminal"),
+        SettingsTab::Remote => "Remote",
+        SettingsTab::Usage => tr(lang, "Nutzung"),
+        SettingsTab::Updates => tr(lang, "Updates"),
+    }
+}
 
 pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let Some(active_tab) = app.store.settings_tab else {
@@ -245,9 +265,23 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                     ))
                                                     .child(
                                                         div()
-                                                            .text_size(em(12.0))
-                                                            .text_color(theme.text)
-                                                            .child(hit.title),
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap(em(1.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(em(12.0))
+                                                                    .text_color(theme.text)
+                                                                    .child(hit.title),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(em(10.0))
+                                                                    .text_color(theme.subtle)
+                                                                    .child(settings_tab_label(
+                                                                        target_tab, lang,
+                                                                    )),
+                                                            ),
                                                     )
                                             }),
                                         )
@@ -354,7 +388,7 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                     .text_color(theme.subtle)
                                     .child(SharedString::from(format!(
                                         "Quorum v{}",
-                                        env!("CARGO_PKG_VERSION")
+                                        app.store.updater.current_version
                                     ))),
                             ),
                     )

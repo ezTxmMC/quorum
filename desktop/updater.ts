@@ -43,6 +43,7 @@ interface GithubRelease {
   body?: string;
   draft?: boolean;
   prerelease?: boolean;
+  published_at?: string;
   assets?: GithubReleaseAsset[];
 }
 
@@ -56,6 +57,7 @@ interface PendingRelease {
   version: string;
   notes: string;
   htmlUrl: string;
+  publishedAt?: string;
   asset?: GithubReleaseAsset;
   remoteSha256?: string;
   downloadedPath?: string;
@@ -412,10 +414,18 @@ setsid "$app" >/dev/null 2>&1 &
         version,
         notes,
         htmlUrl: chosen.release.html_url,
+        publishedAt: chosen.release.published_at,
         asset: chosen.asset,
         remoteSha256,
       };
-      const payload = { status: 'available', latestVersion: version, notes };
+      const payload = {
+        status: 'available',
+        latestVersion: version,
+        tag: chosen.release.tag_name,
+        assetSize: chosen.asset?.size ?? 0,
+        publishedAt: chosen.release.published_at ?? null,
+        notes,
+      };
       emit('update:status', payload);
       return payload;
     },
@@ -447,6 +457,8 @@ setsid "$app" >/dev/null 2>&1 &
       const hash = createHash('sha256');
       let received = 0;
       let lastPercent = -1;
+      let lastEmitAt = 0;
+      const startedAt = Date.now();
       const reader = res.body.getReader();
       const out = createWriteStream(tempDest, { highWaterMark: 1024 * 1024 });
       const stream = new Readable({
@@ -461,9 +473,18 @@ setsid "$app" >/dev/null 2>&1 &
           received += buf.byteLength;
           if (total > 0) {
             const pct = Math.min(100, Math.round((received / total) * 100));
-            if (pct !== lastPercent) {
+            const now = Date.now();
+            if (pct !== lastPercent || now - lastEmitAt >= 250) {
               lastPercent = pct;
-              emit('updater:progress', { percent: pct });
+              lastEmitAt = now;
+              const elapsedSecs = Math.max(0.1, (now - startedAt) / 1000);
+              const bytesPerSecond = Math.round(received / elapsedSecs);
+              emit('updater:progress', {
+                percent: pct,
+                transferred: received,
+                total,
+                bytesPerSecond,
+              });
             }
           }
           this.push(buf);

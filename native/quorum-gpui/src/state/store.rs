@@ -1,11 +1,16 @@
 use crate::state::backend::IncrementalSaveSnapshot;
 use crate::state::catalog::{
-    default_options_for_provider, default_visible_model, enabled_providers,
+    default_options_for_provider, default_visible_model, enabled_providers, is_provider_enabled,
+    ordered_providers,
+};
+use crate::state::context::{
+    HANDOFF_BUDGET, build_handoff, cap_tool_output, cap_tool_value, effective_chat_mode,
+    is_text_only_provider, message_plain_text, missed_messages, mode_options,
 };
 use crate::state::models::{
-    Block, ChatSession, CliUsage, FsEntry, ImportEntry, Message, MessageUsage, PersistedData,
-    ProviderOptions, ProviderStatus, QueuedMessage, RemoteHostStatus, SharedSession, ShellInfo,
-    ThreeDProjectInfo, UsageReport, WorkflowDef,
+    Block, ChatSession, CliUsage, FsEntry, ImportEntry, InlineAttachment, Message, MessageFile,
+    MessageUsage, ModeSetting, PersistedData, ProviderOptions, ProviderStatus, QueuedMessage,
+    RemoteHostStatus, SharedSession, ShellInfo, ThreeDProjectInfo, UsageReport, WorkflowDef,
 };
 use crate::ui::ansi::AnsiTerminalBuffer;
 use serde_json::{Value, json};
@@ -14,6 +19,34 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+#[derive(Clone, Debug)]
+pub struct ChatBanner {
+    pub kind: String,
+    pub text: String,
+    pub undo_compact: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct CompactUndoState {
+    pub messages: Vec<Message>,
+    pub provider_sessions: HashMap<String, String>,
+    pub summary_id: String,
+    pub kept: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SendRequestOptions {
+    pub visible_text: String,
+    pub prompt_text: String,
+    pub images: Vec<String>,
+    pub attachments: Vec<InlineAttachment>,
+    pub files: Vec<MessageFile>,
+    pub review: Option<Value>,
+    pub continue_last: bool,
+    pub fork: bool,
+    pub lang_en: bool,
+}
 
 type CachedAgentsEntry = (String, u64, usize, Arc<quorum_core::agents::AgentsSummary>);
 
@@ -50,6 +83,7 @@ pub struct ActiveRun {
     pub run_id: String,
     pub session_id: String,
     pub message_id: String,
+    pub provider: String,
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +94,7 @@ pub struct TerminalTab {
     pub buffer: AnsiTerminalBuffer,
     pub exited: bool,
     pub exit_code: Option<i32>,
+    pub pipe_mode: bool,
 }
 
 impl TerminalTab {
@@ -71,6 +106,7 @@ impl TerminalTab {
             buffer: AnsiTerminalBuffer::new(110, 16, scrollback),
             exited: false,
             exit_code: None,
+            pipe_mode: false,
         }
     }
 }
@@ -117,7 +153,13 @@ pub struct UpdaterViewState {
     pub current_version: String,
     pub channel: String,
     pub latest_version: Option<String>,
+    pub tag: Option<String>,
+    pub asset_size: Option<u64>,
+    pub published_at: Option<String>,
     pub progress: Option<f32>,
+    pub transferred: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub bytes_per_second: Option<u64>,
     pub notes: Option<String>,
     pub last_checked_at: Option<u64>,
     pub error: Option<String>,
@@ -132,10 +174,17 @@ pub enum ToastTone {
 }
 
 #[derive(Clone, Debug)]
+pub enum ToastUndoAction {
+    DeleteChat,
+    CompactChat(String),
+}
+
+#[derive(Clone, Debug)]
 pub struct ToastState {
     pub message: String,
     pub tone: ToastTone,
     pub undo_label: Option<String>,
+    pub undo_action: Option<ToastUndoAction>,
 }
 
 const MAX_FILES_CACHE_DIRS: usize = 24;
@@ -170,6 +219,10 @@ pub struct AppStore {
     pub git_changes: GitChangeState,
     pub collapsed_groups: HashSet<String>,
     pub expanded_thinking: HashSet<String>,
+    pub expanded_tools: HashSet<String>,
+    pub banners: HashMap<String, ChatBanner>,
+    pub compacting: HashSet<String>,
+    pub compact_undo: HashMap<String, CompactUndoState>,
     pub toast: Option<ToastState>,
     pub dirty_profile: bool,
     pub dirty_since: Option<Instant>,
@@ -188,13 +241,25 @@ pub struct AppStore {
 
 impl AppStore {
     pub fn new(mut data: PersistedData) -> Self {
+        migrate_loaded_data(&mut data);
         if data.settings.default_cwd.is_empty()
             && let Some(home) = std::env::var_os("HOME")
         {
             data.settings.default_cwd = home.to_string_lossy().into_owned();
         }
         let first_id = data.sessions.first().map(|s| s.id.clone());
-        let open_tabs = first_id.iter().cloned().collect();
+        let mut open_tabs: Vec<String> = data
+            .settings
+            .open_tabs
+            .iter()
+            .filter(|id| data.sessions.iter().any(|s| &s.id == *id))
+            .cloned()
+            .collect();
+        if open_tabs.is_empty()
+            && let Some(id) = first_id.clone()
+        {
+            open_tabs.push(id);
+        }
         Self {
             updater: UpdaterViewState {
                 status: "idle".to_owned(),
@@ -234,6 +299,10 @@ impl AppStore {
             git_changes: GitChangeState::default(),
             collapsed_groups: HashSet::new(),
             expanded_thinking: HashSet::new(),
+            expanded_tools: HashSet::new(),
+            banners: HashMap::new(),
+            compacting: HashSet::new(),
+            compact_undo: HashMap::new(),
             toast: None,
             dirty_profile: false,
             dirty_since: None,
@@ -410,39 +479,306 @@ impl AppStore {
         self.create_session_with_tab(cwd, provider, false)
     }
 
+    pub fn remember_choice(&mut self, session_id: &str) {
+        let Some(s) = self.data.sessions.iter().find(|x| x.id == session_id) else {
+            return;
+        };
+        if effective_chat_mode(&s.options) == "model" {
+            return;
+        }
+        let next = ModeSetting {
+            provider: s.provider.clone(),
+            options: s.options.clone(),
+        };
+        self.data.settings.last_chat = Some(next);
+        self.mark_settings_dirty();
+    }
+
+    pub fn add_project(&mut self, cwd: &str) {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !self.data.projects.iter().any(|p| p == trimmed) {
+            self.data.projects.push(trimmed.to_owned());
+        }
+        self.data.hidden.retain(|h| h != trimmed);
+        self.data.recent_projects.retain(|p| p != trimmed);
+        self.data.recent_projects.insert(0, trimmed.to_owned());
+        self.data.recent_projects.truncate(12);
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.mark_dirty();
+    }
+
+    pub fn remove_project(&mut self, cwd: &str) {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.data.projects.retain(|p| p != trimmed);
+        if !self.data.hidden.iter().any(|h| h == trimmed) {
+            self.data.hidden.push(trimmed.to_owned());
+        }
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.mark_dirty();
+    }
+
+    pub fn restore_project(&mut self, cwd: &str) {
+        self.add_project(cwd);
+    }
+
+    pub fn move_project(&mut self, from: &str, to: &str) {
+        let target = to.trim();
+        if target.is_empty() || from == target {
+            return;
+        }
+        self.data.projects.retain(|p| p != from);
+        if !self.data.projects.iter().any(|p| p == target) {
+            self.data.projects.push(target.to_owned());
+        }
+        self.data.hidden.retain(|h| h != target);
+        self.data
+            .recent_projects
+            .retain(|p| p != from && p != target);
+        self.data.recent_projects.insert(0, target.to_owned());
+        self.data.recent_projects.truncate(12);
+        let mut changed_ids = Vec::new();
+        for sess in &mut self.data.sessions {
+            if sess.cwd == from {
+                sess.cwd = target.to_owned();
+                sess.provider_sessions.clear();
+                sess.updated_at = now_ms();
+                changed_ids.push(sess.id.clone());
+            }
+        }
+        for id in changed_ids {
+            self.dirty_session_ids.insert(id);
+        }
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.mark_dirty();
+    }
+
+    pub fn move_session(&mut self, session_id: &str, to: &str) -> bool {
+        let target = to.trim();
+        if target.is_empty() {
+            return false;
+        }
+        self.add_project(target);
+        let Some(sess) = self.data.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return false;
+        };
+        if sess.cwd == target {
+            return false;
+        }
+        sess.cwd = target.to_owned();
+        sess.provider_sessions.clear();
+        sess.updated_at = now_ms();
+        self.mark_session_dirty(session_id);
+        true
+    }
+
+    pub fn apply_inbox_entry(&mut self, entry: &Value) -> bool {
+        if entry["v"].as_u64() != Some(1) {
+            return false;
+        }
+        let Some(chat) = entry.get("chat").and_then(Value::as_object) else {
+            return false;
+        };
+        let Some(chat_id) = chat
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        let Some(raw_msgs) = entry.get("messages").and_then(Value::as_array) else {
+            return false;
+        };
+        let incoming: Vec<Message> = raw_msgs
+            .iter()
+            .filter_map(|m| serde_json::from_value::<Message>(m.clone()).ok())
+            .collect();
+        let cwd = chat
+            .get("cwd")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if !cwd.is_empty() {
+            self.add_project(&cwd);
+        }
+        let created_at = chat
+            .get("createdAt")
+            .and_then(json_u64)
+            .unwrap_or_else(now_ms);
+        let latest = incoming
+            .iter()
+            .map(|m| m.created_at)
+            .max()
+            .unwrap_or(created_at)
+            .max(created_at);
+        let incoming_ps: HashMap<String, String> = chat
+            .get("providerSessions")
+            .and_then(Value::as_object)
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(existing) = self.data.sessions.iter_mut().find(|s| s.id == chat_id) {
+            let have: HashSet<String> = existing.messages.iter().map(|m| m.id.clone()).collect();
+            let mut changed = false;
+            for msg in incoming {
+                if !have.contains(&msg.id) {
+                    existing.messages.push(msg);
+                    changed = true;
+                }
+            }
+            for (k, v) in incoming_ps {
+                if existing.provider_sessions.get(&k) != Some(&v) {
+                    existing.provider_sessions.insert(k, v);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return false;
+            }
+            existing.updated_at = existing.updated_at.max(latest);
+            existing.deferred_message_count = existing.messages.len();
+            self.mark_session_dirty(chat_id);
+            return true;
+        }
+
+        let title = chat
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Neuer Chat")
+            .to_owned();
+        let provider = chat
+            .get("provider")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("claude")
+            .to_owned();
+        let options = chat
+            .get("options")
+            .and_then(|v| serde_json::from_value::<ProviderOptions>(v.clone()).ok())
+            .unwrap_or_else(|| default_options_for_provider(&provider));
+        let session = ChatSession {
+            id: chat_id.to_owned(),
+            title,
+            cwd,
+            provider,
+            options,
+            pinned: Some(false),
+            goal: None,
+            fallbacks: None,
+            limit: None,
+            mode_settings: HashMap::new(),
+            model_project_id: None,
+            provider_sessions: incoming_ps,
+            messages: incoming,
+            created_at,
+            updated_at: latest,
+            extra: HashMap::new(),
+            messages_deferred: false,
+            deferred_message_count: 0,
+        };
+        let sid = session.id.clone();
+        self.data.sessions.insert(0, SharedSession::new(session));
+        self.mark_session_dirty(&sid);
+        true
+    }
+
+    pub fn set_banner(&mut self, session_id: &str, banner: Option<ChatBanner>) {
+        match banner {
+            Some(b) => {
+                self.banners.insert(session_id.to_owned(), b);
+            }
+            None => {
+                self.banners.remove(session_id);
+            }
+        }
+        self.remote_rev = self.remote_rev.wrapping_add(1);
+    }
+
     pub fn create_session_with_tab(
         &mut self,
         cwd: Option<String>,
         provider: Option<String>,
         open_new_tab: bool,
     ) -> String {
+        self.create_session_custom(cwd, provider, None, open_new_tab)
+    }
+
+    pub fn create_session_custom(
+        &mut self,
+        cwd: Option<String>,
+        provider: Option<String>,
+        explicit_options: Option<ProviderOptions>,
+        open_new_tab: bool,
+    ) -> String {
         let enabled = enabled_providers(
             &self.data.settings.provider_order,
             &self.data.settings.disabled_providers,
         );
+        let remember_last = self.data.settings.remember_last_chat.unwrap_or(true);
+        let last_choice = if remember_last {
+            self.data.settings.last_chat.clone()
+        } else {
+            None
+        };
+        let pick_enabled = |cand: Option<&str>| -> Option<String> {
+            let p = cand?;
+            is_provider_enabled(p, &self.data.settings.disabled_providers).then(|| p.to_owned())
+        };
         let chosen_provider = provider
+            .clone()
+            .or_else(|| pick_enabled(last_choice.as_ref().map(|l| l.provider.as_str())))
+            .or_else(|| pick_enabled(Some(self.data.settings.default_provider.as_str())))
+            .or_else(|| enabled.first().map(|p| (*p).to_owned()))
             .or_else(|| {
-                if enabled
-                    .iter()
-                    .any(|&p| p == self.data.settings.default_provider)
-                {
-                    Some(self.data.settings.default_provider.clone())
-                } else {
-                    enabled.first().map(|p| (*p).to_owned())
-                }
+                ordered_providers(&self.data.settings.provider_order)
+                    .first()
+                    .map(|p| (*p).to_owned())
             })
             .unwrap_or_else(|| "claude".to_owned());
 
-        let mut options = self
-            .data
-            .settings
-            .provider_defaults
-            .get(&chosen_provider)
-            .cloned()
-            .unwrap_or_else(|| default_options_for_provider(&chosen_provider));
-        // Provider system prompt stays live in settings.provider_defaults and layers at send time.
-        options.system_prompt = None;
-        if options.model.is_none() {
+        let mut options = if let Some(opts) = explicit_options {
+            opts
+        } else if provider.is_none()
+            && let Some(ref last) = last_choice
+            && last.provider == chosen_provider
+        {
+            let mut carried = last.options.clone();
+            carried.system_prompt = None;
+            carried
+        } else {
+            let mut base = self
+                .data
+                .settings
+                .provider_defaults
+                .get(&chosen_provider)
+                .cloned()
+                .unwrap_or_else(|| default_options_for_provider(&chosen_provider));
+            if provider.is_none()
+                && let Some(ref last) = last_choice
+            {
+                let last_mode = effective_chat_mode(&last.options);
+                base.chat_mode = Some(if last_mode == "image" {
+                    "text".to_owned()
+                } else {
+                    last_mode.to_owned()
+                });
+            }
+            base.system_prompt = None;
+            base
+        };
+
+        if effective_chat_mode(&options) != "image" && options.model.is_none() {
             options.model = default_visible_model(
                 &chosen_provider,
                 &self.statuses,
@@ -476,6 +812,10 @@ impl AppStore {
             options,
             pinned: Some(false),
             goal: None,
+            fallbacks: None,
+            limit: None,
+            mode_settings: HashMap::new(),
+            model_project_id: None,
             provider_sessions: HashMap::new(),
             messages: Vec::new(),
             created_at: now,
@@ -494,31 +834,44 @@ impl AppStore {
         let previous = self.active_session_id.clone();
         self.active_session_id = Some(session_id.to_owned());
         self.route = Route::Chat;
-        if self.open_tabs.iter().any(|t| t == session_id) {
-            return;
+        if !self.open_tabs.iter().any(|t| t == session_id) {
+            if self.open_tabs.is_empty() {
+                self.open_tabs.push(session_id.to_owned());
+            } else if open_new_tab {
+                let insert_at = previous
+                    .as_deref()
+                    .and_then(|p| self.open_tabs.iter().position(|t| t == p))
+                    .map_or(self.open_tabs.len(), |idx| idx + 1);
+                self.open_tabs.insert(insert_at, session_id.to_owned());
+            } else if let Some(prev_id) = previous
+                && let Some(slot) = self.open_tabs.iter_mut().find(|t| **t == prev_id)
+            {
+                *slot = session_id.to_owned();
+            } else {
+                self.open_tabs.push(session_id.to_owned());
+            }
         }
-        if open_new_tab || self.open_tabs.is_empty() {
-            self.open_tabs.push(session_id.to_owned());
-            return;
-        }
-        if let Some(prev_id) = previous
-            && let Some(slot) = self.open_tabs.iter_mut().find(|t| **t == prev_id)
-        {
-            *slot = session_id.to_owned();
-            return;
-        }
-        self.open_tabs.push(session_id.to_owned());
+        self.data.settings.open_tabs = self.open_tabs.clone();
     }
 
     pub fn close_tab(&mut self, session_id: &str) {
+        let closed_pos = self.open_tabs.iter().position(|t| t == session_id);
         self.open_tabs.retain(|t| t != session_id);
         if self.active_session_id.as_deref() == Some(session_id) {
-            self.active_session_id = self
-                .open_tabs
-                .last()
-                .cloned()
+            let neighbor = closed_pos
+                .and_then(|pos| {
+                    self.open_tabs
+                        .get(pos)
+                        .or_else(|| pos.checked_sub(1).and_then(|p| self.open_tabs.get(p)))
+                })
+                .cloned();
+            self.active_session_id = neighbor
+                .or_else(|| self.open_tabs.last().cloned())
                 .or_else(|| self.data.sessions.first().map(|s| s.id.clone()));
         }
+        self.data.settings.open_tabs = self.open_tabs.clone();
+        self.data.settings.last_active_chat_id = self.active_session_id.clone();
+        self.mark_dirty();
     }
 
     pub fn toggle_pin(&mut self, session_id: &str) {
@@ -547,12 +900,23 @@ impl AppStore {
     pub fn delete_session(&mut self, session_id: &str) -> Option<SharedSession> {
         let pos = self.data.sessions.iter().position(|s| s.id == session_id)?;
         let removed = self.data.sessions.remove(pos);
+        for (prov, sid) in &removed.provider_sessions {
+            let key = format!("{prov}:{sid}");
+            if !self.data.dismissed.iter().any(|d| d == &key) {
+                self.data.dismissed.push(key);
+            }
+        }
         for msg in &removed.messages {
             let prefix = format!("{}-", msg.id);
             self.expanded_thinking.retain(|k| !k.starts_with(&prefix));
+            self.expanded_tools.retain(|k| !k.starts_with(&prefix));
         }
         self.open_tabs.retain(|t| t != session_id);
+        self.data.settings.open_tabs = self.open_tabs.clone();
         self.queued.remove(session_id);
+        self.banners.remove(session_id);
+        self.compacting.remove(session_id);
+        self.compact_undo.remove(session_id);
         self.runs.retain(|_, r| r.session_id != session_id);
         if self.active_session_id.as_deref() == Some(session_id) {
             self.active_session_id = self
@@ -560,6 +924,7 @@ impl AppStore {
                 .last()
                 .cloned()
                 .or_else(|| self.data.sessions.first().map(|s| s.id.clone()));
+            self.data.settings.last_active_chat_id = self.active_session_id.clone();
         }
         self.mark_sessions_dirty();
         Some(removed)
@@ -664,6 +1029,12 @@ impl AppStore {
             let state_seq = job["state"]["sequence"].as_u64().unwrap_or(0);
             let is_terminal = matches!(status, "completed" | "failed" | "cancelled");
 
+            let job_provider = job["provider"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("claude")
+                .to_owned();
+
             let Some(sess_idx) = self.data.sessions.iter().position(|s| s.id == chat_id) else {
                 if let Some(snap_val) = job.get("snapshot").filter(|v| v.is_object())
                     && let Ok(mut restored) =
@@ -671,6 +1042,11 @@ impl AppStore {
                 {
                     restored.messages_deferred = false;
                     restored.deferred_message_count = restored.messages.len();
+                    let run_prov = if restored.provider.is_empty() {
+                        job_provider
+                    } else {
+                        restored.provider.clone()
+                    };
                     self.data.sessions.insert(0, SharedSession::new(restored));
                     self.runs.insert(
                         run_id.to_owned(),
@@ -678,6 +1054,7 @@ impl AppStore {
                             run_id: run_id.to_owned(),
                             session_id: chat_id.to_owned(),
                             message_id: message_id.to_owned(),
+                            provider: run_prov,
                         },
                     );
                     cursors.insert(run_id.to_owned(), 0);
@@ -686,22 +1063,26 @@ impl AppStore {
                 continue;
             };
 
-            // Skip deferred sessions until hydrated; if already hydrated, merge any unsaved tail
-            // messages from the job snapshot and resume from the last persisted sequence.
+            // Attach BOTH active AND unacknowledged terminal jobs even for deferred sessions so
+            // replies completed while Quorum was closed are hydrated and persisted into SQLite.
             let session = &mut self.data.sessions[sess_idx];
+            let run_prov = if session.provider.is_empty() {
+                job_provider
+            } else {
+                session.provider.clone()
+            };
             if session.messages_deferred {
-                if !is_terminal {
-                    self.runs.insert(
-                        run_id.to_owned(),
-                        ActiveRun {
-                            run_id: run_id.to_owned(),
-                            session_id: chat_id.to_owned(),
-                            message_id: message_id.to_owned(),
-                        },
-                    );
-                    cursors.insert(run_id.to_owned(), 0);
-                    changed = true;
-                }
+                self.runs.insert(
+                    run_id.to_owned(),
+                    ActiveRun {
+                        run_id: run_id.to_owned(),
+                        session_id: chat_id.to_owned(),
+                        message_id: message_id.to_owned(),
+                        provider: run_prov,
+                    },
+                );
+                cursors.insert(run_id.to_owned(), 0);
+                changed = true;
                 continue;
             }
 
@@ -754,6 +1135,7 @@ impl AppStore {
                     run_id: run_id.to_owned(),
                     session_id: chat_id.to_owned(),
                     message_id: message_id.to_owned(),
+                    provider: run_prov,
                 },
             );
             cursors.insert(run_id.to_owned(), cursor);
@@ -779,12 +1161,53 @@ impl AppStore {
         self.prepare_send_with_display(session_id, text.clone(), text, attachments)
     }
 
+    #[cfg(test)]
     pub fn prepare_send_with_display(
         &mut self,
         session_id: &str,
         visible_text: String,
         prompt_text: String,
         attachments: &[String],
+    ) -> Option<(ActiveRun, Value, Value, String)> {
+        let mut images = Vec::new();
+        let mut files = Vec::new();
+        for path in attachments {
+            if is_image_path(path) {
+                images.push(path.clone());
+            } else {
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path)
+                    .to_owned();
+                files.push(MessageFile {
+                    name,
+                    path: Some(path.clone()),
+                    text: None,
+                });
+            }
+        }
+        let lang_en = self.data.settings.language.eq_ignore_ascii_case("en");
+        self.prepare_send_extended(
+            session_id,
+            SendRequestOptions {
+                visible_text,
+                prompt_text,
+                images,
+                attachments: Vec::new(),
+                files,
+                review: None,
+                continue_last: false,
+                fork: false,
+                lang_en,
+            },
+        )
+    }
+
+    pub fn prepare_send_extended(
+        &mut self,
+        session_id: &str,
+        send: SendRequestOptions,
     ) -> Option<(ActiveRun, Value, Value, String)> {
         let now = now_ms();
         let user_msg_id = Uuid::new_v4().to_string();
@@ -793,10 +1216,14 @@ impl AppStore {
 
         let shared = self.data.sessions.iter_mut().find(|s| s.id == session_id)?;
         let session: &mut ChatSession = &mut *shared;
-        let title_seed = if !visible_text.trim().is_empty() {
-            visible_text.clone()
+        let title_seed = if !send.visible_text.trim().is_empty() {
+            send.visible_text.clone()
+        } else if let Some(first_file) = send.files.first() {
+            first_file.name.clone()
+        } else if let Some(first_att) = send.attachments.first() {
+            first_att.name.clone()
         } else {
-            attachments
+            send.images
                 .first()
                 .and_then(|p| std::path::Path::new(p).file_name())
                 .and_then(|n| n.to_str())
@@ -809,78 +1236,120 @@ impl AppStore {
             session.title = clip_title(&title_seed);
         }
 
-        let image_paths: Vec<String> = attachments
-            .iter()
-            .filter(|p| is_image_path(p))
-            .cloned()
-            .collect();
-        let structured_attachments: Vec<Value> = attachments
-            .iter()
-            .map(|path| {
-                let name = std::path::Path::new(path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(path)
-                    .to_owned();
-                let kind = if is_image_path(path) { "image" } else { "file" };
-                json!({ "name": name, "path": path, "kind": kind })
-            })
-            .collect();
-
-        let mut user_blocks = Vec::new();
-        if !visible_text.trim().is_empty() {
-            user_blocks.push(Block::Text { text: visible_text });
-        }
-        for path in &image_paths {
-            user_blocks.push(Block::Image {
-                path: path.clone(),
-                engine: None,
-            });
-        }
-        let non_image_notes: Vec<String> = attachments
-            .iter()
-            .filter(|p| !is_image_path(p))
-            .map(|p| format!("[Anhang: {p}]"))
-            .collect();
-        if !non_image_notes.is_empty() && user_blocks.is_empty() {
-            user_blocks.push(Block::Text {
-                text: non_image_notes.join("\n"),
-            });
-        }
-
         let provider = session.provider.clone();
-        let stateless = matches!(provider.as_str(), "ollama" | "api" | "local");
-        let history: Vec<Value> = if stateless {
-            session
-                .messages
+        let chat_mode_str = effective_chat_mode(&session.options);
+        if chat_mode_str == "image"
+            && session
+                .options
+                .image_gen
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return None;
+        }
+
+        // Snapshot prior conversation BEFORE appending the new turn for handoff/history/image-ref.
+        let prior_messages = session.messages.clone();
+        let last_generated_image = if chat_mode_str == "image" {
+            prior_messages.iter().rev().find_map(|m| {
+                m.blocks.iter().rev().find_map(|b| match b {
+                    Block::Image { path, .. } if !path.is_empty() => Some(path.clone()),
+                    _ => None,
+                })
+            })
+        } else {
+            None
+        };
+
+        let is_stateless = is_text_only_provider(&provider);
+        let resume_id = session.provider_sessions.get(&provider).cloned();
+
+        // Cross-provider handoff context (matches 0f74578:src/lib/store.ts:448-453).
+        let handoff_result = if !matches!(chat_mode_str, "image" | "model")
+            && !is_stateless
+            && !send.continue_last
+            && !prior_messages.is_empty()
+        {
+            let missed = if resume_id.is_some() {
+                missed_messages(session)
+            } else {
+                Vec::new()
+            };
+            if resume_id.is_none() || !missed.is_empty() {
+                let source = if missed.is_empty() {
+                    prior_messages.as_slice()
+                } else {
+                    missed.as_slice()
+                };
+                build_handoff(
+                    source,
+                    &provider,
+                    send.lang_en,
+                    HANDOFF_BUDGET,
+                    (!session.cwd.is_empty()).then_some(session.cwd.as_str()),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let history: Vec<Value> = if is_stateless && !matches!(chat_mode_str, "image" | "model") {
+            let start = prior_messages.len().saturating_sub(40);
+            prior_messages[start..]
                 .iter()
                 .filter_map(|m| {
-                    let body = m
-                        .blocks
-                        .iter()
-                        .filter_map(|b| match b {
-                            Block::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if body.trim().is_empty() {
+                    let mut parts = Vec::new();
+                    for b in &m.blocks {
+                        match b {
+                            Block::Text { text } | Block::Inject { text }
+                                if !text.trim().is_empty() =>
+                            {
+                                parts.push(text.as_str());
+                            }
+                            _ => {}
+                        }
+                    }
+                    let body = parts.join("\n").trim().to_owned();
+                    if body.is_empty() {
                         return None;
                     }
-                    Some(json!({ "role": m.role, "content": body }))
+                    let (role, content) = if m.role == "system" {
+                        (
+                            "user",
+                            format!("[Zusammenfassung des früheren Verlaufs]\n{body}"),
+                        )
+                    } else if m.role == "assistant" {
+                        ("assistant", body)
+                    } else {
+                        ("user", body)
+                    };
+                    Some(json!({ "role": role, "content": content }))
                 })
                 .collect()
         } else {
             Vec::new()
         };
 
-        let mut user_extra = HashMap::new();
-        if !structured_attachments.is_empty() {
-            user_extra.insert(
-                "attachments".to_owned(),
-                Value::Array(structured_attachments),
-            );
+        let mut user_blocks = Vec::new();
+        if !send.visible_text.trim().is_empty() {
+            user_blocks.push(Block::Text {
+                text: send.visible_text,
+            });
         }
+        let non_image_notes: Vec<String> = send
+            .files
+            .iter()
+            .filter_map(|f| {
+                if let Some(ref inline_text) = f.text {
+                    Some(format!("--- {} ---\n{}\n---", f.name, inline_text))
+                } else {
+                    f.path.as_ref().map(|p| format!("[Anhang: {p}]"))
+                }
+            })
+            .collect();
+
         session.messages.push(Message {
             id: user_msg_id.clone(),
             role: "user".to_owned(),
@@ -888,15 +1357,21 @@ impl AppStore {
             model: None,
             blocks: user_blocks,
             created_at: now,
-            images: image_paths.clone(),
-            extra: user_extra,
+            images: send.images.clone(),
+            attachments: send.attachments.clone(),
+            files: send.files.clone(),
             ..Default::default()
         });
-        let model = session.options.model.clone();
+
+        let model = if chat_mode_str == "image" {
+            None
+        } else {
+            session.options.model.clone()
+        };
         let cwd = session.cwd.clone();
-        let resume_id = session.provider_sessions.get(&provider).cloned();
+        let model_project_id = session.model_project_id.clone();
         let mut options = session.options.clone();
-        let image_gen_engine = if options.chat_mode.as_deref() == Some("image") {
+        let image_gen_engine = if chat_mode_str == "image" {
             options
                 .image_gen
                 .clone()
@@ -905,11 +1380,18 @@ impl AppStore {
             None
         };
         let live_claude = provider == "claude"
+            && matches!(chat_mode_str, "coding" | "text")
+            && options.live_input.unwrap_or(true)
             && options
                 .extra
                 .get("liveInput")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+
+        let asst_handoff = handoff_result
+            .as_ref()
+            .filter(|h| h.info.from != provider)
+            .map(|h| h.info.clone());
 
         let mut asst_extra = HashMap::new();
         asst_extra.insert("workerRunId".to_owned(), Value::String(run_id.clone()));
@@ -921,6 +1403,7 @@ impl AppStore {
             model,
             blocks: Vec::new(),
             created_at: now,
+            handoff: asst_handoff,
             extra: asst_extra,
             ..Default::default()
         });
@@ -941,17 +1424,42 @@ impl AppStore {
             run_id: run_id.clone(),
             session_id: session_id.to_owned(),
             message_id: asst_msg_id.clone(),
+            provider: provider.clone(),
         };
         self.runs.insert(run_id.clone(), run.clone());
+        if !cwd.is_empty() {
+            self.add_project(&cwd);
+        }
+        self.remember_choice(session_id);
         self.mark_session_dirty(session_id);
 
-        let prompt_payload = if non_image_notes.is_empty() {
-            prompt_text
-        } else if prompt_text.trim().is_empty() {
+        let base_prompt = if non_image_notes.is_empty() {
+            send.prompt_text
+        } else if send.prompt_text.trim().is_empty() {
             non_image_notes.join("\n")
         } else {
-            format!("{}\n\n{prompt_text}", non_image_notes.join("\n"))
+            format!("{}\n\n{}", non_image_notes.join("\n"), send.prompt_text)
         };
+        let prompt_payload = match handoff_result {
+            Some(h) => format!("{}{base_prompt}", h.text),
+            None => base_prompt,
+        };
+
+        let mut req_images = Vec::new();
+        if let Some(prev_img) = last_generated_image {
+            req_images.push(prev_img);
+        }
+        req_images.extend(send.images);
+
+        let mut req_attachments = send.attachments;
+        // Ollama HTTP API reads base64 `attachments`, not file path `images`.
+        if provider == "ollama" && !req_images.is_empty() {
+            for path in &req_images {
+                if let Some(encoded) = encode_file_as_inline_attachment(path) {
+                    req_attachments.push(encoded);
+                }
+            }
+        }
 
         let mut req = json!({
             "runId": run_id,
@@ -962,20 +1470,47 @@ impl AppStore {
             "chatId": session_id,
             "messageId": asst_msg_id,
         });
+        if chat_mode_str == "model"
+            && let Some(pid) = model_project_id
+        {
+            req["modelProjectId"] = Value::String(pid);
+        }
         if live_claude {
             req["live"] = Value::Bool(true);
         }
         if let Some(engine) = image_gen_engine {
             req["imageGen"] = Value::String(engine);
         }
-        if !image_paths.is_empty() {
-            req["images"] = Value::Array(image_paths.into_iter().map(Value::String).collect());
+        if !req_images.is_empty() {
+            req["images"] = Value::Array(req_images.into_iter().map(Value::String).collect());
+        }
+        if !req_attachments.is_empty()
+            && let Ok(val) = serde_json::to_value(&req_attachments)
+        {
+            req["attachments"] = val;
         }
         if !history.is_empty() {
             req["history"] = Value::Array(history);
         }
-        if let Some(sid) = resume_id {
-            req["resume"] = json!({ "sessionId": sid });
+        if let Some(review_val) = send.review {
+            req["review"] = review_val;
+        }
+        if !matches!(chat_mode_str, "image" | "model")
+            && (resume_id.is_some() || send.continue_last || send.fork)
+        {
+            let mut res = serde_json::Map::new();
+            if !send.continue_last
+                && let Some(sid) = resume_id
+            {
+                res.insert("sessionId".to_owned(), Value::String(sid));
+            }
+            if send.continue_last {
+                res.insert("continueLast".to_owned(), Value::Bool(true));
+            }
+            if send.fork {
+                res.insert("fork".to_owned(), Value::Bool(true));
+            }
+            req["resume"] = Value::Object(res);
         }
         Some((run, req, compact_snapshot, user_msg_id))
     }
@@ -1010,11 +1545,18 @@ impl AppStore {
 
         if event_type == "session" {
             if let Some(sid) = event["sessionId"].as_str() {
-                let prov = session.provider.clone();
-                session.provider_sessions.insert(prov, sid.to_owned());
+                session
+                    .provider_sessions
+                    .insert(route.provider.clone(), sid.to_owned());
                 self.mark_stream_dirty(&route.session_id, false, false);
             }
             return None;
+        }
+        if event_type == "model_project"
+            && let Some(project_id) = event["projectId"].as_str()
+            && !project_id.is_empty()
+        {
+            session.model_project_id = Some(project_id.to_owned());
         }
 
         let Some(message) = session
@@ -1090,7 +1632,7 @@ impl AppStore {
                 let id = event["id"].as_str().unwrap_or_default().to_owned();
                 let name = event["name"].as_str().unwrap_or("tool").to_owned();
                 let parent_id = event["parentId"].as_str().map(ToOwned::to_owned);
-                let input = event["input"].clone();
+                let input = cap_tool_value(event["input"].clone());
                 if !id.is_empty()
                     && let Some(Block::Tool {
                         name: existing_name,
@@ -1128,22 +1670,43 @@ impl AppStore {
             "tool_end" => {
                 touch_agents = true;
                 let id = event["id"].as_str().unwrap_or_default();
-                let out_str = event["output"].as_str().map(ToOwned::to_owned);
+                let out_str = event["output"]
+                    .as_str()
+                    .map(|s| cap_tool_output(s.to_owned()));
                 let err_flag = event["isError"].as_bool().unwrap_or(false);
-                for block in &mut message.blocks {
-                    if let Block::Tool {
-                        id: tid,
-                        output,
-                        running,
-                        is_error,
-                        ..
-                    } = block
-                        && tid == id
-                    {
-                        *running = Some(false);
-                        *output = out_str.clone();
-                        *is_error = Some(err_flag);
+                if !id.is_empty() {
+                    for block in &mut message.blocks {
+                        if let Block::Tool {
+                            id: tid,
+                            output,
+                            running,
+                            is_error,
+                            ..
+                        } = block
+                            && tid == id
+                        {
+                            *running = Some(false);
+                            *output = out_str.clone();
+                            *is_error = Some(err_flag);
+                        }
                     }
+                } else if let Some(Block::Tool {
+                    output,
+                    running,
+                    is_error,
+                    ..
+                }) = message.blocks.iter_mut().rev().find(|b| {
+                    matches!(
+                        b,
+                        Block::Tool {
+                            running: Some(true),
+                            ..
+                        }
+                    )
+                }) {
+                    *running = Some(false);
+                    *output = out_str;
+                    *is_error = Some(err_flag);
                 }
             }
             "text_full" => {
@@ -1151,13 +1714,9 @@ impl AppStore {
                     if full.contains('@') || full.contains("swarm") {
                         touch_agents = true;
                     }
-                    if let Some(Block::Text { text }) = message.blocks.last_mut() {
-                        *text = full.to_owned();
-                    } else {
-                        message.blocks.push(Block::Text {
-                            text: full.to_owned(),
-                        });
-                    }
+                    message.blocks.push(Block::Text {
+                        text: full.to_owned(),
+                    });
                 }
             }
             "injected" => {
@@ -1169,7 +1728,12 @@ impl AppStore {
                 }
             }
             "image" => {
-                if let Some(path) = event["path"].as_str() {
+                if let Some(path) = event["path"].as_str()
+                    && !message
+                        .blocks
+                        .iter()
+                        .any(|b| matches!(b, Block::Image { path: p, .. } if p == path))
+                {
                     message.blocks.push(Block::Image {
                         path: path.to_owned(),
                         engine: event["engine"].as_str().map(ToOwned::to_owned),
@@ -1177,7 +1741,12 @@ impl AppStore {
                 }
             }
             "model_project" => {
-                if let Some(project_id) = event["projectId"].as_str() {
+                if let Some(project_id) = event["projectId"].as_str()
+                    && !message
+                        .blocks
+                        .iter()
+                        .any(|b| matches!(b, Block::Model { project_id: p } if p == project_id))
+                {
                     message.blocks.push(Block::Model {
                         project_id: project_id.to_owned(),
                     });
@@ -1206,10 +1775,23 @@ impl AppStore {
                 }
             }
             "notice" => {
-                if event["level"].as_str() == Some("error")
-                    && let Some(text) = event["text"].as_str()
+                if let Some(text) = event["text"].as_str()
+                    && !text.trim().is_empty()
                 {
-                    message.error = Some(text.to_owned());
+                    let level = event["level"].as_str().unwrap_or("info");
+                    let line = if level == "error" {
+                        text.to_owned()
+                    } else {
+                        format!("⚠ {text}")
+                    };
+                    match &mut message.error {
+                        Some(existing) if !existing.contains(&line) => {
+                            existing.push('\n');
+                            existing.push_str(&line);
+                        }
+                        None => message.error = Some(line),
+                        _ => {}
+                    }
                 }
             }
             "done" => {
@@ -1217,7 +1799,14 @@ impl AppStore {
                     && let Some(err) = event["error"].as_str()
                     && !err.is_empty()
                 {
-                    message.error = Some(err.to_owned());
+                    match &mut message.error {
+                        Some(existing) if !existing.contains(err) => {
+                            existing.push('\n');
+                            existing.push_str(err);
+                        }
+                        None => message.error = Some(err.to_owned()),
+                        _ => {}
+                    }
                 }
                 for block in &mut message.blocks {
                     if let Block::Tool { running, .. } = block {
@@ -1260,6 +1849,10 @@ impl AppStore {
                 contains_ignore_case(&s.title, &needle)
                     || contains_ignore_case(&s.cwd, &needle)
                     || contains_ignore_case(&s.provider, &needle)
+                    || (!s.messages_deferred
+                        && s.messages
+                            .iter()
+                            .any(|m| contains_ignore_case(&message_plain_text(m), &needle)))
             })
             .collect();
 
@@ -1453,6 +2046,8 @@ impl AppStore {
             sessions: self.data.sessions.clone(),
             detail_ids,
             running_ids: self.runs.values().map(|r| r.session_id.clone()).collect(),
+            compacting_ids: self.compacting.clone(),
+            banners: self.banners.clone(),
             queued: self.queued.clone(),
             recent_projects: self.data.recent_projects.clone(),
             providers,
@@ -1562,6 +2157,7 @@ fn project_remote_agents_summary(session: &ChatSession, running: bool) -> Option
     }))
 }
 
+#[cfg(test)]
 fn is_image_path(path: &str) -> bool {
     let Some(ext) = std::path::Path::new(path)
         .extension()
@@ -1654,6 +2250,8 @@ pub struct RemoteSnapshotInputs {
     pub sessions: Vec<SharedSession>,
     pub detail_ids: HashSet<String>,
     pub running_ids: HashSet<String>,
+    pub compacting_ids: HashSet<String>,
+    pub banners: HashMap<String, ChatBanner>,
     pub queued: HashMap<String, Vec<QueuedMessage>>,
     pub recent_projects: Vec<String>,
     pub providers: Vec<Value>,
@@ -1735,18 +2333,29 @@ impl RemoteSnapshotInputs {
                 "createdAt": s.created_at,
                 "messageCount": s.message_count(),
                 "running": running,
-                "compacting": false,
+                "compacting": self.compacting_ids.contains(&s.id),
                 "queuedCount": queued_list.len(),
                 "activity": activity,
             }));
             if self.detail_ids.contains(&s.id) && !s.messages_deferred {
                 let messages: Vec<Value> = s.messages.iter().map(project_remote_message).collect();
+                let queued_json: Vec<Value> = queued_list
+                    .iter()
+                    .map(|q| json!({ "id": q.id, "text": q.text }))
+                    .collect();
+                let banner_json = self.banners.get(&s.id).map(|b| {
+                    json!({
+                        "kind": b.kind,
+                        "text": b.text,
+                    })
+                });
                 details.insert(
                     s.id.clone(),
                     json!({
                         "id": s.id,
                         "messages": messages,
-                        "queued": queued_list,
+                        "queued": queued_json,
+                        "banner": banner_json,
                     }),
                 );
             }
@@ -1855,18 +2464,216 @@ fn json_u64(val: &Value) -> Option<u64> {
 fn build_compact_chat_snapshot(session: &ChatSession) -> Value {
     let tail_start = session.messages.len().saturating_sub(4);
     let tail_messages = &session.messages[tail_start..];
-    json!({
-        "id": session.id,
-        "title": session.title,
-        "cwd": session.cwd,
-        "provider": session.provider,
-        "options": session.options,
-        "pinned": session.pinned,
-        "providerSessions": session.provider_sessions,
-        "messages": tail_messages,
-        "createdAt": session.created_at,
-        "updatedAt": session.updated_at,
+    let mut obj = serde_json::Map::new();
+    for (k, v) in &session.extra {
+        obj.insert(k.clone(), v.clone());
+    }
+    obj.insert("id".to_owned(), Value::String(session.id.clone()));
+    obj.insert("title".to_owned(), Value::String(session.title.clone()));
+    obj.insert("cwd".to_owned(), Value::String(session.cwd.clone()));
+    obj.insert(
+        "provider".to_owned(),
+        Value::String(session.provider.clone()),
+    );
+    obj.insert(
+        "options".to_owned(),
+        serde_json::to_value(&session.options).unwrap_or(Value::Null),
+    );
+    obj.insert("pinned".to_owned(), json!(session.pinned));
+    obj.insert("goal".to_owned(), json!(session.goal));
+    obj.insert("fallbacks".to_owned(), json!(session.fallbacks));
+    obj.insert("limit".to_owned(), json!(session.limit));
+    obj.insert("modeSettings".to_owned(), json!(session.mode_settings));
+    obj.insert("modelProjectId".to_owned(), json!(session.model_project_id));
+    obj.insert(
+        "providerSessions".to_owned(),
+        json!(session.provider_sessions),
+    );
+    obj.insert("messages".to_owned(), json!(tail_messages));
+    obj.insert("createdAt".to_owned(), json!(session.created_at));
+    obj.insert("updatedAt".to_owned(), json!(session.updated_at));
+    Value::Object(obj)
+}
+
+fn encode_file_as_inline_attachment(path: &str) -> Option<InlineAttachment> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 20 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "png".to_owned());
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => "image/png",
+    };
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("image.png")
+        .to_owned();
+    Some(InlineAttachment {
+        id: Uuid::new_v4().to_string(),
+        name,
+        mime: mime.to_owned(),
+        data: encode_base64(&bytes),
     })
+}
+
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let (chunks, rem) = input.as_chunks::<3>();
+    for chunk in chunks {
+        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        out.push(TABLE[(n & 63) as usize] as char);
+    }
+    if rem.len() == 1 {
+        let n = (rem[0] as u32) << 16;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem.len() == 2 {
+        let n = ((rem[0] as u32) << 16) | ((rem[1] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let v = val(b)?;
+        buf = (buf << 6) | (v as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+pub fn migrate_loaded_data(data: &mut PersistedData) {
+    // 1. Removed `chatgpt` provider -> fall back to default/claude while preserving messages.
+    if data.settings.default_provider == "chatgpt" {
+        data.settings.default_provider = "claude".to_owned();
+    }
+    data.settings.provider_defaults.remove("chatgpt");
+    data.settings.binaries.remove("chatgpt");
+    let fallback_prov = data.settings.default_provider.clone();
+    let fallback_opts = data
+        .settings
+        .provider_defaults
+        .get(&fallback_prov)
+        .cloned()
+        .unwrap_or_else(|| default_options_for_provider(&fallback_prov));
+
+    let migrate_antigravity = |opts: &mut ProviderOptions| {
+        if opts.permission.as_deref() == Some("accept-edits") {
+            opts.permission = Some("allow-commands".to_owned());
+        }
+        if let Some(model) = opts.model.clone()
+            && model.to_ascii_lowercase().ends_with("-xhigh")
+            && opts.effort.is_none()
+        {
+            opts.model = Some(model[..model.len() - 6].to_owned());
+            opts.effort = Some("xhigh".to_owned());
+        }
+    };
+
+    if let Some(agy_defaults) = data.settings.provider_defaults.get_mut("antigravity") {
+        migrate_antigravity(agy_defaults);
+    }
+    if let Some(ref mut last) = data.settings.last_chat
+        && last.provider == "antigravity"
+    {
+        migrate_antigravity(&mut last.options);
+    }
+
+    for session in &mut data.sessions {
+        if session.provider == "chatgpt" {
+            let s = &mut **session;
+            s.provider = fallback_prov.clone();
+            s.options = fallback_opts.clone();
+            for m in &mut s.messages {
+                if m.provider.as_deref() == Some("chatgpt") {
+                    m.provider = None;
+                }
+            }
+        } else if session.provider == "antigravity" {
+            migrate_antigravity(&mut session.options);
+        }
+    }
+
+    // Clean up stale `running` multiRuns from prior crashes.
+    for run in &mut data.multi_runs {
+        if run.get("status").and_then(Value::as_str) == Some("running") {
+            run["status"] = Value::String("stopped".to_owned());
+            if let Some(turns) = run.get_mut("turns").and_then(Value::as_array_mut) {
+                for t in turns {
+                    t["running"] = Value::Bool(false);
+                }
+            }
+        }
+    }
+
+    // Ensure mode options are valid if `last_chat` had `imageGen` without `chatMode`.
+    if let Some(ref mut last) = data.settings.last_chat {
+        let mode = effective_chat_mode(&last.options);
+        last.options = mode_options(&last.options, mode);
+    }
+}
+
+pub fn search_snippet(session: &ChatSession, query: &str) -> Option<String> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() || session.messages_deferred {
+        return None;
+    }
+    for msg in session.messages.iter().rev() {
+        let body = message_plain_text(msg);
+        let lower = body.to_lowercase();
+        if let Some(byte_pos) = lower.find(&needle) {
+            let char_idx = lower[..byte_pos].chars().count();
+            let start = char_idx.saturating_sub(24);
+            let snippet: String = body.chars().skip(start).take(96).collect();
+            let flat = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+            return Some(if start > 0 {
+                format!("…{flat}")
+            } else {
+                flat
+            });
+        }
+    }
+    None
 }
 
 pub fn now_ms() -> u64 {
@@ -2059,6 +2866,7 @@ mod tests {
                     resets_at: 2_000_000_000,
                 }),
                 secondary: None,
+                credits: None,
                 at: now_ms(),
             }),
         });
@@ -2192,5 +3000,33 @@ mod tests {
                 .as_deref(),
             Some("spawn failed")
         );
+    }
+
+    #[test]
+    fn roundtrips_base64_and_migrates_legacy_chatgpt_provider() {
+        for sample in [
+            b"".as_slice(),
+            b"a",
+            b"ab",
+            b"abc",
+            &[0, 1, 254, 255, 42, 99],
+        ] {
+            let encoded = encode_base64(sample);
+            let decoded = decode_base64(&encoded).unwrap();
+            assert_eq!(decoded.as_slice(), sample);
+        }
+
+        let mut data = PersistedData::default();
+        data.settings.default_provider = "chatgpt".to_owned();
+        data.sessions.push(SharedSession::new(ChatSession {
+            id: "s1".to_owned(),
+            title: "Legacy".to_owned(),
+            cwd: "/tmp".to_owned(),
+            provider: "chatgpt".to_owned(),
+            ..Default::default()
+        }));
+        migrate_loaded_data(&mut data);
+        assert_eq!(data.settings.default_provider, "claude");
+        assert_eq!(data.sessions[0].provider, "claude");
     }
 }
