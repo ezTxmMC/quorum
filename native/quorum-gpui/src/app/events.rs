@@ -129,7 +129,9 @@ impl QuorumApp {
     fn housekeeping_tick(&mut self, cx: &mut Context<Self>) -> Duration {
         let mut dirty = false;
 
-        let rotating_3d = self.threed.auto_rotate
+        let has_windows = !cx.windows().is_empty();
+        let rotating_3d = has_windows
+            && self.threed.auto_rotate
             && self.store.route == Route::ThreeD
             && self.threed.tab == ThreeDTab::Viewport
             && self.threed.view_mode == ThreeDViewMode::Mesh3D
@@ -138,7 +140,8 @@ impl QuorumApp {
             self.threed.yaw += 0.015;
             dirty = true;
         }
-        let playing_anim_3d = self.threed.anim_playing
+        let playing_anim_3d = has_windows
+            && self.threed.anim_playing
             && self.store.route == Route::ThreeD
             && self.threed.tab == ThreeDTab::Animations;
         if playing_anim_3d && self.threed.anim_last_tick.elapsed() >= Duration::from_millis(120) {
@@ -293,6 +296,8 @@ impl QuorumApp {
                 self.refresh_limits_if_stale(&p, cx);
             }
         }
+
+        self.sync_tray_from_self(cx);
 
         if dirty {
             cx.notify();

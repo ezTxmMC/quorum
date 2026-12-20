@@ -35,7 +35,7 @@ pub(super) fn render_options_panel(
     let prov_name = provider_meta(&prov).name;
     let modes = modes_for_provider(&prov);
     let cur_mode = current_mode_id(&prov, &sess.options);
-    let is_ask_headless = cur_mode == "ask" && matches!(prov.as_str(), "claude" | "codex");
+    let is_ask_headless = cur_mode == "ask" && matches!(prov.as_str(), "claude" | "codex" | "kimi");
     let custom_models = app
         .store
         .data

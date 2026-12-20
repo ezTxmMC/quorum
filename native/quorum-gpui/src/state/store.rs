@@ -839,6 +839,13 @@ impl AppStore {
         self.route = Route::Chat;
         if !self.open_tabs.iter().any(|t| t == session_id) {
             if self.open_tabs.is_empty() {
+                if open_new_tab
+                    && let Some(prev_id) = previous.as_deref()
+                    && prev_id != session_id
+                    && self.data.sessions.iter().any(|s| s.id == prev_id)
+                {
+                    self.open_tabs.push(prev_id.to_owned());
+                }
                 self.open_tabs.push(session_id.to_owned());
             } else if open_new_tab {
                 let insert_at = previous
@@ -854,7 +861,10 @@ impl AppStore {
                 self.open_tabs.push(session_id.to_owned());
             }
         }
-        self.data.settings.open_tabs = self.open_tabs.clone();
+        if self.data.settings.open_tabs != self.open_tabs {
+            self.data.settings.open_tabs = self.open_tabs.clone();
+            self.mark_settings_dirty();
+        }
     }
 
     pub fn close_tab(&mut self, session_id: &str) {
@@ -874,16 +884,113 @@ impl AppStore {
         }
         self.data.settings.open_tabs = self.open_tabs.clone();
         self.data.settings.last_active_chat_id = self.active_session_id.clone();
-        self.mark_dirty();
+        self.mark_settings_dirty();
     }
 
     pub fn toggle_pin(&mut self, session_id: &str) {
+        let Some(current) = self
+            .data
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.pinned.unwrap_or(false))
+        else {
+            return;
+        };
+        self.set_pin(session_id, !current);
+    }
+
+    pub fn set_pin(&mut self, session_id: &str, pinned: bool) {
         let Some(session) = self.data.sessions.iter_mut().find(|s| s.id == session_id) else {
             return;
         };
-        let next = !session.pinned.unwrap_or(false);
-        session.pinned = Some(next);
+        session.pinned = Some(pinned);
+        self.data
+            .settings
+            .pinned_order
+            .retain(|id| id != session_id);
+        if pinned {
+            self.data
+                .settings
+                .pinned_order
+                .insert(0, session_id.to_owned());
+        }
         self.mark_session_dirty(session_id);
+        self.mark_settings_dirty();
+    }
+
+    /// Returns all currently pinned session IDs in their effective display order:
+    /// explicit `pinned_order` entries first, followed by any legacy pinned sessions
+    /// in the active sidebar sort order.
+    pub fn ordered_pinned_ids(&self) -> Vec<String> {
+        let pinned_in_view_order: Vec<String> = self
+            .filtered_sessions("")
+            .into_iter()
+            .filter(|s| s.pinned.unwrap_or(false))
+            .map(|s| s.id.clone())
+            .collect();
+        let mut pinned_set: HashSet<&str> =
+            pinned_in_view_order.iter().map(String::as_str).collect();
+        // Include pinned sessions from hidden folders so reordering never drops them.
+        for s in &self.data.sessions {
+            if s.pinned.unwrap_or(false) {
+                pinned_set.insert(s.id.as_str());
+            }
+        }
+        let mut out = Vec::with_capacity(pinned_set.len());
+        let mut seen: HashSet<&str> = HashSet::with_capacity(pinned_set.len());
+        for id in &self.data.settings.pinned_order {
+            if pinned_set.contains(id.as_str()) && seen.insert(id.as_str()) {
+                out.push(id.clone());
+            }
+        }
+        for id in &pinned_in_view_order {
+            if seen.insert(id.as_str()) {
+                out.push(id.clone());
+            }
+        }
+        for s in &self.data.sessions {
+            if s.pinned.unwrap_or(false) && seen.insert(s.id.as_str()) {
+                out.push(s.id.clone());
+            }
+        }
+        out
+    }
+
+    pub fn reorder_pinned(
+        &mut self,
+        dragged_id: &str,
+        target_id: &str,
+        insert_after: bool,
+    ) -> bool {
+        if dragged_id == target_id {
+            return false;
+        }
+        let current = self.ordered_pinned_ids();
+        let Some(from_idx) = current.iter().position(|id| id == dragged_id) else {
+            return false;
+        };
+        if !current.iter().any(|id| id == target_id) {
+            return false;
+        }
+        let mut next = current.clone();
+        let moved = next.remove(from_idx);
+        let Some(target_idx) = next.iter().position(|id| id == target_id) else {
+            return false;
+        };
+        let insert_idx = if insert_after {
+            target_idx + 1
+        } else {
+            target_idx
+        };
+        next.insert(insert_idx, moved);
+        if next == current && self.data.settings.pinned_order == next {
+            return false;
+        }
+        self.data.settings.pinned_order = next;
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.mark_settings_dirty();
+        true
     }
 
     pub fn rename_session(&mut self, session_id: &str, title: &str) -> bool {
@@ -915,7 +1022,17 @@ impl AppStore {
             self.expanded_tools.retain(|k| !k.starts_with(&prefix));
         }
         self.open_tabs.retain(|t| t != session_id);
-        self.data.settings.open_tabs = self.open_tabs.clone();
+        let pinned_before = self.data.settings.pinned_order.len();
+        self.data
+            .settings
+            .pinned_order
+            .retain(|id| id != session_id);
+        if self.data.settings.open_tabs != self.open_tabs
+            || self.data.settings.pinned_order.len() != pinned_before
+        {
+            self.data.settings.open_tabs = self.open_tabs.clone();
+            self.mark_settings_dirty();
+        }
         self.queued.remove(session_id);
         self.banners.remove(session_id);
         self.compacting.remove(session_id);
@@ -935,7 +1052,12 @@ impl AppStore {
 
     pub fn restore_session(&mut self, session: SharedSession) {
         let id = session.id.clone();
+        let is_pinned = session.pinned.unwrap_or(false);
         self.data.sessions.insert(0, session);
+        if is_pinned && !self.data.settings.pinned_order.iter().any(|p| p == &id) {
+            self.data.settings.pinned_order.insert(0, id.clone());
+            self.mark_settings_dirty();
+        }
         self.select_session(&id, true);
         self.mark_session_dirty(&id);
     }
@@ -2048,8 +2170,23 @@ impl AppStore {
             "providerSystemPrompts": provider_prompts,
         });
 
+        let mut snapshot_sessions = self.data.sessions.clone();
+        if !self.data.settings.pinned_order.is_empty() {
+            let order = &self.data.settings.pinned_order;
+            snapshot_sessions.sort_by_key(|s| {
+                if !s.pinned.unwrap_or(false) {
+                    return (1u8, usize::MAX);
+                }
+                let rank = order
+                    .iter()
+                    .position(|id| id == &s.id)
+                    .unwrap_or(usize::MAX);
+                (0u8, rank)
+            });
+        }
+
         RemoteSnapshotInputs {
-            sessions: self.data.sessions.clone(),
+            sessions: snapshot_sessions,
             detail_ids,
             running_ids: self.runs.values().map(|r| r.session_id.clone()).collect(),
             compacting_ids: self.compacting.clone(),
@@ -3014,5 +3151,78 @@ mod tests {
         migrate_loaded_data(&mut data);
         assert_eq!(data.settings.default_provider, "claude");
         assert_eq!(data.sessions[0].provider, "claude");
+    }
+
+    #[test]
+    fn opens_switches_closes_and_persists_chat_tabs() {
+        let mut store = AppStore::new(PersistedData::default());
+        let first = store.create_session_with_tab(Some("/tmp/a".to_owned()), None, false);
+        assert_eq!(store.open_tabs, vec![first.clone()]);
+
+        let rev_before = store.settings_rev;
+        let second = store.create_session_with_tab(Some("/tmp/b".to_owned()), None, true);
+        assert_eq!(store.open_tabs, vec![first.clone(), second.clone()]);
+        assert_eq!(store.data.settings.open_tabs, store.open_tabs);
+        assert!(store.settings_rev > rev_before);
+
+        // Switching to an already-open tab preserves all open tabs.
+        store.select_session(&first, false);
+        assert_eq!(store.active_session_id.as_deref(), Some(first.as_str()));
+        assert_eq!(store.open_tabs, vec![first.clone(), second.clone()]);
+
+        // Closing the active tab activates its neighbor and marks settings dirty.
+        let rev_before_close = store.settings_rev;
+        store.close_tab(&first);
+        assert_eq!(store.open_tabs, vec![second.clone()]);
+        assert_eq!(store.active_session_id.as_deref(), Some(second.as_str()));
+        assert_eq!(store.data.settings.open_tabs, vec![second]);
+        assert!(store.settings_rev > rev_before_close);
+    }
+
+    #[test]
+    fn reorders_and_persists_pinned_chats() {
+        let mut store = AppStore::new(PersistedData::default());
+        let a = store.create_session(Some("/tmp/a".to_owned()), None);
+        let b = store.create_session(Some("/tmp/b".to_owned()), None);
+        let c = store.create_session(Some("/tmp/c".to_owned()), None);
+
+        store.set_pin(&a, true);
+        store.set_pin(&b, true);
+        store.set_pin(&c, true);
+        assert_eq!(
+            store.ordered_pinned_ids(),
+            vec![c.clone(), b.clone(), a.clone()]
+        );
+
+        // Drag `a` before `c` -> [a, c, b]
+        let rev_before = store.sidebar_rev;
+        let settings_before = store.settings_rev;
+        assert!(store.reorder_pinned(&a, &c, false));
+        assert_eq!(
+            store.ordered_pinned_ids(),
+            vec![a.clone(), c.clone(), b.clone()]
+        );
+        assert_eq!(
+            store.data.settings.pinned_order,
+            vec![a.clone(), c.clone(), b.clone()]
+        );
+        assert!(store.sidebar_rev > rev_before);
+        assert!(store.settings_rev > settings_before);
+
+        // Drag `a` after `b` -> [c, b, a]
+        assert!(store.reorder_pinned(&a, &b, true));
+        assert_eq!(
+            store.ordered_pinned_ids(),
+            vec![c.clone(), b.clone(), a.clone()]
+        );
+
+        // No-op drag onto itself returns false.
+        assert!(!store.reorder_pinned(&b, &b, false));
+
+        // Unpinning removes from pinned_order; deleting also prunes pinned_order.
+        store.set_pin(&b, false);
+        assert_eq!(store.data.settings.pinned_order, vec![c.clone(), a.clone()]);
+        let _ = store.delete_session(&c);
+        assert_eq!(store.data.settings.pinned_order, vec![a]);
     }
 }

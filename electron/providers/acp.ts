@@ -181,12 +181,35 @@ export async function runAcp(req: RunRequest, emit: (e: HubEvent) => void): Prom
           new Promise<Json>((_r, rej) => setTimeout(() => rej(new Error(`${agent.name} antwortet nicht (initialize)`)), 30_000).unref()),
         ]);
         const resume = req.resume?.sessionId;
+        let sessionInfo: Json | undefined;
         if (resume && init.agentCapabilities?.loadSession) {
           replaying = true; // der Agent spielt den bisherigen Verlauf als Updates ab – nicht erneut anzeigen
-          try { await request('session/load', { sessionId: resume, cwd: req.cwd, mcpServers: [] }); sessionId = resume; } catch { sessionId = undefined; }
+          try { sessionInfo = await request('session/load', { sessionId: resume, cwd: req.cwd, mcpServers: [] }); sessionId = resume; } catch { sessionId = undefined; }
           replaying = false;
         }
-        if (!sessionId) sessionId = String((await request('session/new', { cwd: req.cwd, mcpServers: [] })).sessionId);
+        if (!sessionId) {
+          sessionInfo = await request('session/new', { cwd: req.cwd, mcpServers: [] });
+          sessionId = String(sessionInfo.sessionId);
+        }
+        const availableModes = Array.isArray(sessionInfo?.modes?.availableModes)
+          ? (sessionInfo.modes.availableModes as { id?: string }[]).map((m) => m.id).filter((id): id is string => typeof id === 'string')
+          : [];
+        if (availableModes.length > 0) {
+          const explicit = req.options.permission;
+          const candidates = req.options.fullAccess
+            ? ['auto', 'yolo']
+            : explicit === 'readonly'
+              ? ['plan', 'default']
+              : explicit === 'allow'
+                ? ['auto', 'yolo']
+                : explicit
+                  ? [explicit]
+                  : [];
+          const targetMode = candidates.find((candidate) => availableModes.includes(candidate));
+          if (targetMode) {
+            await request('session/set_mode', { sessionId, modeId: targetMode }).catch(() => {});
+          }
+        }
         emit({ type: 'session', sessionId });
         const r = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: req.prompt }] });
         if (r.stopReason === 'cancelled') finish(false, 'Abgebrochen');

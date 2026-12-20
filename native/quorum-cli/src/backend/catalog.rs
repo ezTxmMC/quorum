@@ -124,6 +124,28 @@ pub fn efforts_for(provider: &str) -> &'static [&'static str] {
 }
 
 pub fn modes_for(provider: &str) -> &'static [ModeChoice] {
+    const KIMI_MODES: [ModeChoice; 4] = [
+        ModeChoice {
+            id: "ask",
+            label: "Manuell / Ask",
+            hint: "Nur Lesen automatisch, Änderungen fragen nach",
+        },
+        ModeChoice {
+            id: "plan",
+            label: "Plan",
+            hint: "Nur lesen und planen, nichts ändern",
+        },
+        ModeChoice {
+            id: "yolo",
+            label: "YOLO",
+            hint: "Routine-Edits & Befehle auto, Risiken geschützt",
+        },
+        ModeChoice {
+            id: "auto",
+            label: "Auto",
+            hint: "Never Ask: alles läuft vollautomatisch",
+        },
+    ];
     const CODING_MODES: [ModeChoice; 5] = [
         ModeChoice {
             id: "ask",
@@ -159,10 +181,28 @@ pub fn modes_for(provider: &str) -> &'static [ModeChoice] {
     if is_text_only(provider) {
         return &TEXT_MODES;
     }
+    if provider == "kimi" {
+        return &KIMI_MODES;
+    }
     &CODING_MODES
 }
 
 pub fn apply_mode_patch(provider: &str, mode_id: &str, opts: &mut ProviderOptions) {
+    if provider == "kimi" {
+        opts.sandbox = None;
+        opts.approval_policy = None;
+        opts.extra.remove("fullAccess");
+        opts.permission = Some(
+            match mode_id {
+                "ask" | "manual" | "default" => "manual",
+                "plan" => "plan",
+                "yolo" => "yolo",
+                _ => "auto",
+            }
+            .to_owned(),
+        );
+        return;
+    }
     if provider == "codex" {
         match mode_id {
             "plan" => {
@@ -189,6 +229,14 @@ pub fn apply_mode_patch(provider: &str, mode_id: &str, opts: &mut ProviderOption
 }
 
 pub fn active_mode_id(provider: &str, opts: &ProviderOptions) -> &'static str {
+    if provider == "kimi" {
+        return match opts.permission.as_deref().unwrap_or("") {
+            "plan" => "plan",
+            "manual" | "default" | "ask" => "ask",
+            "yolo" => "yolo",
+            _ => "auto",
+        };
+    }
     if let Some(p) = opts.permission.as_deref() {
         for choice in modes_for(provider) {
             if choice.id == p {
@@ -351,5 +399,27 @@ pub fn cli_diagnostics(provider: &str) -> &'static [CliDiagnostic] {
         "claude" => &CLAUDE,
         "codex" => &CODEX,
         _ => &COMMON,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kimi_modes_include_ask_plan_yolo_and_auto() {
+        let ids: Vec<&str> = modes_for("kimi").iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["ask", "plan", "yolo", "auto"]);
+
+        let mut opts = ProviderOptions::default();
+        for mode in ids {
+            apply_mode_patch("kimi", mode, &mut opts);
+            assert_eq!(active_mode_id("kimi", &opts), mode);
+        }
+        assert_eq!(opts.permission.as_deref(), Some("auto"));
+
+        apply_mode_patch("kimi", "yolo", &mut opts);
+        assert_eq!(opts.permission.as_deref(), Some("yolo"));
+        assert_eq!(active_mode_id("kimi", &opts), "yolo");
     }
 }

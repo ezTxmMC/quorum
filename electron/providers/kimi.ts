@@ -1,7 +1,40 @@
-import type { HubEvent, RunRequest } from '../../shared/types';
+import type { HubEvent, ProviderOptions, RunRequest } from '../../shared/types';
 import { kimiAlias } from '../../shared/kimi-models.ts';
 import { fitPromptArgument, splitArgs } from './args.ts';
 import type { LineParser } from './runner';
+
+export type KimiAcpMode = 'default' | 'plan' | 'yolo' | 'auto';
+
+/** Maps Quorum provider options to Kimi Code's native ACP permission mode IDs. */
+export function kimiAcpMode(options: ProviderOptions): KimiAcpMode {
+  if (options.chatMode === 'text') {
+    return 'default';
+  }
+  const permission = options.permission?.trim().toLowerCase();
+  if (permission === 'plan') {
+    return 'plan';
+  }
+  if (permission === 'manual' || permission === 'default' || permission === 'ask') {
+    return 'default';
+  }
+  if (permission === 'yolo') {
+    return 'yolo';
+  }
+  if (permission === 'auto' || permission === 'coder' || Boolean(options.fullAccess)) {
+    return 'auto';
+  }
+  return 'auto';
+}
+
+/** In Kimi Code 2.7+, `auto` (Never Ask) approves all actions; `yolo` auto-approves routine actions inside Kimi and asks only on risky operations. */
+export function kimiAllowsPermissionPrompts(mode: KimiAcpMode): boolean {
+  return mode === 'auto';
+}
+
+/** Use `kimi acp` unless user supplied custom CLI flags intended for prompt mode. */
+export function kimiShouldUseAcp(options: ProviderOptions): boolean {
+  return splitArgs(options.extraArgs).length === 0;
+}
 
 export function buildKimi(req: RunRequest): { args: string[]; env?: Record<string, string> } {
   const options = req.options;

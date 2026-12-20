@@ -330,6 +330,24 @@ impl QuorumApp {
         self.store.data.settings.language = lang.code().to_owned();
         self.store.mark_settings_dirty();
         self.localize_input_placeholders(cx);
+        self.sync_tray_from_self(cx);
+        cx.notify();
+    }
+
+    pub fn set_tray_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.store.data.settings.tray_enabled = Some(enabled);
+        if !enabled {
+            crate::shell::tray::clear_forced_tray_session(cx);
+        }
+        self.store.mark_settings_dirty();
+        self.sync_tray_from_self(cx);
+        cx.notify();
+    }
+
+    pub fn set_close_to_tray(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.store.data.settings.close_to_tray = Some(enabled);
+        self.store.mark_settings_dirty();
+        self.sync_tray_from_self(cx);
         cx.notify();
     }
 

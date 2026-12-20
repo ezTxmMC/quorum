@@ -82,7 +82,8 @@ impl QuorumApp {
     pub fn select_chat(&mut self, id: &str, open_tab: bool, cx: &mut Context<Self>) {
         let already_active = self.store.active_session_id.as_deref() == Some(id);
         let on_chat_route = self.store.route == crate::state::store::Route::Chat;
-        if already_active && on_chat_route && !open_tab {
+        let already_in_tabs = self.store.open_tabs.iter().any(|t| t == id);
+        if already_active && on_chat_route && (!open_tab || already_in_tabs) {
             if self.store.is_session_deferred(id) {
                 self.hydrate_session_async(id.to_owned(), cx);
             }
@@ -406,6 +407,21 @@ impl QuorumApp {
     pub fn toggle_pin_chat(&mut self, id: &str, cx: &mut Context<Self>) {
         self.ensure_session_hydrated_sync(id);
         self.store.toggle_pin(id);
+        cx.notify();
+    }
+
+    pub fn reorder_pinned_chat(
+        &mut self,
+        dragged_id: &str,
+        target_id: &str,
+        insert_after: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.pinned_drag_id = None;
+        self.pinned_drag_target = None;
+        let _ = self
+            .store
+            .reorder_pinned(dragged_id, target_id, insert_after);
         cx.notify();
     }
 

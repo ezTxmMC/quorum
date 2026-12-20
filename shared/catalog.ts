@@ -175,9 +175,10 @@ export const PROVIDERS: Record<ProviderId, ProviderMeta> = {
     icon: 'lucide:moon-star',
     permissionLabel: 'Modus',
     permissions: [
-      { value: 'auto', label: 'Automatisch', hint: 'Führt Datei-Änderungen und Befehle im Prompt-Modus direkt aus' },
-      { value: 'plan', label: 'Plan-Modus', hint: 'Schreibgeschützter Plan-Agent (--agent plan) – plant Änderungen ohne Dateien zu verändern' },
-      { value: 'coder', label: 'Coder-Agent', hint: 'Startet neue Sessions mit dem Kimi-Coder-Profil (--agent coder)' },
+      { value: 'manual', label: 'Manuell / Ask', hint: 'Nur Lesen automatisch – Änderungen und Befehle erfordern Freigabe' },
+      { value: 'plan', label: 'Plan-Modus', hint: 'Nur lesen und planen, nichts ändern (ACP Plan-Modus)' },
+      { value: 'yolo', label: 'YOLO (Ask When Needed)', hint: 'Routine-Edits & Befehle automatisch; riskante Aktionen und Fragen bleiben geschützt' },
+      { value: 'auto', label: 'Auto (Never Ask)', hint: 'Alles läuft und entscheidet sich vollautomatisch ohne Rückfragen' },
     ],
     efforts: ['low', 'high', 'max'].map((v) => ({ value: v, label: v })),
     commands: [
@@ -187,7 +188,7 @@ export const PROVIDERS: Record<ProviderId, ProviderMeta> = {
       { id: 'upgrade', label: 'CLI aktualisieren', icon: 'lucide:arrow-up-circle', args: ['upgrade'], hint: 'kimi upgrade' },
       { id: 'version', label: 'Version', icon: 'lucide:tag', args: ['--version'], hint: 'kimi --version' },
     ],
-    features: ['Streaming (stream-json)', 'Kimi K3 / K3.1 Pro (1M Kontext)', 'Modellliste aus der CLI (kimi provider list)', 'Dateien & Shell-Tools', 'Session fortsetzen (--session / --continue)', 'MCP-Server', 'ACP-Kompatibel (kimi acp)'],
+    features: ['ACP-Streaming (kimi acp) inkl. Thinking', 'Kimi K3 / K3.1 Pro (1M Kontext)', 'Modellliste aus der CLI (kimi provider list)', 'Modi: Manuell, Plan, YOLO & Auto', 'Dateien & Shell-Tools', 'Session fortsetzen & forken', 'MCP-Server'],
   },
 };
 
@@ -381,13 +382,14 @@ export const DEFAULT_OPTIONS: Record<ProviderId, ProviderOptions> = {
 };
 
 // ---- Berechtigungsmodi (pro Chat wählbar) ---------------------------------------------------------------------------------
-export type ModeId = 'ask' | 'edit' | 'plan' | 'auto' | 'noask' | 'full' | 'review';
+export type ModeId = 'ask' | 'edit' | 'plan' | 'yolo' | 'auto' | 'noask' | 'full' | 'review';
 
 export const MODES: { id: ModeId; icon: string; label: string; hint: string }[] = [
   { id: 'review', icon: 'lucide:clipboard-check', label: 'Request review', hint: 'Plant zuerst; keine Änderungen bis zur Freigabe durch Moduswechsel' },
   { id: 'ask', icon: 'lucide:message-circle-question', label: 'Fragen', hint: 'Fragt vor Änderungen – nicht erlaubte Tools werden headless abgelehnt' },
   { id: 'edit', icon: 'lucide:file-pen-line', label: 'Bearbeiten', hint: 'Dateiänderungen ohne Rückfrage' },
   { id: 'plan', icon: 'lucide:map', label: 'Plan', hint: 'Nur lesen und planen, nichts ändern' },
+  { id: 'yolo', icon: 'lucide:zap', label: 'YOLO', hint: 'Ask When Needed: Routine-Edits & Befehle automatisch, riskante Aktionen fragen nach' },
   { id: 'auto', icon: 'lucide:sparkles', label: 'Auto', hint: 'Automatische Freigabe nach Einschätzung der CLI' },
   { id: 'noask', icon: 'lucide:bell-off', label: 'Nicht fragen', hint: 'Keine Rückfragen – nur vorab erlaubte bzw. alle Tools' },
   { id: 'full', icon: 'lucide:shield-alert', label: 'Vollzugriff', hint: 'Keine Prüfungen und keine Sandbox – gefährlich' },
@@ -407,9 +409,10 @@ const MODE_MAP: Partial<Record<ProviderId, Partial<Record<ModeId, ProviderOption
     auto: { permission: 'auto' }, full: { fullAccess: true },
   },
   kimi: {
+    ask: { permission: 'manual' },
     plan: { permission: 'plan' },
+    yolo: { permission: 'yolo' },
     auto: { permission: 'auto' },
-    full: { permission: 'coder', fullAccess: true },
   },
 };
 
@@ -424,6 +427,13 @@ export function modePatch(p: ProviderId, mode: ModeId): ProviderOptions {
 
 /** Aktueller Modus aus den Optionen eines Chats. */
 export function currentMode(p: ProviderId, o: ProviderOptions): ModeId {
+  if (p === 'kimi') {
+    const perm = o.permission;
+    if (perm === 'plan') return 'plan';
+    if (perm === 'manual' || perm === 'default' || perm === 'ask') return 'ask';
+    if (perm === 'yolo') return 'yolo';
+    return 'auto';
+  }
   if (o.fullAccess || o.permission === 'bypassPermissions' || o.sandbox === 'danger-full-access' || (p === 'antigravity' && o.permission === 'allow-commands')) return 'full';
   if (p === 'claude' && o.permission === 'dontAsk') return 'noask';
   if (p === 'antigravity' && o.permission === 'accept-edits') return 'edit';

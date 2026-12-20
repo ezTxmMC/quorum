@@ -615,18 +615,30 @@ pub fn render_topbar(
                                     win.zoom_window();
                                 },
                             ))
-                            .child(window_btn(
-                                "win-close",
-                                "x",
-                                15.0,
-                                tr(lang, "Schließen"),
-                                theme,
-                                true,
-                                cx.listener(|this, _ev, win, _cx| {
-                                    this.prepare_window_close(win);
-                                    win.remove_window();
-                                }),
-                            )),
+                            .child({
+                                let tray_close = crate::shell::tray::tray_status_for(
+                                    cx,
+                                    app.store.data.settings.close_to_tray.unwrap_or(true),
+                                )
+                                .keep_alive_on_close;
+                                let close_label = if tray_close {
+                                    tr(lang, "In den Tray ausblenden")
+                                } else {
+                                    tr(lang, "Schließen")
+                                };
+                                window_btn(
+                                    "win-close",
+                                    "x",
+                                    15.0,
+                                    close_label,
+                                    theme,
+                                    true,
+                                    cx.listener(|this, _ev, win, _cx| {
+                                        this.prepare_window_close(win);
+                                        win.remove_window();
+                                    }),
+                                )
+                            }),
                     )
                 }),
         )

@@ -15,7 +15,9 @@ pub use terminal::{PopoutTermEvent, TermOp};
 
 use crate::i18n::{Lang, tr};
 use crate::shell::{
-    dock, frame, sidebar, tabs, terminal as shell_terminal, topbar,
+    dock, frame,
+    launch::LaunchOptions,
+    sidebar, tabs, terminal as shell_terminal, topbar, tray,
     window_state::{self, SavedWindowGeometry},
 };
 use crate::state::{
@@ -110,6 +112,8 @@ pub struct QuorumApp {
     pub sidebar_width: f32,
     pub sidebar_resizing: bool,
     pub sidebar_anim_until: Option<Instant>,
+    pub pinned_drag_id: Option<String>,
+    pub pinned_drag_target: Option<(String, bool)>,
     pub dock_last_panel: Option<DockPanel>,
     pub dock_anim_until: Option<Instant>,
     pub dock_width: f32,
@@ -317,6 +321,7 @@ impl QuorumApp {
     pub fn new(
         boot: BackendBoot,
         initial_window_geometry: SavedWindowGeometry,
+        launch: &LaunchOptions,
         cx: &mut Context<Self>,
     ) -> Self {
         let immediate_boot = boot.try_take_profile();
@@ -1103,6 +1108,8 @@ impl QuorumApp {
             sidebar_width,
             sidebar_resizing: false,
             sidebar_anim_until: None,
+            pinned_drag_id: None,
+            pinned_drag_target: None,
             dock_last_panel: None,
             dock_anim_until: None,
             dock_width: 310.0,
@@ -1306,7 +1313,7 @@ impl QuorumApp {
         if let Some(warn) = initial_warning {
             app.set_toast_tone(warn, ToastTone::Warn, cx);
         }
-        app.apply_cli_overrides(cx);
+        app.apply_launch_options(launch, cx);
         if app.profile_loading {
             app.await_boot_profile(profile_slot, profile_ready_rx, cx);
         }
@@ -1518,6 +1525,7 @@ impl QuorumApp {
         if let Some(view) = self.cli_view_override.clone() {
             self.apply_initial_view(&view, cx);
         }
+        self.sync_tray_from_self(cx);
         cx.notify();
     }
 
@@ -1564,46 +1572,52 @@ impl QuorumApp {
         .detach();
     }
 
-    fn apply_cli_overrides(&mut self, cx: &mut Context<Self>) {
-        let args: Vec<String> = env::args().collect();
-        let mut iter = args.iter().skip(1);
-        while let Some(arg) = iter.next() {
-            match arg.as_str() {
-                "--theme" => {
-                    if let Some(val) = iter.next() {
-                        self.cli_theme_override = Some(val.clone());
-                        self.set_theme_mode(val, cx);
-                    }
-                }
-                "--view" => {
-                    if let Some(val) = iter.next() {
-                        self.cli_view_override = Some(val.clone());
-                        self.apply_initial_view(val, cx);
-                    }
-                }
-                "--text-scale" => {
-                    if let Some(val) = iter.next()
-                        && let Ok(parsed) = val.parse::<f32>()
-                    {
-                        self.cli_scale_override = Some(parsed);
-                    }
-                }
-                other if !other.starts_with('-') => {
-                    let path = std::path::Path::new(other);
-                    if path.is_dir() {
-                        let resolved = path
-                            .canonicalize()
-                            .unwrap_or_else(|_| path.to_path_buf())
-                            .to_string_lossy()
-                            .into_owned();
-                        if self.profile_loading {
-                            self.cli_folder_override = Some(resolved);
-                        } else {
-                            self.new_chat(Some(resolved), None, cx);
-                        }
-                    }
-                }
-                _ => {}
+    pub(crate) fn sync_tray_from_self(&self, cx: &mut Context<Self>) {
+        let tray_enabled = self.store.data.settings.tray_enabled.unwrap_or(true);
+        let close_to_tray = self.store.data.settings.close_to_tray.unwrap_or(true);
+        let active_runs = self.store.runs.len();
+        tray::sync_tray_state_with(cx, self.lang, tray_enabled, close_to_tray, active_runs);
+    }
+
+    pub fn apply_second_launch_options(&mut self, opts: &LaunchOptions, cx: &mut Context<Self>) {
+        if let Some(theme) = opts.theme.as_deref() {
+            self.cli_theme_override = Some(theme.to_owned());
+            self.set_theme_mode(theme, cx);
+        }
+        if let Some(scale) = opts.text_scale {
+            self.cli_scale_override = Some(scale);
+        }
+        if let Some(folder) = opts.folder.clone() {
+            if self.profile_loading {
+                self.cli_folder_override = Some(folder);
+            } else {
+                self.new_chat(Some(folder), None, cx);
+            }
+        }
+        if let Some(view) = opts.view.as_deref() {
+            self.cli_view_override = Some(view.to_owned());
+            self.apply_initial_view(view, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_launch_options(&mut self, opts: &LaunchOptions, cx: &mut Context<Self>) {
+        if let Some(theme) = opts.theme.as_deref() {
+            self.cli_theme_override = Some(theme.to_owned());
+            self.set_theme_mode(theme, cx);
+        }
+        if let Some(view) = opts.view.as_deref() {
+            self.cli_view_override = Some(view.to_owned());
+            self.apply_initial_view(view, cx);
+        }
+        if let Some(scale) = opts.text_scale {
+            self.cli_scale_override = Some(scale);
+        }
+        if let Some(folder) = opts.folder.clone() {
+            if self.profile_loading {
+                self.cli_folder_override = Some(folder);
+            } else {
+                self.new_chat(Some(folder), None, cx);
             }
         }
     }
@@ -1708,6 +1722,7 @@ impl QuorumApp {
     }
 
     pub fn prepare_window_close(&mut self, window: &Window) {
+        crate::ui::motion::cancel_all_smooth_scrolls();
         self.record_window_bounds(window);
         self.window_geometry_dirty_since = None;
         window_state::save_main_window_geometry(self.window_geometry);
@@ -2127,6 +2142,10 @@ impl QuorumApp {
             "0" if plain_primary => {
                 self.set_ui_zoom(1.0, true, cx);
             }
+            "q" if plain_primary => {
+                cx.stop_propagation();
+                cx.defer(tray::quit_application);
+            }
             _ => {}
         }
     }
@@ -2327,27 +2346,45 @@ impl Render for QuorumApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
+                    let mut changed = false;
                     if this.sidebar_resizing || this.terminal_resizing || this.dock_resizing {
                         this.sidebar_resizing = false;
                         this.terminal_resizing = false;
                         this.dock_resizing = false;
                         this.store.mark_dirty();
-                        cx.notify();
+                        changed = true;
+                    }
+                    if this.pinned_drag_id.take().is_some()
+                        || this.pinned_drag_target.take().is_some()
+                    {
+                        changed = true;
                     }
                     this.threed.drag = None;
+                    if changed {
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
+                    let mut changed = false;
                     if this.sidebar_resizing || this.terminal_resizing || this.dock_resizing {
                         this.sidebar_resizing = false;
                         this.terminal_resizing = false;
                         this.dock_resizing = false;
                         this.store.mark_dirty();
-                        cx.notify();
+                        changed = true;
+                    }
+                    if this.pinned_drag_id.take().is_some()
+                        || this.pinned_drag_target.take().is_some()
+                    {
+                        changed = true;
                     }
                     this.threed.drag = None;
+                    if changed {
+                        cx.notify();
+                    }
                 }),
             )
             .flex()

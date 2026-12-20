@@ -34,7 +34,7 @@ pub struct AtMentionItem {
     pub hint: Option<String>,
 }
 
-pub fn builtin_slash_commands() -> [(&'static str, &'static str); 19] {
+pub fn builtin_slash_commands() -> [(&'static str, &'static str); 21] {
     [
         (
             "/goal",
@@ -50,6 +50,8 @@ pub fn builtin_slash_commands() -> [(&'static str, &'static str); 19] {
         ("/provider", "Anbieter wechseln (z. B. /provider codex)"),
         ("/model", "Modell wechseln oder Auswahl öffnen"),
         ("/plan", "Plan-/Review-Modus umschalten"),
+        ("/yolo", "YOLO-Modus aktivieren (Kimi Code)"),
+        ("/auto", "Auto-Modus aktivieren"),
         (
             "/effort",
             "Denktiefe setzen (auto | low | medium | high | max)",
@@ -78,6 +80,8 @@ fn is_no_arg_builtin(cmd: &str) -> bool {
             | "/export"
             | "/zip"
             | "/plan"
+            | "/yolo"
+            | "/auto"
             | "/diff"
             | "/clear"
             | "/model"
@@ -907,9 +911,8 @@ impl QuorumApp {
                     let leaving_plan = cur == plan_id;
                     let target = if leaving_plan {
                         match prov.as_str() {
-                            "claude" => "edits",
-                            "codex" => "auto",
-                            "antigravity" => "allow-commands",
+                            "claude" => "edit",
+                            "codex" | "antigravity" | "kimi" => "auto",
                             _ => "allow",
                         }
                     } else {
@@ -924,6 +927,38 @@ impl QuorumApp {
                         } else {
                             "Plan-Modus aktiviert."
                         },
+                        ToastTone::Ok,
+                        cx,
+                    );
+                }
+                Some(true)
+            }
+            "/yolo" | "/auto" => {
+                let target = cmd.trim_start_matches('/');
+                if let Some(prov) = self.store.active_session().map(|s| s.provider.clone()) {
+                    let supported = crate::state::catalog::modes_for_provider(&prov)
+                        .iter()
+                        .any(|choice| choice.id == target);
+                    if !supported {
+                        self.set_toast_tone(
+                            format!(
+                                "Modus „{}“ wird von {} nicht unterstützt.",
+                                target.to_uppercase(),
+                                provider_meta(&prov).name
+                            ),
+                            ToastTone::Warn,
+                            cx,
+                        );
+                        return Some(true);
+                    }
+                    self.store.update_active_options(|o| {
+                        apply_mode_patch(&prov, target, o);
+                    });
+                    self.set_toast_tone(
+                        format!(
+                            "Modus gesetzt: {}",
+                            crate::state::catalog::mode_label(&prov, target)
+                        ),
                         ToastTone::Ok,
                         cx,
                     );

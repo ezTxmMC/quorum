@@ -35,6 +35,82 @@ const MARK_SHARDS: [BrandShard; 4] = [
     },
 ];
 
+const TRAY_ICON_PADDING: f32 = 0.04;
+const TRAY_ICON_SUPERSAMPLE: u32 = 3;
+
+/// Rasterizes the Quorum triangle-ring mark onto a transparent RGBA buffer (`size` x `size`).
+pub fn rasterize_quorum_icon_rgba(size: u32) -> Vec<u8> {
+    if size == 0 {
+        return Vec::new();
+    }
+    let side = size as usize;
+    let size_f = size as f32;
+    let scale = (size_f * (1.0 - TRAY_ICON_PADDING * 2.0)) / 100.0;
+    let offset = size_f * TRAY_ICON_PADDING;
+    let ss_f = TRAY_ICON_SUPERSAMPLE as f32;
+    let total_samples = (TRAY_ICON_SUPERSAMPLE * TRAY_ICON_SUPERSAMPLE) as f32;
+    let mut rgba = vec![0_u8; side * side * 4];
+
+    for y in 0..side {
+        for x in 0..side {
+            let mut sum_r = 0.0_f32;
+            let mut sum_g = 0.0_f32;
+            let mut sum_b = 0.0_f32;
+            let mut hits = 0.0_f32;
+
+            for sy in 0..TRAY_ICON_SUPERSAMPLE {
+                let py = y as f32 + (sy as f32 + 0.5) / ss_f;
+                let my = (py - offset) / scale;
+                for sx in 0..TRAY_ICON_SUPERSAMPLE {
+                    let px_coord = x as f32 + (sx as f32 + 0.5) / ss_f;
+                    let mx = (px_coord - offset) / scale;
+                    if let Some(color) = sample_mark_color(mx, my) {
+                        sum_r += ((color >> 16) & 0xff) as f32;
+                        sum_g += ((color >> 8) & 0xff) as f32;
+                        sum_b += (color & 0xff) as f32;
+                        hits += 1.0;
+                    }
+                }
+            }
+
+            if hits <= 0.0 {
+                continue;
+            }
+            let idx = (y * side + x) * 4;
+            rgba[idx] = (sum_r / hits).round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = (sum_g / hits).round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = (sum_b / hits).round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = ((hits / total_samples) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    rgba
+}
+
+fn sample_mark_color(x: f32, y: f32) -> Option<u32> {
+    for shard in MARK_SHARDS.iter().rev() {
+        if point_in_polygon(x, y, shard.points) {
+            return Some(shard.color);
+        }
+    }
+    None
+}
+
+fn point_in_polygon(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let Some(&(mut xj, mut yj)) = poly.last() else {
+        return false;
+    };
+    for &(xi, yi) in poly {
+        let crosses_y = (yi > y) != (yj > y);
+        if crosses_y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        xj = xi;
+        yj = yi;
+    }
+    inside
+}
+
 pub fn quorum_logo(size: f32) -> AnyElement {
     let dimension = em(size);
     canvas(
@@ -143,4 +219,22 @@ pub fn provider_dot_dimmed(provider_id: &str, diameter: f32, dimmed: bool) -> An
                 .bg(color),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rasterizes_transparent_tray_icon_with_center_mark() {
+        let rgba = rasterize_quorum_icon_rgba(64);
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        // Top-left corner stays transparent.
+        assert_eq!(rgba[3], 0);
+        // Center triangle at (50, 56) in 100x100 space should be opaque white.
+        let cx = (64.0 * (TRAY_ICON_PADDING + (1.0 - TRAY_ICON_PADDING * 2.0) * 0.50)) as usize;
+        let cy = (64.0 * (TRAY_ICON_PADDING + (1.0 - TRAY_ICON_PADDING * 2.0) * 0.56)) as usize;
+        let idx = (cy * 64 + cx) * 4;
+        assert_eq!(&rgba[idx..idx + 4], &[255, 255, 255, 255]);
+    }
 }

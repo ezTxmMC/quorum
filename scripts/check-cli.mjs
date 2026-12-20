@@ -67,7 +67,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Hallo vom 
   assert.equal((invoke('-p', '')).status, 2, 'empty prompt exits 2');
   console.log('Print-mode check passed (fake provider).');
 
-  // ACP: ein Fake-Agent spricht JSON-RPC über stdio (initialize, session/new, Updates, Berechtigungsfrage, prompt-Ergebnis).
+  // ACP: ein Fake-Agent spricht JSON-RPC über stdio (initialize, session/new, session/set_mode, Updates, Berechtigungsfrage, prompt-Ergebnis).
   const agentPath = join(bin, 'kimi');
   writeFileSync(agentPath, `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
@@ -79,14 +79,18 @@ if (process.argv.includes('--output-format')) {
 }
 if (process.argv[2] !== 'acp') process.exit(7);
 const out = (o) => writeSync(1, JSON.stringify({ jsonrpc: '2.0', ...o }) + '\\n');
-let promptId = null, permId = 900;
+let promptId = null, permId = 900, activeMode = 'default', activeModel = '';
 createInterface({ input: createReadStream(null, { fd: 0 }) }).on('line', (l) => {
   const m = JSON.parse(l);
-  if (m.method === 'initialize') out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
-  else if (m.method === 'session/new') out({ id: m.id, result: { sessionId: 'acp-1' } });
+  if (m.method === 'initialize') out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } } });
+  else if (m.method === 'session/new') out({ id: m.id, result: { sessionId: 'acp-1', modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'plan' }, { id: 'auto' }, { id: 'yolo' }] } } });
+  else if (m.method === 'session/set_model') { activeModel = m.params.modelId; out({ id: m.id, result: {} }); }
+  else if (m.method === 'session/set_mode') { activeMode = m.params.modeId; out({ id: m.id, result: {} }); }
+  else if (m.method === 'session/set_config_option') out({ id: m.id, result: { configOptions: [] } });
+  else if (m.method === 'session/close') out({ id: m.id, result: {} });
   else if (m.method === 'session/prompt') {
     promptId = m.id;
-    out({ method: 'session/update', params: { sessionId: 'acp-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hallo ACP' } } } });
+    out({ method: 'session/update', params: { sessionId: 'acp-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hallo ACP:' + activeMode + (activeModel ? ':' + activeModel : '') } } } });
     out({ method: 'session/update', params: { sessionId: 'acp-1', update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Datei lesen', kind: 'read', status: 'pending' } } });
     out({ id: permId, method: 'session/request_permission', params: { sessionId: 'acp-1', toolCall: { toolCallId: 't1', title: 'Datei schreiben' }, options: [{ optionId: 'yes', name: 'Ja', kind: 'allow_once' }, { optionId: 'no', name: 'Nein', kind: 'reject_once' }] } });
   } else if (m.id === permId) {
@@ -99,18 +103,25 @@ createInterface({ input: createReadStream(null, { fd: 0 }) }).on('line', (l) => 
   const acp = invoke('-p', 'hi', '-P', 'acp', '-m', 'kimi', '--json');
   assert.equal(acp.status, 0, acp.stderr);
   const ev = acp.stdout.trim().split('\n').map((x) => JSON.parse(x));
-  assert.ok(ev.some((e) => e.type === 'text' && e.delta === 'Hallo ACP'), 'agent text arrives');
+  assert.ok(ev.some((e) => e.type === 'text' && e.delta === 'Hallo ACP:plan'), 'agent text arrives in plan mode');
   assert.ok(ev.some((e) => e.type === 'tool_start' && e.id === 't1'), 'tool call arrives');
   assert.ok(ev.some((e) => e.type === 'tool_end' && e.output === 'ok:no'), 'permission request is rejected in read-only mode');
   assert.ok(ev.some((e) => e.type === 'session' && e.sessionId === 'acp-1'));
   console.log('Kimi Code ACP preset passed (fixture).');
 
-  const kimiCli = invoke('-p', 'hi', '-P', 'kimi', '-m', 'kimi-k3.1-pro', '--json');
-  assert.equal(kimiCli.status, 0, kimiCli.stderr);
-  const kimiEv = kimiCli.stdout.trim().split('\n').map((x) => JSON.parse(x));
-  assert.ok(kimiEv.some((e) => e.type === 'text' && e.delta === 'Hallo von Kimi Code'), 'kimi CLI text arrives');
-  assert.ok(kimiEv.some((e) => e.type === 'session' && e.sessionId === 'kimi-cli-1'));
-  console.log('Kimi Code CLI provider passed (fixture).');
+  const kimiAuto = invoke('-p', 'hi', '-P', 'kimi', '-m', 'kimi-k3.1-pro', '--permission', 'auto', '--json');
+  assert.equal(kimiAuto.status, 0, kimiAuto.stderr);
+  const kimiAutoEv = kimiAuto.stdout.trim().split('\n').map((x) => JSON.parse(x));
+  assert.ok(kimiAutoEv.some((e) => e.type === 'text' && e.delta === 'Hallo ACP:auto:kimi-code/k3.1-pro'), 'kimi auto sets ACP mode=auto and canonical model');
+  assert.ok(kimiAutoEv.some((e) => e.type === 'tool_end' && e.output === 'ok:yes'), 'kimi auto approves permission requests');
+  assert.ok(kimiAutoEv.some((e) => e.type === 'session' && e.sessionId === 'acp-1'));
+
+  const kimiYolo = invoke('-p', 'hi', '-P', 'kimi', '-m', 'kimi-k3.1-pro', '--permission', 'yolo', '--json');
+  assert.equal(kimiYolo.status, 0, kimiYolo.stderr);
+  const kimiYoloEv = kimiYolo.stdout.trim().split('\n').map((x) => JSON.parse(x));
+  assert.ok(kimiYoloEv.some((e) => e.type === 'text' && e.delta === 'Hallo ACP:yolo:kimi-code/k3.1-pro'), 'kimi yolo sets ACP mode=yolo');
+  assert.ok(kimiYoloEv.some((e) => e.type === 'tool_end' && e.output === 'ok:no'), 'kimi yolo rejects risky permission requests');
+  console.log('Kimi Code CLI provider (ACP auto & yolo) passed (fixture).');
 }
 // Fullscreen Node TUI: raw input parser (keys, bracketed paste, SGR mouse) & TrueColor markdown renderer.
 const parsedKeys = parseInputChunk('\x0b\x1b[A\x1b[<64;12;5M\x1b[200~hello paste\x1b[201~');

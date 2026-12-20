@@ -478,6 +478,34 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Geladen" => "Loaded",
         "Pause" => "Pause",
         "Abspielen" => "Play",
+        "Quorum öffnen" => "Open Quorum",
+        "Quorum anzeigen" => "Show Quorum",
+        "In den Tray ausblenden" => "Hide to tray",
+        "Beenden" => "Quit",
+        "Quorum beenden" => "Quit Quorum",
+        "Fenster schließen und Quorum im Hintergrund weiterführen" => {
+            "Close the window and keep Quorum running in the background"
+        }
+        "Fenster, Tray-Symbol und Hintergrunddienst beenden" => {
+            "Close window, tray icon and background service"
+        }
+        "System-Tray ist aktuell nicht aktiv." => "System tray is currently not active.",
+        "System-Tray & Hintergrundbetrieb" => "System Tray & Background Mode",
+        "Mit `quorum --tray` startet Quorum direkt versteckt im System-Tray." => {
+            "Launch with `quorum --tray` to start hidden directly in the system tray."
+        }
+        "Im System-Tray anzeigen" => "Show in system tray",
+        "Zeigt das Quorum-Symbol in der Systemleiste zum schnellen Öffnen und Beenden." => {
+            "Displays the Quorum icon in the system tray for quick access and quitting."
+        }
+        "Beim Schließen im Tray weiterlaufen" => "Keep running in tray on close",
+        "Fenster schließen blendet Quorum in den Tray aus; Strg+Q oder das Tray-Menü beendet die App vollständig." => {
+            "Closing the window hides Quorum to the tray; use Ctrl+Q or the tray menu to quit."
+        }
+        "Kein System-Tray-Host erkannt (z. B. GNOME ohne AppIndicator). Beim Schließen wird Quorum daher regulär beendet." => {
+            "No system tray host detected (e.g. GNOME without AppIndicator). Closing the window will quit Quorum normally."
+        }
+        "Quorum vollständig beenden" => "Quit Quorum completely",
         _ => key,
     }
 }

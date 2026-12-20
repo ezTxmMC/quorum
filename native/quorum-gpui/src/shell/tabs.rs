@@ -66,15 +66,17 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                 session.title.clone()
             };
             div()
+                .id(SharedString::from(format!("tab-item-{tab_id}")))
                 .h(em(32.0))
-                .min_w(em(108.0))
+                .min_w(em(120.0))
                 .max_w(em(220.0))
                 .flex_1()
-                .px(em(10.0))
+                .flex_shrink_0()
+                .pr(em(6.0))
                 .rounded_t(theme.radius_sm)
                 .flex()
                 .items_center()
-                .gap(em(6.0))
+                .gap(em(4.0))
                 .bg(if active {
                     theme.island
                 } else {
@@ -96,6 +98,7 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _ev, _win, cx| {
+                        cx.stop_propagation();
                         this.close_chat_tab(&middle_close_id, cx);
                     }),
                 )
@@ -103,7 +106,10 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                     div()
                         .id(SharedString::from(format!("tab-open-{tab_id}")))
                         .flex_1()
+                        .h_full()
                         .min_w_0()
+                        .pl(em(10.0))
+                        .pr(em(2.0))
                         .flex()
                         .items_center()
                         .gap(em(6.0))
@@ -148,7 +154,9 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                             tr(app.lang, "Tab schließen"),
                             Some("Ctrl+W"),
                         ))
+                        .on_mouse_down(MouseButton::Left, |_ev, _win, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            cx.stop_propagation();
                             this.close_chat_tab(&close_id, cx);
                         }))
                         .child(icon_for_btn("x", 11.0, theme)),

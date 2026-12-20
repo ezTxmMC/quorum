@@ -533,22 +533,28 @@ pub fn modes_for_provider(provider: &str) -> &'static [ModeChoice] {
         ],
         "kimi" => &[
             ModeChoice {
+                id: "ask",
+                icon: "message-circle-question",
+                label: "Manuell / Ask",
+                hint: "Nur Lesen automatisch – Änderungen und Befehle erfordern Freigabe",
+            },
+            ModeChoice {
                 id: "plan",
                 icon: "map",
                 label: "Plan",
                 hint: "Nur lesen und planen, nichts ändern",
             },
             ModeChoice {
+                id: "yolo",
+                icon: "zap",
+                label: "YOLO",
+                hint: "Ask When Needed: Routine-Edits & Befehle automatisch, riskante Aktionen fragen nach",
+            },
+            ModeChoice {
                 id: "auto",
                 icon: "sparkles",
                 label: "Auto",
-                hint: "Automatische Freigabe nach Einschätzung der CLI",
-            },
-            ModeChoice {
-                id: "full",
-                icon: "shield-alert",
-                label: "Full access",
-                hint: "Coder-Agent (--agent coder) mit vollem Zugriff",
+                hint: "Never Ask: alles läuft und entscheidet sich vollautomatisch ohne Rückfragen",
             },
         ],
         "acp" => &[
@@ -575,6 +581,7 @@ pub fn mode_icon(mode_id: &str) -> &'static str {
         "ask" => "message-circle-question",
         "edit" => "file-pen-line",
         "plan" | "readonly" => "map",
+        "yolo" => "zap",
         "auto" | "allow" => "sparkles",
         "noask" => "bell-off",
         "full" => "shield-alert",
@@ -591,6 +598,7 @@ pub fn mode_label(provider: &str, mode_id: &str) -> &'static str {
         "edit" => "Accept edits",
         "review" => "Request review",
         "plan" => "Plan",
+        "yolo" => "YOLO",
         "readonly" => "Nur lesen",
         "allow" => "Freigegeben",
         "noask" => "Nicht fragen",
@@ -624,12 +632,10 @@ pub fn apply_mode_patch(provider: &str, mode_id: &str, opts: &mut ProviderOption
         ("antigravity", "ask") => opts.permission = Some("default".to_owned()),
         ("antigravity", "auto") => opts.permission = Some("auto".to_owned()),
         ("antigravity", "full") => opts.full_access = Some(true),
+        ("kimi", "ask" | "manual" | "default") => opts.permission = Some("manual".to_owned()),
         ("kimi", "plan") => opts.permission = Some("plan".to_owned()),
-        ("kimi", "auto") => opts.permission = Some("auto".to_owned()),
-        ("kimi", "full") => {
-            opts.permission = Some("coder".to_owned());
-            opts.full_access = Some(true);
-        }
+        ("kimi", "yolo") => opts.permission = Some("yolo".to_owned()),
+        ("kimi", "auto" | "full" | "coder") => opts.permission = Some("auto".to_owned()),
         ("acp", "readonly") => opts.permission = Some("readonly".to_owned()),
         ("acp", "allow") => opts.permission = Some("allow".to_owned()),
         _ => {}
@@ -639,6 +645,14 @@ pub fn apply_mode_patch(provider: &str, mode_id: &str, opts: &mut ProviderOption
 pub fn current_mode_id(provider: &str, opts: &ProviderOptions) -> &'static str {
     let perm = opts.permission.as_deref().unwrap_or("");
     let sandbox = opts.sandbox.as_deref().unwrap_or("");
+    if provider == "kimi" {
+        return match perm {
+            "plan" => "plan",
+            "manual" | "default" | "ask" => "ask",
+            "yolo" => "yolo",
+            _ => "auto",
+        };
+    }
     if opts.full_access.unwrap_or(false)
         || perm == "bypassPermissions"
         || sandbox == "danger-full-access"
@@ -665,11 +679,6 @@ pub fn current_mode_id(provider: &str, opts: &ProviderOptions) -> &'static str {
             "auto" => "auto",
             "default" => "ask",
             _ => "ask",
-        },
-        "kimi" => match perm {
-            "plan" => "plan",
-            "coder" => "full",
-            _ => "auto",
         },
         "acp" => match perm {
             "allow" => "allow",
@@ -1208,7 +1217,7 @@ pub fn provider_features(provider: &str) -> &'static [&'static str] {
             "Sitzungen fortsetzen",
         ],
         "kimi" => &[
-            "Plan-, Auto- & Full-Access-Modi",
+            "Manuell-, Plan-, YOLO- & Auto-Modi",
             "Denktiefe (Low / High / Max)",
             "Sitzungen fortsetzen",
             "Diagnose & Anbieter-Liste",
@@ -1407,10 +1416,19 @@ mod tests {
     #[test]
     fn kimi_modes_apply_and_roundtrip() {
         let mut opts = ProviderOptions::default();
-        apply_mode_patch("kimi", "plan", &mut opts);
-        assert_eq!(current_mode_id("kimi", &opts), "plan");
-        apply_mode_patch("kimi", "full", &mut opts);
-        assert_eq!(current_mode_id("kimi", &opts), "full");
+        for mode in ["ask", "plan", "yolo", "auto"] {
+            apply_mode_patch("kimi", mode, &mut opts);
+            assert_eq!(current_mode_id("kimi", &opts), mode);
+        }
+        // Legacy sessions saved with coder + full_access map to Auto (Never Ask).
+        let legacy = ProviderOptions {
+            permission: Some("coder".to_owned()),
+            full_access: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(current_mode_id("kimi", &legacy), "auto");
+        assert_eq!(mode_label("kimi", "yolo"), "YOLO");
+        assert_eq!(mode_icon("yolo"), "zap");
     }
 
     #[test]

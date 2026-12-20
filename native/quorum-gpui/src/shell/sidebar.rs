@@ -5,7 +5,7 @@ use crate::state::context::effective_chat_mode;
 use crate::state::models::ChatSession;
 use crate::state::store::{Route, SettingsTab, format_ago, search_snippet, short_path};
 use crate::state::usage::local_midnight_ms;
-use crate::theme::{em, with_alpha};
+use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::motion::{
@@ -17,8 +17,8 @@ use crate::ui::primitives::{
     icon_for_danger_btn, island, island_float, section_eyebrow, simple_tooltip,
 };
 use gpui::{
-    AnimationExt, AnyElement, Context, Empty, FontWeight, MouseButton, MouseDownEvent,
-    SharedString, Window, div, prelude::*,
+    AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, DragMoveEvent, Empty, FontWeight,
+    MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -86,11 +86,21 @@ fn cached_sidebar_projection(app: &QuorumApp, query: &str) -> Arc<SidebarProject
         .filter(|s| s.has_messages() || app.store.is_session_running(&s.id))
         .collect();
 
-    let pinned: Vec<usize> = sessions
+    let mut pinned: Vec<usize> = sessions
         .iter()
         .filter(|s| s.pinned.unwrap_or(false))
         .filter_map(|s| id_to_idx.get(s.id.as_str()).copied())
         .collect();
+    let pinned_order = &app.store.data.settings.pinned_order;
+    if !pinned_order.is_empty() {
+        pinned.sort_by_key(|&idx| {
+            let id = app.store.data.sessions[idx].id.as_str();
+            pinned_order
+                .iter()
+                .position(|entry| entry == id)
+                .unwrap_or(usize::MAX)
+        });
+    }
     let unpinned: Vec<&ChatSession> = sessions
         .into_iter()
         .filter(|s| !s.pinned.unwrap_or(false))
@@ -139,6 +149,74 @@ impl Render for SidebarResizeGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         Empty
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct PinnedChatDrag {
+    pub session_id: String,
+    pub title: String,
+    pub provider: String,
+}
+
+struct PinnedChatDragGhost {
+    title: String,
+    provider: String,
+    theme: Theme,
+}
+
+impl Render for PinnedChatDragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+        div()
+            .px(em(10.0))
+            .py(em(5.5))
+            .max_w(em(230.0))
+            .rounded(theme.radius_sm)
+            .bg(theme.overlay)
+            .border_1()
+            .border_color(with_alpha(theme.accent, 0.75))
+            .shadow_md()
+            .opacity(0.95)
+            .flex()
+            .items_center()
+            .gap(em(6.0))
+            .child(icon("grip-vertical", 11.0, theme.accent))
+            .child(provider_mark(&self.provider, 12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(em(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .truncate()
+                    .child(SharedString::from(self.title.clone())),
+            )
+    }
+}
+
+fn render_pinned_drop_indicator(theme: &Theme, at_bottom: bool) -> AnyElement {
+    let line = div()
+        .absolute()
+        .left(em(6.0))
+        .right(em(6.0))
+        .h(em(2.0))
+        .rounded_full()
+        .bg(theme.accent)
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .ml(em(-2.0))
+                .w(em(5.0))
+                .h(em(5.0))
+                .rounded_full()
+                .bg(theme.accent),
+        );
+    if at_bottom {
+        return line.bottom(em(-1.0)).into_any_element();
+    }
+    line.top(em(-1.0)).into_any_element()
 }
 
 pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
@@ -484,13 +562,25 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                     ),
                             )
                             .when(!pinned_collapsed || !needle.is_empty(), |list| {
-                                list.children(proj.pinned.iter().filter_map(|&idx| {
-                                    app.store
-                                        .data
-                                        .sessions
-                                        .get(idx)
-                                        .map(|s| render_chat_row(app, s, group_by, needle, cx))
-                                }))
+                                let can_reorder = proj.pinned.len() >= 2;
+                                list.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .children(proj.pinned.iter().filter_map(|&idx| {
+                                            app.store.data.sessions.get(idx).map(|s| {
+                                                render_chat_row(
+                                                    app,
+                                                    s,
+                                                    group_by,
+                                                    needle,
+                                                    can_reorder,
+                                                    cx,
+                                                )
+                                            })
+                                        })),
+                                )
                             }),
                     )
                 })
@@ -912,11 +1002,9 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                 .border_color(theme.border)
                                         })
                                         .children(render_indices.iter().filter_map(|&idx| {
-                                            app.store
-                                                .data
-                                                .sessions
-                                                .get(idx)
-                                                .map(|s| render_chat_row(app, s, group_by, needle, cx))
+                                            app.store.data.sessions.get(idx).map(|s| {
+                                                render_chat_row(app, s, group_by, needle, false, cx)
+                                            })
                                         })),
                                 )
                             })
@@ -980,6 +1068,7 @@ fn render_chat_row(
     session: &ChatSession,
     group_by: &str,
     needle: &str,
+    draggable_pinned: bool,
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
@@ -1043,6 +1132,26 @@ fn render_chat_row(
     let has_draft = app.drafts_by_chat.contains_key(&session.id);
     let sid_mid = session.id.clone();
     let sid_dbl = session.id.clone();
+    let is_being_dragged =
+        draggable_pinned && app.pinned_drag_id.as_deref() == Some(session.id.as_str());
+    let drop_indicator = draggable_pinned
+        .then(|| {
+            app.pinned_drag_target
+                .as_ref()
+                .filter(|(tid, _)| tid == &session.id)
+                .map(|(_, after)| *after)
+        })
+        .flatten();
+    let drag_payload = PinnedChatDrag {
+        session_id: session.id.clone(),
+        title: session.title.clone(),
+        provider: session.provider.clone(),
+    };
+    let drag_theme = *theme;
+    let sid_click_open = sid_open.clone();
+    let sid_click_dbl = sid_dbl.clone();
+    let sid_drag_move = session.id.clone();
+    let sid_drop = session.id.clone();
 
     div()
         .id(SharedString::from(format!("chat-item-{}", session.id)))
@@ -1061,12 +1170,82 @@ fn render_chat_row(
             gpui::transparent_black()
         })
         .hover(|s| s.bg(if active { theme.active } else { theme.hover }))
+        .when(is_being_dragged, |d| d.opacity(0.42))
         .on_mouse_down(
             MouseButton::Middle,
             cx.listener(move |this, _ev, _win, cx| {
                 this.select_chat(&sid_mid, true, cx);
             }),
         )
+        // Pinned rows share `on_click` and `on_drag` on the same container so GPUI cancels
+        // click selection as soon as pointer travel exceeds the drag threshold.
+        .when(draggable_pinned, |row| {
+            row.cursor_grab()
+                .on_click(cx.listener(move |this, ev: &ClickEvent, win, cx| {
+                    if ev.modifiers().control || ev.modifiers().platform {
+                        this.select_chat(&sid_click_open, true, cx);
+                    } else if ev.click_count() >= 2 {
+                        this.start_chat_rename(&sid_click_dbl, win, cx);
+                    } else {
+                        this.select_chat(&sid_click_open, false, cx);
+                    }
+                }))
+                .on_drag(drag_payload, move |drag, _offset, _win, cx| {
+                    let title = drag.title.clone();
+                    let provider = drag.provider.clone();
+                    cx.new(|_| PinnedChatDragGhost {
+                        title,
+                        provider,
+                        theme: drag_theme,
+                    })
+                })
+                .can_drop(|value, _win, _cx| value.is::<PinnedChatDrag>())
+                .on_drag_move(cx.listener(
+                    move |this, ev: &DragMoveEvent<PinnedChatDrag>, window, cx| {
+                        let dragged_id = ev.drag(cx).session_id.clone();
+                        let mut changed = false;
+                        if this.pinned_drag_id.as_deref() != Some(dragged_id.as_str()) {
+                            this.pinned_drag_id = Some(dragged_id.clone());
+                            changed = true;
+                        }
+                        if ev.bounds.contains(&ev.event.position) {
+                            cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
+                            let mid_y = ev.bounds.origin.y + ev.bounds.size.height * 0.5;
+                            let after = ev.event.position.y >= mid_y;
+                            let next = if dragged_id == sid_drag_move {
+                                None
+                            } else {
+                                Some((sid_drag_move.clone(), after))
+                            };
+                            if this.pinned_drag_target != next {
+                                this.pinned_drag_target = next;
+                                changed = true;
+                            }
+                        } else if this
+                            .pinned_drag_target
+                            .as_ref()
+                            .is_some_and(|(tid, _)| tid == &sid_drag_move)
+                        {
+                            this.pinned_drag_target = None;
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_drop(cx.listener(move |this, drag: &PinnedChatDrag, _win, cx| {
+                    let insert_after = this
+                        .pinned_drag_target
+                        .as_ref()
+                        .filter(|(tid, _)| tid == &sid_drop)
+                        .is_some_and(|(_, after)| *after);
+                    this.reorder_pinned_chat(&drag.session_id, &sid_drop, insert_after, cx);
+                }))
+        })
+        .when_some(drop_indicator, |row, after| {
+            row.child(render_pinned_drop_indicator(theme, after))
+        })
         .child(
             div()
                 .id(SharedString::from(format!("chat-row-{}", session.id)))
@@ -1074,20 +1253,30 @@ fn render_chat_row(
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(em(8.0))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                        if ev.modifiers.control || ev.modifiers.platform {
-                            this.select_chat(&sid_open, true, cx);
-                        } else if ev.click_count >= 2 {
-                            this.start_chat_rename(&sid_dbl, win, cx);
-                        } else {
-                            this.select_chat(&sid_open, false, cx);
-                        }
-                    }),
-                )
+                .gap(em(if draggable_pinned { 6.0 } else { 8.0 }))
+                .when(!draggable_pinned, |d| {
+                    d.cursor_pointer().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                            if ev.modifiers.control || ev.modifiers.platform {
+                                this.select_chat(&sid_open, true, cx);
+                            } else if ev.click_count >= 2 {
+                                this.start_chat_rename(&sid_dbl, win, cx);
+                            } else {
+                                this.select_chat(&sid_open, false, cx);
+                            }
+                        }),
+                    )
+                })
+                .when(draggable_pinned, |row| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .opacity(0.42)
+                            .group_hover(row_group.clone(), |s| s.opacity(0.95))
+                            .child(icon("grip-vertical", 10.5, theme.subtle)),
+                    )
+                })
                 .child(provider_mark(&session.provider, 12.0))
                 .child(
                     div()
@@ -1171,6 +1360,9 @@ fn render_chat_row(
                 .gap(em(1.0))
                 .opacity(0.0)
                 .group_hover(row_group, |s| s.opacity(1.0))
+                // Block MouseDown from bubbling into the underlying `chat-row` select handler
+                // without calling `.occlude()`, so the parent's `group_hover` stays active.
+                .on_mouse_down(MouseButton::Left, |_ev, _win, cx| cx.stop_propagation())
                 .child(
                     icon_btn(theme, 22.0)
                         .id(SharedString::from(format!("pin-row-{}", session.id)))
@@ -1184,6 +1376,7 @@ fn render_chat_row(
                             None,
                         ))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            cx.stop_propagation();
                             this.toggle_pin_chat(&sid_pin, cx);
                         }))
                         .child(icon(
@@ -1197,6 +1390,7 @@ fn render_chat_row(
                         .id(SharedString::from(format!("ren-row-{}", session.id)))
                         .tooltip(simple_tooltip(*theme, tr(lang, "Umbenennen"), None))
                         .on_click(cx.listener(move |this, _ev, win, cx| {
+                            cx.stop_propagation();
                             this.start_chat_rename(&sid_rename, win, cx);
                         }))
                         .child(icon_for_btn("pencil", 11.5, theme)),
@@ -1210,6 +1404,7 @@ fn render_chat_row(
                             None,
                         ))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            cx.stop_propagation();
                             this.pick_move_session(sid_move.clone(), cx);
                         }))
                         .child(icon_for_btn("folder-input", 11.5, theme)),
@@ -1219,6 +1414,7 @@ fn render_chat_row(
                         .id(SharedString::from(format!("tab-row-{}", session.id)))
                         .tooltip(simple_tooltip(*theme, tr(lang, "In Tab öffnen"), None))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            cx.stop_propagation();
                             this.select_chat(&sid_tab, true, cx);
                         }))
                         .child(icon_for_btn("panel-top", 11.5, theme)),
@@ -1228,6 +1424,7 @@ fn render_chat_row(
                         .id(SharedString::from(format!("del-row-{}", session.id)))
                         .tooltip(simple_tooltip(*theme, tr(lang, "Löschen"), None))
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            cx.stop_propagation();
                             this.delete_chat(&sid_del, cx);
                         }))
                         .child(icon_for_danger_btn("trash-2", 11.5, theme)),

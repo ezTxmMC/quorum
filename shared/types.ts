@@ -371,6 +371,8 @@ export interface Settings {
   rememberLastChat?: boolean;
   showOlderModels?: boolean;
   showUsageInComposer?: boolean;
+  /** Benutzerdefinierte Reihenfolge angehefteter Chats in der Seitenleiste. */
+  pinnedOrder?: string[];
   /** Benutzerdefinierte Reihenfolge der Anbieter in Auswahlmenüs und Einstellungen. */
   providerOrder?: ProviderId[];
   /** Deaktivierte Anbieter: werden in der Modellauswahl, bei Fallbacks und für neue Chats übersprungen. */

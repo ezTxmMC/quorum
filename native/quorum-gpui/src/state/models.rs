@@ -397,6 +397,10 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub auto_import: bool,
     #[serde(default)]
+    pub tray_enabled: Option<bool>,
+    #[serde(default)]
+    pub close_to_tray: Option<bool>,
+    #[serde(default)]
     pub hardware_acceleration: Option<bool>,
     #[serde(default)]
     pub show_older_models: Option<bool>,
@@ -430,6 +434,8 @@ pub struct Settings {
     pub last_active_chat_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub open_tabs: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub pinned_order: Vec<String>,
     #[serde(default)]
     pub terminal_height: Option<f32>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -474,6 +480,8 @@ impl Default for Settings {
             default_cwd: String::new(),
             system_prompt: None,
             auto_import: true,
+            tray_enabled: Some(true),
+            close_to_tray: Some(true),
             hardware_acceleration: Some(true),
             show_older_models: Some(false),
             show_usage_in_composer: Some(true),
@@ -494,6 +502,7 @@ impl Default for Settings {
             ui_zoom: None,
             last_active_chat_id: None,
             open_tabs: Vec::new(),
+            pinned_order: Vec::new(),
             terminal_height: Some(260.0),
             provider_order: Vec::new(),
             disabled_providers: Vec::new(),

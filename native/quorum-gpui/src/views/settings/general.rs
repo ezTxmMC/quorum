@@ -41,6 +41,7 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
         ("Strg+`", "Terminal des Chats umschalten"),
         ("Strg++ / − / 0", "Oberfläche skalieren / zurücksetzen"),
         ("Strg+,", "Einstellungen öffnen"),
+        ("Strg+Q", "Quorum vollständig beenden"),
         ("Esc", "Menü / Suche / Dialog schließen oder Lauf stoppen"),
     ];
     let entity_lang = cx.entity().downgrade();
@@ -109,6 +110,72 @@ pub(super) fn render_general_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -
                         )),
                 ),
         )
+        .child({
+            let tray_enabled = settings.tray_enabled.unwrap_or(true);
+            let close_to_tray = settings.close_to_tray.unwrap_or(true);
+            let status = crate::shell::tray::tray_status_for(cx, close_to_tray);
+            section_card(theme)
+                .child(card_title(
+                    theme,
+                    tr(lang, "System-Tray & Hintergrundbetrieb"),
+                    Some(tr(
+                        lang,
+                        "Mit `quorum --tray` startet Quorum direkt versteckt im System-Tray.",
+                    )),
+                ))
+                .child(inline_toggle(
+                    theme,
+                    "set-tray-enabled",
+                    tr(lang, "Im System-Tray anzeigen"),
+                    tr(
+                        lang,
+                        "Zeigt das Quorum-Symbol in der Systemleiste zum schnellen Öffnen und Beenden.",
+                    ),
+                    tray_enabled,
+                    false,
+                    cx.listener(move |this, _ev, _win, cx| {
+                        this.set_tray_enabled(!tray_enabled, cx);
+                    }),
+                ))
+                .child(inline_toggle(
+                    theme,
+                    "set-close-to-tray",
+                    tr(lang, "Beim Schließen im Tray weiterlaufen"),
+                    tr(
+                        lang,
+                        "Fenster schließen blendet Quorum in den Tray aus; Strg+Q oder das Tray-Menü beendet die App vollständig.",
+                    ),
+                    close_to_tray,
+                    !tray_enabled,
+                    cx.listener(move |this, _ev, _win, cx| {
+                        if !tray_enabled {
+                            return;
+                        }
+                        this.set_close_to_tray(!close_to_tray, cx);
+                    }),
+                ))
+                .when(
+                    tray_enabled && status.tray_host_checked && !status.tray_host_available,
+                    |card| {
+                        card.child(
+                            div()
+                                .w_full()
+                                .px(em(10.0))
+                                .py(em(7.0))
+                                .rounded(theme.radius_sm)
+                                .bg(theme.warn_soft)
+                                .border_1()
+                                .border_color(with_alpha(theme.warn, 0.35))
+                                .text_size(em(11.5))
+                                .text_color(theme.warn)
+                                .child(tr(
+                                    lang,
+                                    "Kein System-Tray-Host erkannt (z. B. GNOME ohne AppIndicator). Beim Schließen wird Quorum daher regulär beendet.",
+                                )),
+                        )
+                    },
+                )
+        })
         .child({
             let hw_accel = settings.hardware_acceleration.unwrap_or(true);
             section_card(theme)

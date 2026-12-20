@@ -31,6 +31,8 @@ pub enum PaletteAction {
     ExportWorkspaceZip,
     ToggleGoalMode,
     StopGoal,
+    HideToTray,
+    QuitApp,
     SelectChat(String),
 }
 
@@ -356,6 +358,28 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
             shortcut: None,
             action: PaletteAction::OpenSettings(SettingsTab::Updates),
         },
+        PaletteItem {
+            id: "cmd-hide-to-tray".into(),
+            label: tr(lang, "In den Tray ausblenden").into(),
+            subtitle: tr(
+                lang,
+                "Fenster schließen und Quorum im Hintergrund weiterführen",
+            )
+            .into(),
+            icon_name: "minimize-2",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::HideToTray,
+        },
+        PaletteItem {
+            id: "cmd-quit-app".into(),
+            label: tr(lang, "Quorum beenden").into(),
+            subtitle: tr(lang, "Fenster, Tray-Symbol und Hintergrunddienst beenden").into(),
+            icon_name: "circle-x",
+            provider_dot_id: None,
+            shortcut: Some("Ctrl+Q"),
+            action: PaletteAction::QuitApp,
+        },
     ];
 
     // Search across all chats when a query is typed so older sessions are always reachable via Ctrl+K.
@@ -512,6 +536,24 @@ impl QuorumApp {
                 if let Some(sid) = self.store.active_session_id.clone() {
                     self.stop_goal_in_session(&sid, cx);
                 }
+            }
+            PaletteAction::HideToTray => {
+                let status = crate::shell::tray::tray_status_for(
+                    cx,
+                    self.store.data.settings.close_to_tray.unwrap_or(true),
+                );
+                if status.tray_active && status.tray_host_available {
+                    cx.defer(crate::shell::tray::hide_main_window_to_tray);
+                } else {
+                    self.set_toast_tone(
+                        tr(self.lang, "System-Tray ist aktuell nicht aktiv."),
+                        ToastTone::Warn,
+                        cx,
+                    );
+                }
+            }
+            PaletteAction::QuitApp => {
+                cx.defer(crate::shell::tray::quit_application);
             }
             PaletteAction::SelectChat(id) => {
                 self.select_chat(&id, false, cx);

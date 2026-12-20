@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { API_PRESETS } from '../shared/api-presets.ts';
-import { KIMI_MODELS, PROVIDERS, canonicalModel, modelChoices, modelLabel, modesFor } from '../shared/catalog.ts';
+import { KIMI_MODELS, PROVIDERS, canonicalModel, currentMode, modeLabel, modePatch, modelChoices, modelLabel, modesFor } from '../shared/catalog.ts';
 import { parseKimiModels } from '../shared/kimi-models.ts';
 import { apiCost, priceFor } from '../shared/pricing.ts';
-import { KimiParser, buildKimi } from '../electron/providers/kimi.ts';
+import { KimiParser, buildKimi, kimiAcpMode, kimiAllowsPermissionPrompts, kimiShouldUseAcp } from '../electron/providers/kimi.ts';
 
 const kimiPreset = API_PRESETS.find((preset) => preset.name === 'Kimi AI');
 assert.ok(kimiPreset, 'Kimi AI API preset exists');
@@ -35,7 +35,26 @@ assert.equal(parseKimiModels(JSON.stringify({ models: { a: { provider: 'managed:
 const dynamic = { kimi: { installed: true, models: listed } };
 assert.deepEqual(modelChoices('kimi', dynamic).map((model) => model.id), ['kimi-code/k3.1-pro', 'kimi-code/kimi-for-coding', 'custom/x', 'kimi-code/k3'], 'the CLI list replaces the built-in fallback');
 assert.ok(modelChoices('kimi', {}).some((model) => model.id === 'kimi-code/k3'), 'fallback list without the CLI');
-assert.deepEqual(modesFor('kimi'), ['plan', 'auto', 'full'], 'kimi supports plan, auto, and full/coder modes');
+assert.deepEqual(modesFor('kimi'), ['ask', 'plan', 'yolo', 'auto'], 'kimi supports ask, plan, yolo, and auto modes');
+for (const mode of modesFor('kimi')) {
+  const patched = modePatch('kimi', mode);
+  assert.equal(currentMode('kimi', patched), mode, `kimi mode ${mode} roundtrips`);
+}
+assert.equal(currentMode('kimi', { permission: 'coder', fullAccess: true }), 'auto', 'legacy coder/fullAccess maps to auto');
+assert.equal(modeLabel('kimi', 'yolo'), 'YOLO');
+assert.equal(modeLabel('kimi', 'auto'), 'Auto');
+assert.equal(kimiAcpMode({ permission: 'manual' }), 'default');
+assert.equal(kimiAcpMode({ permission: 'plan' }), 'plan');
+assert.equal(kimiAcpMode({ permission: 'yolo' }), 'yolo');
+assert.equal(kimiAcpMode({ permission: 'auto' }), 'auto');
+assert.equal(kimiAcpMode({ permission: 'coder', fullAccess: true }), 'auto');
+assert.equal(kimiAcpMode({ chatMode: 'text', permission: 'auto' }), 'default');
+assert.equal(kimiAllowsPermissionPrompts('auto'), true);
+assert.equal(kimiAllowsPermissionPrompts('yolo'), false);
+assert.equal(kimiAllowsPermissionPrompts('plan'), false);
+assert.equal(kimiAllowsPermissionPrompts('default'), false);
+assert.equal(kimiShouldUseAcp({ permission: 'yolo' }), true);
+assert.equal(kimiShouldUseAcp({ permission: 'yolo', extraArgs: '--max-steps 5' }), false);
 
 assert.equal(modelLabel({ id: 'kimi-k3.1-pro', label: 'kimi-k3.1-pro' }), 'Kimi K3.1 Pro');
 assert.equal(modelLabel({ id: 'kimi-k3.1-pro-highspeed', label: 'kimi-k3.1-pro-highspeed' }), 'Kimi K3.1 Pro Highspeed');

@@ -101,6 +101,14 @@ pub fn cancel_smooth_scroll(key: &str) {
     });
 }
 
+pub fn cancel_all_smooth_scrolls() {
+    SMOOTH_SCROLL_REGISTRY.with(|cell| {
+        for entry in cell.borrow_mut().values_mut() {
+            entry.active = false;
+        }
+    });
+}
+
 fn schedule_smooth_scroll_frame(key: String, handle: ScrollHandle, window: &Window) {
     window.on_next_frame(move |window, _cx| {
         let step_result = SMOOTH_SCROLL_REGISTRY.with(|cell| {

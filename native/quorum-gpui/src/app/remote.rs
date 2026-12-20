@@ -160,9 +160,9 @@ impl QuorumApp {
                     return;
                 }
                 if let Some(pinned) = cmd["pinned"].as_bool() {
-                    self.remote_cmd_mutate_session(sid, cx, |sess| {
-                        sess.pinned = Some(pinned);
-                    });
+                    self.ensure_session_hydrated_sync(sid);
+                    self.store.set_pin(sid, pinned);
+                    cx.notify();
                 } else {
                     self.toggle_pin_chat(sid, cx);
                 }

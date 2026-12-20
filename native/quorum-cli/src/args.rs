@@ -104,7 +104,7 @@ Options:
   -P, --provider <id>        claude | codex | antigravity | kimi | opencode | acp | ollama | local | api
   -m, --model <id>           Model ID
       --effort <level>       Effort level (low | medium | high | xhigh | max)
-      --permission <mode>    Permission mode (ask | edit | plan | auto | noask | full)
+      --permission <mode>    Permission mode (ask | edit | plan | yolo | auto | noask | full)
   -c, --continue             Continue the most recent chat in the working directory
   -p, --print <prompt>       Non-interactive one-shot mode (use '-' to read from stdin)
       --goal <objective>     Start autonomous goal loop in TUI (or headless with `goal` subcommand)

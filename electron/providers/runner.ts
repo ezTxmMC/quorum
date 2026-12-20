@@ -9,7 +9,8 @@ import type { Attachment, HubEvent, ProviderId, RunRequest } from '../../shared/
 import { buildClaude, ClaudeParser } from './claude';
 import { buildCodex, CodexParser } from './codex';
 import { buildAntigravity, AntigravityParser } from './antigravity';
-import { buildKimi, KimiParser } from './kimi';
+import { buildKimi, KimiParser, kimiShouldUseAcp } from './kimi';
+import { cancelAllKimi, cancelKimi, runKimiAcp } from './kimi-acp';
 import { resolveAntigravityOptions, resolveBinary } from './detect';
 import { sandboxLaunch } from './sandbox';
 import { cancelAllOllama, cancelOllama, runOllama } from './ollama';
@@ -84,6 +85,12 @@ export async function runCli(
   if (!bin) {
     emit({ type: 'done', ok: false, error: `CLI für ${req.provider} nicht gefunden.` });
     return { ok: false, text: '' };
+  }
+  if (req.provider === 'kimi' && kimiShouldUseAcp(req.options)) {
+    const acpResult = await runKimiAcp(req, emit, bin);
+    if (!acpResult.unsupported) {
+      return { ok: acpResult.ok, sessionId: acpResult.sessionId, text: acpResult.text };
+    }
   }
   // Anhänge aus dem Speicher: Claude (Live-Modus) bekommt Bilder direkt als Base64 im Nachrichtenstrom – ohne Datei.
   // Alle anderen CLIs können nur Dateien lesen: dafür kurzlebige Temp-Dateien, die nach dem Lauf sofort wieder gelöscht werden.
@@ -235,7 +242,7 @@ function tail(s: string): string {
 }
 
 export function cancelRun(runId: string): void {
-  if (cancelApi(runId) || cancelAcp(runId) || cancelOllama(runId) || cancelLocalChat(runId)) return;
+  if (cancelApi(runId) || cancelAcp(runId) || cancelKimi(runId) || cancelOllama(runId) || cancelLocalChat(runId)) return;
   const p = procs.get(runId);
   if (!p || p.pid === undefined) return;
   try {
@@ -258,6 +265,7 @@ export function cancelRun(runId: string): void {
 export function cancelAll(): void {
   cancelAllApi();
   cancelAllAcp();
+  cancelAllKimi();
   cancelAllOllama();
   for (const id of [...procs.keys()]) cancelRun(id);
 }
