@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use quorum_core::plan::{PlanStore, hash, parse_generated};
 use serde_json::{Value, json};
 use std::{

@@ -401,15 +401,13 @@ fn render_picker_body(
             .min_h_0()
             .child(render_provider_column(props, data, callbacks))
             .child(
-                div()
-                    .id("picker-model-col")
+                crate::ui::motion::smooth_scroll_y("picker-model-col")
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .p(em(6.0))
                     .flex()
                     .flex_col()
-                    .overflow_y_scroll()
                     .children(rendered_groups),
             )
             .into_any_element();
@@ -429,15 +427,13 @@ fn render_picker_body(
             )
         })
         .collect();
-    div()
-        .id("picker-single-col")
+    crate::ui::motion::smooth_scroll_y("picker-single-col")
         .w_full()
         .max_h(em(320.0))
         .p(em(6.0))
         .flex()
         .flex_col()
         .gap(em(8.0))
-        .overflow_y_scroll()
         .children(rendered_groups)
         .into_any_element()
 }
@@ -448,8 +444,7 @@ fn render_provider_column(
     callbacks: &ModelPickerCallbacks,
 ) -> AnyElement {
     let theme = props.theme;
-    div()
-        .id("picker-provider-col")
+    crate::ui::motion::smooth_scroll_y("picker-provider-col")
         .w(em(160.0))
         .flex_shrink_0()
         .h_full()
@@ -460,7 +455,6 @@ fn render_provider_column(
         .flex()
         .flex_col()
         .gap(em(2.0))
-        .overflow_y_scroll()
         .children(data.groups.iter().map(|group| {
             let pid = group.provider;
             let meta = provider_meta(pid);

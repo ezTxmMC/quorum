@@ -10,8 +10,16 @@ VERSION_CLEAN="${RELEASE_TAG#v}"
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-TARGET_DIR="${CARGO_TARGET_DIR:-native/quorum-gpui/target}"
-GPUI_BIN="${GPUI_BIN:-$TARGET_DIR/release/quorum-gpui}"
+TARGET_DIR="${CARGO_TARGET_DIR:-native/target}"
+if [[ -z "${GPUI_BIN:-}" ]]; then
+  if [[ -f "$TARGET_DIR/release/quorum-gpui" ]]; then
+    GPUI_BIN="$TARGET_DIR/release/quorum-gpui"
+  elif [[ -f "native/quorum-gpui/target/release/quorum-gpui" ]]; then
+    GPUI_BIN="native/quorum-gpui/target/release/quorum-gpui"
+  else
+    GPUI_BIN="$TARGET_DIR/release/quorum-gpui"
+  fi
+fi
 CLI_BIN="${CLI_BIN:-native/bin/quorum-cli}"
 REQUIRE_DEB="${REQUIRE_DEB:-1}"
 
@@ -65,18 +73,44 @@ install_icons() {
   done
 }
 
-# 1) Build AppImage
+APPIMAGETOOL_BIN="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
+if [[ -z "$APPIMAGETOOL_BIN" ]]; then
+  APPIMAGETOOL_BIN="${RUNNER_TEMP:-/tmp}/appimagetool-x86_64.AppImage"
+  if [[ ! -x "$APPIMAGETOOL_BIN" ]]; then
+    echo "==> Downloading appimagetool 1.9.1..."
+    curl -fsSL --retry 3 \
+      -o "$APPIMAGETOOL_BIN" \
+      "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+    chmod 0755 "$APPIMAGETOOL_BIN"
+  fi
+fi
+
+HAS_DPKG_DEB=0
+if command -v dpkg-deb >/dev/null 2>&1; then
+  HAS_DPKG_DEB=1
+elif [[ "$REQUIRE_DEB" == "1" ]]; then
+  echo "dpkg-deb not found; cannot build .deb package" >&2
+  exit 1
+else
+  echo "==> Skipping .deb build (dpkg-deb not installed locally)"
+fi
+
 APPDIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/quorum-appdir.XXXXXX")"
+DEB_ROOT=""
+if [[ "$HAS_DPKG_DEB" == "1" ]]; then
+  DEB_ROOT="$(mktemp -d "${RUNNER_TEMP:-/tmp}/quorum-deb.XXXXXX")"
+fi
 trap 'rm -rf "$APPDIR" "${DEB_ROOT:-}"' EXIT
 
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib/quorum" "$APPDIR/usr/share/applications"
-cp "$GPUI_BIN" "$APPDIR/usr/bin/quorum"
-cp "$CLI_BIN" "$APPDIR/usr/bin/quorum-cli"
-chmod 0755 "$APPDIR/usr/bin/quorum" "$APPDIR/usr/bin/quorum-cli"
-populate_resources "$APPDIR/usr/lib/quorum"
-install_icons "$APPDIR/usr/share"
+build_appimage() {
+  mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib/quorum" "$APPDIR/usr/share/applications"
+  cp "$GPUI_BIN" "$APPDIR/usr/bin/quorum"
+  cp "$CLI_BIN" "$APPDIR/usr/bin/quorum-cli"
+  chmod 0755 "$APPDIR/usr/bin/quorum" "$APPDIR/usr/bin/quorum-cli"
+  populate_resources "$APPDIR/usr/lib/quorum"
+  install_icons "$APPDIR/usr/share"
 
-cat > "$APPDIR/de.eztxm.quorum.desktop" <<'DESKTOP'
+  cat > "$APPDIR/de.eztxm.quorum.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Quorum
@@ -87,11 +121,11 @@ Categories=Development;
 StartupWMClass=de.eztxm.quorum
 Terminal=false
 DESKTOP
-cp "$APPDIR/de.eztxm.quorum.desktop" "$APPDIR/usr/share/applications/de.eztxm.quorum.desktop"
-cp build/icon.png "$APPDIR/de.eztxm.quorum.png"
-ln -sf de.eztxm.quorum.png "$APPDIR/.DirIcon"
+  cp "$APPDIR/de.eztxm.quorum.desktop" "$APPDIR/usr/share/applications/de.eztxm.quorum.desktop"
+  cp build/icon.png "$APPDIR/de.eztxm.quorum.png"
+  ln -sf de.eztxm.quorum.png "$APPDIR/.DirIcon"
 
-cat > "$APPDIR/AppRun" <<'APPRUN'
+  cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
@@ -109,29 +143,16 @@ if [[ "${1:-}" == "--cli" ]]; then
 fi
 exec "$HERE/usr/bin/quorum" "$@"
 APPRUN
-chmod 0755 "$APPDIR/AppRun"
+  chmod 0755 "$APPDIR/AppRun"
 
-APPIMAGETOOL_BIN="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
-if [[ -z "$APPIMAGETOOL_BIN" ]]; then
-  APPIMAGETOOL_BIN="${RUNNER_TEMP:-/tmp}/appimagetool-x86_64.AppImage"
-  if [[ ! -x "$APPIMAGETOOL_BIN" ]]; then
-    echo "==> Downloading appimagetool 1.9.1..."
-    curl -fsSL --retry 3 \
-      -o "$APPIMAGETOOL_BIN" \
-      "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
-    chmod 0755 "$APPIMAGETOOL_BIN"
-  fi
-fi
+  local appimage_out="$ROOT_DIR/release/Quorum-${RELEASE_TAG}-linux-x86_64.AppImage"
+  rm -f "$appimage_out"
+  ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL_BIN" --no-appstream "$APPDIR" "$appimage_out"
+  chmod 0755 "$appimage_out"
+  echo "==> Created $appimage_out"
+}
 
-APPIMAGE_OUT="$ROOT_DIR/release/Quorum-${RELEASE_TAG}-linux-x86_64.AppImage"
-rm -f "$APPIMAGE_OUT"
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL_BIN" --no-appstream "$APPDIR" "$APPIMAGE_OUT"
-chmod 0755 "$APPIMAGE_OUT"
-echo "==> Created $APPIMAGE_OUT"
-
-# 2) Build Debian package (.deb)
-if command -v dpkg-deb >/dev/null 2>&1; then
-  DEB_ROOT="$(mktemp -d "${RUNNER_TEMP:-/tmp}/quorum-deb.XXXXXX")"
+build_deb() {
   mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/opt/Quorum" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/applications"
 
   cp "$GPUI_BIN" "$DEB_ROOT/opt/Quorum/quorum"
@@ -155,16 +176,17 @@ StartupWMClass=de.eztxm.quorum
 Terminal=false
 DESKTOP
 
-  INSTALLED_KB="$(du -sk "$DEB_ROOT/opt" "$DEB_ROOT/usr" | awk '{sum+=$1} END {print sum}')"
-  DEB_VERSION="$(printf '%s' "$VERSION_CLEAN" | sed -E 's/[^0-9A-Za-z.+~-]/./g')"
+  local installed_kb deb_version deb_out
+  installed_kb="$(du -sk "$DEB_ROOT/opt" "$DEB_ROOT/usr" | awk '{sum+=$1} END {print sum}')"
+  deb_version="$(printf '%s' "$VERSION_CLEAN" | sed -E 's/[^0-9A-Za-z.+~-]/./g')"
   cat > "$DEB_ROOT/DEBIAN/control" <<CONTROL
 Package: quorum
-Version: ${DEB_VERSION}
+Version: ${deb_version}
 Section: devel
 Priority: optional
 Architecture: amd64
 Maintainer: ezTxmMC <contact@eztxm.de>
-Installed-Size: ${INSTALLED_KB}
+Installed-Size: ${installed_kb}
 Depends: libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libvulkan1 | libgl1
 Homepage: https://github.com/ezTxmMC/quorum
 Description: Native GPUI workspace for AI chats, workflows and 3D Studio
@@ -194,13 +216,30 @@ fi
 POSTRM
   chmod 0755 "$DEB_ROOT/DEBIAN/postinst" "$DEB_ROOT/DEBIAN/postrm"
 
-  DEB_OUT="$ROOT_DIR/release/Quorum-${RELEASE_TAG}-linux-amd64.deb"
-  rm -f "$DEB_OUT"
-  dpkg-deb --root-owner-group --build "$DEB_ROOT" "$DEB_OUT"
-  echo "==> Created $DEB_OUT"
-elif [[ "$REQUIRE_DEB" == "1" ]]; then
-  echo "dpkg-deb not found; cannot build .deb package" >&2
-  exit 1
-else
-  echo "==> Skipping .deb build (dpkg-deb not installed locally)"
+  local -a comp_args=(-Zgzip -z6)
+  if dpkg-deb --help 2>&1 | grep -qw zstd; then
+    comp_args=(-Zzstd -z3)
+  fi
+
+  deb_out="$ROOT_DIR/release/Quorum-${RELEASE_TAG}-linux-amd64.deb"
+  rm -f "$deb_out"
+  dpkg-deb --root-owner-group "${comp_args[@]}" --build "$DEB_ROOT" "$deb_out"
+  echo "==> Created $deb_out"
+}
+
+# Build AppImage and .deb concurrently.
+build_appimage &
+appimage_pid=$!
+
+deb_pid=""
+if [[ "$HAS_DPKG_DEB" == "1" ]]; then
+  build_deb &
+  deb_pid=$!
 fi
+
+status=0
+wait "$appimage_pid" || status=$?
+if [[ -n "$deb_pid" ]]; then
+  wait "$deb_pid" || status=$?
+fi
+exit "$status"

@@ -7,7 +7,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block as RBlock, BorderType, Borders, List, ListItem, Paragraph, Wrap},
+    widgets::{Block as RBlock, Borders, List, ListItem, Paragraph, Wrap},
 };
 
 pub fn render_dock(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &TuiTheme) {
@@ -18,20 +18,13 @@ pub fn render_dock(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &Tu
     let focused = app.focus == FocusArea::Dock;
     let border_color = if focused { theme.accent } else { theme.border };
     let block = RBlock::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .borders(Borders::LEFT)
         .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(theme.island))
-        .title(Span::styled(
-            " Kontext-Dock ",
-            Style::default()
-                .fg(if focused { theme.accent } else { theme.text })
-                .add_modifier(Modifier::BOLD),
-        ));
+        .style(Style::default().bg(theme.base));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if inner.height < 5 {
+    if inner.height < 4 {
         return;
     }
 
@@ -41,29 +34,26 @@ pub fn render_dock(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &Tu
         .split(inner);
 
     let tabs = [
-        (DockTab::Files, "1:Dateien"),
-        (DockTab::Git, "2:Git"),
-        (DockTab::Agents, "3:Tools"),
+        (DockTab::Files, "Dateien"),
+        (DockTab::Git, "Git"),
+        (DockTab::Agents, "Aufgaben"),
     ];
-    let tab_spans: Vec<Span> = tabs
-        .into_iter()
-        .flat_map(|(tab, label)| {
-            let active = app.dock_tab == tab;
-            let bg = if active { theme.accent } else { theme.surface };
-            let fg = if active { theme.accent_fg } else { theme.muted };
-            [
-                Span::styled(
-                    format!(" {label} "),
-                    Style::default().fg(fg).bg(bg).add_modifier(if active {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    }),
-                ),
-                Span::styled(" ", Style::default().bg(theme.island)),
-            ]
-        })
-        .collect();
+    let mut tab_spans: Vec<Span> = vec![Span::raw(" ")];
+    for (tab, label) in tabs {
+        let active = app.dock_tab == tab;
+        if active {
+            tab_spans.push(Span::styled("·", Style::default().fg(theme.accent)));
+            tab_spans.push(Span::styled(
+                format!("{label}  "),
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            tab_spans.push(Span::styled(
+                format!("{label}  "),
+                Style::default().fg(theme.subtle),
+            ));
+        }
+    }
     frame.render_widget(Paragraph::new(Line::from(tab_spans)), chunks[0]);
 
     match app.dock_tab {

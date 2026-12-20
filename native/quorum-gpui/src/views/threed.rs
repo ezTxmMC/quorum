@@ -9,7 +9,8 @@ use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
 use crate::ui::markdown::cached_image_exists;
 use crate::ui::motion::{
-    SPRING_SNAPPY, backdrop_in, chevron_indicator, pop_in, run_beam, spinning_icon, spring_phase,
+    SPRING_SNAPPY, backdrop_in, chevron_indicator, pop_in, run_beam, smooth_scroll_y,
+    spinning_icon, spring_phase,
 };
 use crate::ui::primitives::{
     anchored_above_popover, badge, btn, btn_danger, btn_ghost, btn_primary, composer_shell,
@@ -2024,12 +2025,10 @@ fn render_files_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement 
         .as_ref()
         .map(|p| p.dir.clone())
         .unwrap_or_default();
-    div()
-        .id("3d-tab-files-scroll")
+    smooth_scroll_y("3d-tab-files-scroll")
         .flex_1()
         .min_h_0()
         .p(em(16.0))
-        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(em(8.0))
@@ -2132,12 +2131,10 @@ fn render_textures_tab(app: &QuorumApp) -> AnyElement {
         .as_ref()
         .map(|p| p.textures.clone())
         .unwrap_or_default();
-    div()
-        .id("3d-tab-tex-scroll")
+    smooth_scroll_y("3d-tab-tex-scroll")
         .flex_1()
         .min_h_0()
         .p(em(16.0))
-        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(em(10.0))
@@ -2250,12 +2247,10 @@ fn render_animations_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
         .filter(|p| cached_image_exists(p))
         .cloned();
 
-    div()
-        .id("3d-tab-anim-scroll")
+    smooth_scroll_y("3d-tab-anim-scroll")
         .flex_1()
         .min_h_0()
         .p(em(16.0))
-        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(em(12.0))
@@ -2414,12 +2409,10 @@ fn render_history_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
         .unwrap_or_default();
     let logs = app.threed.log.clone();
 
-    div()
-        .id("3d-tab-hist-scroll")
+    smooth_scroll_y("3d-tab-hist-scroll")
         .flex_1()
         .min_h_0()
         .p(em(16.0))
-        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(em(14.0))

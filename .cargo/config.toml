@@ -1,0 +1,5 @@
+[build]
+pipelining = true
+
+[net]
+retry = 2

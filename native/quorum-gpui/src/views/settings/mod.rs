@@ -11,7 +11,9 @@ use crate::i18n::tr;
 use crate::state::store::SettingsTab;
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::motion::{SPRING_SNAPPY, backdrop_in, pop_in, spring_scalar, tab_enter};
+use crate::ui::motion::{
+    SPRING_SNAPPY, backdrop_in, pop_in, smooth_scroll_y, spring_scalar, tab_enter,
+};
 use crate::ui::primitives::{icon_btn, island_float, toggle_switch_animated};
 use crate::views::usage::render_usage_tab;
 use general::{render_chat_tab, render_general_tab};
@@ -402,11 +404,9 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                             .flex()
                             .flex_col()
                             .child(
-                                div()
-                                    .id("settings-content-scroll")
+                                smooth_scroll_y("settings-content-scroll")
                                     .flex_1()
                                     .min_h_0()
-                                    .overflow_y_scroll()
                                     .p(em(24.0))
                                     .pr(em(48.0))
                                     .flex()

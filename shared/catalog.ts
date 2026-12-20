@@ -1,4 +1,5 @@
 // Statischer Katalog: Welche Funktionen bietet welche CLI – die UI generiert daraus Formulare & Matrix.
+import { normalizeGemini4Label } from './antigravity-models.ts';
 import { kimiAlias } from './kimi-models.ts';
 import type { DockState, ModelInfo, TerminalStyle, ProviderId, ProviderOptions } from './types';
 
@@ -454,14 +455,17 @@ export function modelLabel(model: ModelInfo): string {
   // Ollama tags (including quantization names) are part of the exact model name.
   if (model.id.includes(':') && !model.id.startsWith('opencode/')) return model.label;
   const raw = model.label.replace(/^opencode\//i, '');
-  if (model.label !== model.id && !model.label.includes('/')) return model.label;
-  return raw.replace(/^opencode\//i, '').replace(/-free$/i, ' · Free')
+  if (model.label !== model.id && !model.label.includes('/')) {
+    return normalizeGemini4Label(model.id, model.label);
+  }
+  const formatted = raw.replace(/^opencode\//i, '').replace(/-free$/i, ' · Free')
     .replace(/\b(gpt|glm|vl)\b/gi, (v) => v.toUpperCase())
     .replace(/\bkimi\b/gi, 'Kimi').replace(/\bk3(\.1)?\b/gi, (v) => v.toUpperCase())
     .replace(/\b256k\b/gi, '256K')
     .replace(/deepseek/gi, 'DeepSeek').replace(/nemotron/gi, 'Nemotron')
     .replace(/longcat/gi, 'LongCat').replace(/mimo/gi, 'MiMo')
-    .replace(/[-_]/g, ' ').replace(/\b(beam|big|pickle|flash|preview|ultra|lightning|super|space|bunny|pro|highspeed)\b/gi, (v) => v[0].toUpperCase() + v.slice(1));
+    .replace(/[-_]/g, ' ').replace(/\b(gemini|neon|carbon|helium|hydrogen|beam|big|pickle|flash|preview|ultra|lightning|super|space|bunny|pro|highspeed)\b/gi, (v) => v[0].toUpperCase() + v.slice(1));
+  return normalizeGemini4Label(model.id, formatted);
 }
 
 export function effortLabel(p: ProviderId, value: string): string {

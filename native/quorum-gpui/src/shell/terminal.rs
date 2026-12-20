@@ -680,42 +680,43 @@ pub(super) fn render_terminal_viewport(props: TerminalViewportProps<'_>) -> AnyE
     let sel_bg = with_alpha(props.term_theme.cursor, 0.22);
     let sel_range = props.selected_range;
     let on_click = props.on_line_click;
-    div()
-        .id(props.scroll_id)
-        .track_scroll(props.scroll_handle)
-        .size_full()
-        .px(em(9.0))
-        .py(em(5.0))
-        .overflow_y_scroll()
-        .font(props.font.clone())
-        .text_size(em(props.font_size))
-        .line_height(em(row_h))
-        .text_color(props.term_theme.fg)
-        .flex()
-        .flex_col()
-        .children(props.lines.iter().enumerate().map(|(idx, line)| {
-            let selected = sel_range.is_some_and(|(lo, hi)| idx >= lo && idx <= hi);
-            let inner = render_styled_line(
-                line,
-                props.term_theme,
-                props.focused,
-                props.cursor_style,
-                props.cursor_blink,
-                row_h,
-            );
-            let cb = on_click.clone();
-            div()
-                .id(SharedString::from(format!("{}-ln-{idx}", props.scroll_id)))
-                .w_full()
-                .when(selected, |d| d.bg(sel_bg))
-                .when_some(cb, |d, handler| {
-                    d.on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
-                        handler(idx, ev.modifiers.shift, win, cx);
-                    })
+    crate::ui::motion::attach_smooth_scroll_y(
+        div().id(props.scroll_id),
+        props.scroll_id,
+        props.scroll_handle,
+    )
+    .size_full()
+    .px(em(9.0))
+    .py(em(5.0))
+    .font(props.font.clone())
+    .text_size(em(props.font_size))
+    .line_height(em(row_h))
+    .text_color(props.term_theme.fg)
+    .flex()
+    .flex_col()
+    .children(props.lines.iter().enumerate().map(|(idx, line)| {
+        let selected = sel_range.is_some_and(|(lo, hi)| idx >= lo && idx <= hi);
+        let inner = render_styled_line(
+            line,
+            props.term_theme,
+            props.focused,
+            props.cursor_style,
+            props.cursor_blink,
+            row_h,
+        );
+        let cb = on_click.clone();
+        div()
+            .id(SharedString::from(format!("{}-ln-{idx}", props.scroll_id)))
+            .w_full()
+            .when(selected, |d| d.bg(sel_bg))
+            .when_some(cb, |d, handler| {
+                d.on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
+                    handler(idx, ev.modifiers.shift, win, cx);
                 })
-                .child(inner)
-        }))
-        .into_any_element()
+            })
+            .child(inner)
+    }))
+    .into_any_element()
 }
 
 fn render_styled_line(

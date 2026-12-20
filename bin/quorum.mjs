@@ -33,7 +33,11 @@ if (terminal) {
   await import(pathToFileURL(bundle).href);
 } else {
   const exe = process.platform === 'win32' ? 'quorum-gpui.exe' : 'quorum-gpui';
+  const targetDir = process.env.CARGO_TARGET_DIR;
   const candidates = [
+    ...(targetDir ? [join(targetDir, 'release', exe), join(targetDir, 'debug', exe)] : []),
+    join(root, 'native', 'target', 'release', exe),
+    join(root, 'native', 'target', 'debug', exe),
     join(root, 'native', 'quorum-gpui', 'target', 'release', exe),
     join(root, 'native', 'quorum-gpui', 'target', 'debug', exe),
   ];

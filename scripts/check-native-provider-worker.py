@@ -11,10 +11,14 @@ import time
 project = Path(__file__).resolve().parent.parent
 if os.name == 'nt':
     raise SystemExit('POSIX fake CLI fixture; run Windows process ownership tests separately.')
-target_base = Path(os.environ['CARGO_TARGET_DIR']) if os.environ.get('CARGO_TARGET_DIR') else project / 'native/quorum-core/target'
+target_base = Path(os.environ['CARGO_TARGET_DIR']) if os.environ.get('CARGO_TARGET_DIR') else project / 'native/target'
 default_worker = target_base / 'release/quorum-provider-worker'
 if not default_worker.exists():
     default_worker = target_base / 'debug/quorum-provider-worker'
+if not default_worker.exists() and not os.environ.get('CARGO_TARGET_DIR'):
+    legacy_worker = project / 'native/quorum-core/target/release/quorum-provider-worker'
+    if legacy_worker.exists():
+        default_worker = legacy_worker
 worker = Path(os.environ.get('QUORUM_TEST_NATIVE_WORKER', default_worker))
 host_binary = project / 'native/bin/quorum-chat-host'
 

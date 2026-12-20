@@ -228,11 +228,9 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         ),
                 )
                 .child(
-                    div()
-                        .id("wf-list-scroll")
+                    crate::ui::motion::smooth_scroll_y("wf-list-scroll")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(em(4.0))
@@ -331,12 +329,10 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                 ),
         )
         .child(
-            div()
-                .id("wf-editor-scroll")
+            crate::ui::motion::smooth_scroll_y("wf-editor-scroll")
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .overflow_y_scroll()
                 .p(em(20.0))
                 .flex()
                 .flex_col()

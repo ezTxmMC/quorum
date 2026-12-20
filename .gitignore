@@ -8,6 +8,8 @@ dist-cli
 native/chat-host/target/
 native/updater/target/
 native/bin/
+native/target/
+.cargo-target/
 
 native/quorum-core/target/
 native/quorum-cli/target/

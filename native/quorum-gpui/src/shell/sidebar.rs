@@ -9,7 +9,8 @@ use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::motion::{
-    SPRING_SMOOTH, backdrop_in, pop_in, pulsing_dot, spinning_icon, spring_scalar_snapped,
+    SPRING_SMOOTH, backdrop_in, pop_in, pulsing_dot, smooth_scroll_y, spinning_icon,
+    spring_scalar_snapped,
 };
 use crate::ui::primitives::{
     btn, btn_ghost, btn_primary, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
@@ -401,8 +402,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
             ),
         )
         .child(
-            div()
-                .id("sidebar-sessions-scroll")
+            smooth_scroll_y("sidebar-sessions-scroll")
                 .flex_1()
                 .min_h_0()
                 .px(em(8.0))
@@ -410,7 +410,6 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                 .flex()
                 .flex_col()
                 .gap(em(4.0))
-                .overflow_y_scroll()
                 .when(
                     app.profile_loading && app.store.data.sessions.is_empty(),
                     |d| {
@@ -1582,8 +1581,7 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                 ))),
         )
         .child(
-            div()
-                .id("sb-3d-list")
+            smooth_scroll_y("sb-3d-list")
                 .flex_1()
                 .min_h_0()
                 .px(em(8.0))
@@ -1591,7 +1589,6 @@ fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
                 .flex()
                 .flex_col()
                 .gap(em(2.0))
-                .overflow_y_scroll()
                 .when(app.store.threed_projects.is_empty(), |d| {
                     d.child(
                         div()

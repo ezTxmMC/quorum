@@ -239,6 +239,38 @@ pub fn fallback_models(provider: &str) -> Vec<ModelInfo> {
         .collect()
 }
 
+fn normalize_gemini_4_label(id: &str, label: &str) -> String {
+    let tail = id.rsplit('/').next().unwrap_or(id);
+    let lower_tail = tail.to_ascii_lowercase();
+    let is_gemini_4 = lower_tail == "gemini-4"
+        || lower_tail.starts_with("gemini-4-")
+        || lower_tail.starts_with("gemini-4_");
+    if !is_gemini_4 {
+        return label.to_owned();
+    }
+    let trimmed = label.trim();
+    let prefix = trimmed.get(..6).unwrap_or("");
+    if !prefix.eq_ignore_ascii_case("gemini") {
+        return label.to_owned();
+    }
+    let after = trimmed.get(6..).unwrap_or("");
+    if !after.starts_with(char::is_whitespace) {
+        return label.to_owned();
+    }
+    let rest = after.trim_start();
+    if rest.is_empty() {
+        return label.to_owned();
+    }
+    let already_has_4 = rest == "4"
+        || rest
+            .strip_prefix('4')
+            .is_some_and(|t| t.starts_with(char::is_whitespace) || t.starts_with('.'));
+    if already_has_4 {
+        return trimmed.to_owned();
+    }
+    format!("Gemini 4 {rest}")
+}
+
 pub fn models_for_provider(
     provider: &str,
     statuses: &HashMap<String, ProviderStatus>,
@@ -248,7 +280,10 @@ pub fn models_for_provider(
     if let Some(st) = statuses.get(provider)
         && !st.models.is_empty()
     {
-        out.extend(st.models.iter().cloned());
+        out.extend(st.models.iter().cloned().map(|mut m| {
+            m.label = normalize_gemini_4_label(&m.id, &m.label);
+            m
+        }));
     }
     if out.is_empty() {
         out.extend(fallback_models(provider));

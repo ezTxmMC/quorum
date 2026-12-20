@@ -4,7 +4,7 @@ use crate::state::store::{DockPanel, Route, SettingsTab, ToastTone};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
-use crate::ui::motion::{backdrop_in, pop_in};
+use crate::ui::motion::{backdrop_in, pop_in, smooth_scroll_y};
 use crate::ui::primitives::{island_float, kbd_chip};
 use gpui::{
     AnyElement, Context, Focusable, FontWeight, MouseButton, SharedString, Window, div, prelude::*,
@@ -587,11 +587,9 @@ pub fn render_command_palette(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                             .child(kbd_chip(theme, "Esc")),
                     )
                     .child(
-                        div()
-                            .id("palette-list")
+                        smooth_scroll_y("palette-list")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
                             .p(em(6.0))
                             .flex()
                             .flex_col()

@@ -75,10 +75,8 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
         ("text-to-image", "Bild / Diffusers"),
     ];
 
-    div()
-        .id("models-view-scroll")
+    crate::ui::motion::smooth_scroll_y("models-view-scroll")
         .size_full()
-        .overflow_y_scroll()
         .p(em(24.0))
         .flex()
         .flex_col()
@@ -237,11 +235,9 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                     )
                                     .when(app.models_ui.py_logs_open, |col| {
                                         col.child(
-                                            div()
-                                                .id("py-logs-box")
+                                            crate::ui::motion::smooth_scroll_y("py-logs-box")
                                                 .w_full()
                                                 .max_h(em(180.0))
-                                                .overflow_y_scroll()
                                                 .p(em(8.0))
                                                 .rounded(theme.radius_sm)
                                                 .bg(theme.base)
@@ -730,10 +726,8 @@ fn render_repo_inspector(app: &QuorumApp, info: &Value, cx: &mut Context<QuorumA
                 ),
         )
         .child(
-            div()
-                .id("hf-insp-file-list")
+            crate::ui::motion::smooth_scroll_y("hf-insp-file-list")
                 .max_h(em(220.0))
-                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(em(3.0))

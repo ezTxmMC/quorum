@@ -24,8 +24,9 @@ use crate::ui::markdown::{
     render_markdown_with_context, render_usage_footer, tokenize_code,
 };
 use crate::ui::motion::{
-    SPRING_SNAPPY, backdrop_in, chevron_indicator, msg_send_in, panel_slide_in, pop_in,
-    pulsing_dot, pulsing_text, run_beam, spinning_icon, spring_phase,
+    SPRING_SNAPPY, backdrop_in, chevron_indicator, handle_smooth_scroll_event, msg_send_in,
+    panel_slide_in, pop_in, pulsing_dot, pulsing_text, run_beam, smooth_scroll_y, spinning_icon,
+    spring_phase,
 };
 use crate::ui::primitives::{
     anchored_above_popover, anchored_above_right_popover, animated_progress_bar, badge, btn,
@@ -427,14 +428,21 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                         .min_h_0()
                         .w_full()
                         .overflow_y_scroll()
-                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, _win, cx| {
-                            let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
+                        .occlude()
+                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, win, cx| {
+                            let dy = handle_smooth_scroll_event(
+                                "chat-messages-scroll",
+                                &this.chat_scroll,
+                                ev,
+                                win,
+                                cx,
+                            );
                             let max_off: f32 = this.chat_scroll.max_offset().y.into();
                             let cur_off: f32 = this.chat_scroll.offset().y.into();
                             let next_follow = if dy > 0.5 && max_off > 20.0 {
                                 false
                             } else {
-                                max_off <= 4.0 || (max_off + cur_off - dy) <= 64.0
+                                max_off <= 4.0 || (max_off + cur_off + dy) <= 64.0
                             };
                             if !next_follow {
                                 this.pending_chat_scroll_bottom = 0;
@@ -3519,11 +3527,9 @@ fn render_options_panel(
                 ),
         )
         .child(
-            div()
-                .id("opt-panel-scroll")
+            smooth_scroll_y("opt-panel-scroll")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .p(em(14.0))
                 .flex()
                 .flex_col()
@@ -4561,11 +4567,9 @@ pub fn render_lightbox_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         ),
                 )
                 .child(
-                    div()
-                        .id("lb-file-scroll")
+                    smooth_scroll_y("lb-file-scroll")
                         .w_full()
                         .max_h(em(560.0))
-                        .overflow_y_scroll()
                         .overflow_x_scroll()
                         .py(em(8.0))
                         .rounded(theme.radius_sm)
@@ -4904,12 +4908,10 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             .child(app.import_search.clone()),
                     )
                     .child(
-                        div()
-                            .id("import-list-scroll")
+                        smooth_scroll_y("import-list-scroll")
                             .flex_1()
                             .min_h_0()
                             .p(em(12.0))
-                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .gap(em(6.0))

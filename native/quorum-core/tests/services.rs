@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use quorum_core::{archive, journal::JournalReader};
 use std::fs::{self, OpenOptions};
 use std::io::Write;

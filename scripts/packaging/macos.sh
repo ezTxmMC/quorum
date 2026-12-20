@@ -10,8 +10,16 @@ VERSION_CLEAN="${RELEASE_TAG#v}"
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-TARGET_DIR="${CARGO_TARGET_DIR:-native/quorum-gpui/target}"
-GPUI_BIN="${GPUI_BIN:-$TARGET_DIR/release/quorum-gpui}"
+TARGET_DIR="${CARGO_TARGET_DIR:-native/target}"
+if [[ -z "${GPUI_BIN:-}" ]]; then
+  if [[ -f "$TARGET_DIR/release/quorum-gpui" ]]; then
+    GPUI_BIN="$TARGET_DIR/release/quorum-gpui"
+  elif [[ -f "native/quorum-gpui/target/release/quorum-gpui" ]]; then
+    GPUI_BIN="native/quorum-gpui/target/release/quorum-gpui"
+  else
+    GPUI_BIN="$TARGET_DIR/release/quorum-gpui"
+  fi
+fi
 CLI_BIN="${CLI_BIN:-native/bin/quorum-cli}"
 
 for req in "$GPUI_BIN" "$CLI_BIN" dist-service/quorum-service.mjs dist-electron/chat-worker.js \
@@ -91,16 +99,28 @@ PLIST
 codesign --force --deep --sign - "$APP_BUNDLE"
 
 ZIP_OUT="$ROOT_DIR/release/Quorum-${RELEASE_TAG}-mac-arm64.zip"
-rm -f "$ZIP_OUT"
-ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_OUT"
-echo "==> Created $ZIP_OUT"
-
-DMG_STAGE="$WORK_DIR/dmg-stage"
-mkdir -p "$DMG_STAGE"
-cp -R "$APP_BUNDLE" "$DMG_STAGE/"
-ln -s /Applications "$DMG_STAGE/Applications"
-
 DMG_OUT="$ROOT_DIR/release/Quorum-${RELEASE_TAG}-mac-arm64.dmg"
-rm -f "$DMG_OUT"
-hdiutil create -volname "Quorum" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
-echo "==> Created $DMG_OUT"
+DMG_STAGE="$WORK_DIR/dmg-stage"
+
+# Build ZIP and DMG concurrently.
+(
+  rm -f "$ZIP_OUT"
+  ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_OUT"
+  echo "==> Created $ZIP_OUT"
+) &
+zip_pid=$!
+
+(
+  mkdir -p "$DMG_STAGE"
+  cp -R "$APP_BUNDLE" "$DMG_STAGE/"
+  ln -s /Applications "$DMG_STAGE/Applications"
+  rm -f "$DMG_OUT"
+  hdiutil create -volname "Quorum" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
+  echo "==> Created $DMG_OUT"
+) &
+dmg_pid=$!
+
+status=0
+wait "$zip_pid" || status=$?
+wait "$dmg_pid" || status=$?
+exit "$status"

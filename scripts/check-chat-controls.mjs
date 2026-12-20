@@ -218,15 +218,18 @@ try {
   assert.deepEqual(unhidden, {});
   assert.equal(defaultVisibleModel('claude', { installed: true, models: [] }, { hiddenModels: unhidden }), 'claude-sonnet-5-5');
 }
-// Antigravity: xhigh-Varianten werden mit den übrigen Effort-Stufen gruppiert und aufsteigend sortiert.
+// Antigravity: xhigh-Varianten werden mit den übrigen Effort-Stufen gruppiert und aufsteigend sortiert;
+// Gemini-4-Modelle zeigen konsistent `Gemini 4 <Modell>` statt `Gemini <Modell>`.
 {
   const parsed = parseAgyModels([
-    '\r⠋ Fetching...\rgemini-4-neon-high\tGemini 4 Neon (High)',
-    'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
-    'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
-    'gemini-4-neon-low\tGemini 4 Neon (Low)',
-    'gemini-4-carbon-high\tGemini 4 Carbon (High)',
-    'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
+    '\r⠋ Fetching...\rgemini-4-neon-high\tGemini Neon (High)',
+    'gemini-4-neon-xhigh\tGemini Neon (XHigh)',
+    'gemini-4-neon-medium\tGemini Neon (Medium)',
+    'gemini-4-neon-low\tGemini Neon (Low)',
+    'gemini-4-carbon-high\tGemini Carbon (High)',
+    'gemini-4-carbon-low\tGemini Carbon (Low)',
+    'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+    'gemini-helium-high\tGemini Helium (High)',
     'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
   ].join('\n'));
   const neon = parsed.find((m) => m.id === 'gemini-4-neon');
@@ -236,7 +239,10 @@ try {
   assert.equal(neon.effortModels.xhigh, 'gemini-4-neon-xhigh');
   assert.equal(neon.effortModels.high, 'gemini-4-neon-high');
   const carbon = parsed.find((m) => m.id === 'gemini-4-carbon');
+  assert.equal(carbon.label, 'Gemini 4 Carbon');
   assert.deepEqual(carbon.efforts, ['low', 'high']);
+  assert.equal(parsed.find((m) => m.id === 'gemini-4-hydrogen')?.label, 'Gemini 4 Hydrogen');
+  assert.equal(parsed.find((m) => m.id === 'gemini-helium')?.label, 'Gemini Helium');
   assert.equal(parsed.find((m) => m.id === 'gemini-pro-orchestrator-neon')?.label, 'Orchestrator (Neon)');
 }
 // Updater SemVer- und Kanalvergleich für 1.0.0 und Folgeversionen.

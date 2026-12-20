@@ -1081,119 +1081,110 @@ fn render_provider_model_catalog(
         )
         .when(!filtered.is_empty(), |col| {
             col.child(
-                div()
-                    .id(SharedString::from(format!("pcfg-catalog-scroll-{pid}")))
-                    .max_h(em(192.0))
-                    .overflow_y_scroll()
-                    .rounded(theme.radius_sm)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .p(em(4.0))
-                    .flex()
-                    .flex_col()
-                    .gap(em(2.0))
-                    .children(filtered.into_iter().enumerate().map(|(i, m)| {
-                        let hidden = is_model_hidden(pid, &m.id, &settings.hidden_models);
-                        let is_custom = custom_list.iter().any(|c| c == &m.id);
-                        let is_image = m.image.unwrap_or(false) || m.image_engine.is_some();
-                        let is_legacy = m.legacy.unwrap_or(false);
-                        let lbl = model_display_label(&m);
-                        let mid_hide = m.id.clone();
-                        let mid_rm = m.id.clone();
-                        let pid_h = pid.to_owned();
-                        let pid_r = pid.to_owned();
-                        div()
-                            .px(em(8.0))
-                            .py(em(4.5))
-                            .rounded(theme.radius_sm)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(em(8.0))
-                            .when(hidden, |d| d.opacity(0.55))
-                            .hover(|s| s.bg(theme.hover))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(em(6.0))
-                                    .child(
-                                        div()
-                                            .text_size(em(11.5))
-                                            .text_color(theme.text)
-                                            .truncate()
-                                            .child(SharedString::from(lbl)),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family("JetBrains Mono")
-                                            .text_size(em(10.0))
-                                            .text_color(theme.subtle)
-                                            .truncate()
-                                            .child(SharedString::from(m.id.clone())),
-                                    )
-                                    .when(is_image, |r| {
-                                        r.child(badge(
-                                            theme,
-                                            "Bild",
-                                            theme.accent,
-                                            theme.accent_soft,
+                crate::ui::motion::smooth_scroll_y(SharedString::from(format!(
+                    "pcfg-catalog-scroll-{pid}"
+                )))
+                .max_h(em(192.0))
+                .rounded(theme.radius_sm)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .p(em(4.0))
+                .flex()
+                .flex_col()
+                .gap(em(2.0))
+                .children(filtered.into_iter().enumerate().map(|(i, m)| {
+                    let hidden = is_model_hidden(pid, &m.id, &settings.hidden_models);
+                    let is_custom = custom_list.iter().any(|c| c == &m.id);
+                    let is_image = m.image.unwrap_or(false) || m.image_engine.is_some();
+                    let is_legacy = m.legacy.unwrap_or(false);
+                    let lbl = model_display_label(&m);
+                    let mid_hide = m.id.clone();
+                    let mid_rm = m.id.clone();
+                    let pid_h = pid.to_owned();
+                    let pid_r = pid.to_owned();
+                    div()
+                        .px(em(8.0))
+                        .py(em(4.5))
+                        .rounded(theme.radius_sm)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(em(8.0))
+                        .when(hidden, |d| d.opacity(0.55))
+                        .hover(|s| s.bg(theme.hover))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(em(6.0))
+                                .child(
+                                    div()
+                                        .text_size(em(11.5))
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(SharedString::from(lbl)),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(em(10.0))
+                                        .text_color(theme.subtle)
+                                        .truncate()
+                                        .child(SharedString::from(m.id.clone())),
+                                )
+                                .when(is_image, |r| {
+                                    r.child(badge(theme, "Bild", theme.accent, theme.accent_soft))
+                                })
+                                .when(is_legacy, |r| {
+                                    r.child(badge(theme, "Älter", theme.subtle, theme.overlay))
+                                })
+                                .when(is_custom, |r| {
+                                    r.child(badge(theme, "Eigen", theme.ok, theme.ok_soft))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(4.0))
+                                .child(
+                                    icon_btn(theme, 22.0)
+                                        .id(SharedString::from(format!("cat-hide-{pid}-{i}")))
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            if hidden {
+                                                tr(lang, "Einblenden")
+                                            } else {
+                                                tr(lang, "Ausblenden")
+                                            },
+                                            None,
                                         ))
-                                    })
-                                    .when(is_legacy, |r| {
-                                        r.child(badge(theme, "Älter", theme.subtle, theme.overlay))
-                                    })
-                                    .when(is_custom, |r| {
-                                        r.child(badge(theme, "Eigen", theme.ok, theme.ok_soft))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(em(4.0))
-                                    .child(
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.toggle_hide_model_setting(&pid_h, &mid_hide, cx);
+                                        }))
+                                        .child(icon(
+                                            if hidden { "eye" } else { "eye-off" },
+                                            11.5,
+                                            theme.muted,
+                                        )),
+                                )
+                                .when(is_custom, |r| {
+                                    r.child(
                                         icon_btn(theme, 22.0)
-                                            .id(SharedString::from(format!("cat-hide-{pid}-{i}")))
-                                            .tooltip(simple_tooltip(
-                                                *theme,
-                                                if hidden {
-                                                    tr(lang, "Einblenden")
-                                                } else {
-                                                    tr(lang, "Ausblenden")
-                                                },
-                                                None,
-                                            ))
+                                            .id(SharedString::from(format!("cat-rm-{pid}-{i}")))
                                             .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                                this.toggle_hide_model_setting(
-                                                    &pid_h, &mid_hide, cx,
+                                                this.remove_custom_model_for_provider(
+                                                    &pid_r, &mid_rm, cx,
                                                 );
                                             }))
-                                            .child(icon(
-                                                if hidden { "eye" } else { "eye-off" },
-                                                11.5,
-                                                theme.muted,
-                                            )),
+                                            .child(icon("trash-2", 11.5, theme.bad)),
                                     )
-                                    .when(is_custom, |r| {
-                                        r.child(
-                                            icon_btn(theme, 22.0)
-                                                .id(SharedString::from(format!("cat-rm-{pid}-{i}")))
-                                                .on_click(cx.listener(
-                                                    move |this, _ev, _win, cx| {
-                                                        this.remove_custom_model_for_provider(
-                                                            &pid_r, &mid_rm, cx,
-                                                        );
-                                                    },
-                                                ))
-                                                .child(icon("trash-2", 11.5, theme.bad)),
-                                        )
-                                    }),
-                            )
-                    })),
+                                }),
+                        )
+                })),
             )
         })
         .into_any_element()

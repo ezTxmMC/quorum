@@ -8,7 +8,7 @@ use crate::state::models::Block;
 use crate::state::store::{DockPanel, Route};
 use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::motion::{SPRING_SMOOTH, pulsing_dot, spinning_icon, spring_phase};
+use crate::ui::motion::{SPRING_SMOOTH, pulsing_dot, smooth_scroll_y, spinning_icon, spring_phase};
 use crate::ui::primitives::{
     badge, btn_danger, btn_ghost, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
     icon_for_danger_btn, island, simple_tooltip,
@@ -419,15 +419,13 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
     collect_tree_rows(app, &cwd, 0, &mut rows);
     let reveal_cwd = cwd.clone();
 
-    div()
-        .id("dock-files-body")
+    smooth_scroll_y("dock-files-body")
         .flex_1()
         .min_h_0()
         .p(em(10.0))
         .flex()
         .flex_col()
         .gap(em(6.0))
-        .overflow_y_scroll()
         .child(
             div()
                 .flex()
@@ -541,11 +539,9 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                             ),
                     )
                     .child(
-                        div()
-                            .id("dock-preview-scroll")
+                        smooth_scroll_y("dock-preview-scroll")
                             .w_full()
                             .max_h(em(220.0))
-                            .overflow_y_scroll()
                             .overflow_x_scroll()
                             .p(em(8.0))
                             .font_family("JetBrains Mono")
@@ -1302,15 +1298,13 @@ fn render_agents_dock(
         list
     };
 
-    div()
-        .id("dock-agents-body")
+    smooth_scroll_y("dock-agents-body")
         .flex_1()
         .min_h_0()
         .p(em(10.0))
         .flex()
         .flex_col()
         .gap(em(8.0))
-        .overflow_y_scroll()
         .when_some(active_run, |d, run_id| {
             let (act_ico, verb, summary_txt) = match live_activity {
                 Some(ref act) => {
@@ -1784,15 +1778,13 @@ fn render_changes_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
     let total_diff_lines = git.diff.lines().count();
     let truncated = total_diff_lines > 240;
 
-    div()
-        .id("dock-changes-body")
+    smooth_scroll_y("dock-changes-body")
         .flex_1()
         .min_h_0()
         .p(em(10.0))
         .flex()
         .flex_col()
         .gap(em(8.0))
-        .overflow_y_scroll()
         .when(!git.branch.is_empty(), |d| {
             d.child(
                 div()
@@ -1910,6 +1902,7 @@ fn render_changes_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                     .id("dock-diff-scroll")
                     .w_full()
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .p(em(8.0))
                     .rounded(theme.radius_sm)
                     .bg(theme.base)

@@ -10,7 +10,7 @@ use crate::ui::file_links::{
     parse_file_uri, parse_link_target, resolve_file_path,
 };
 use crate::ui::icons::icon;
-use crate::ui::motion::{pulsing_text, spinning_icon};
+use crate::ui::motion::{pulsing_text, smooth_scroll_y, spinning_icon};
 use crate::ui::primitives::{badge, build_tooltip_view};
 use gpui::{
     AnyElement, ClipboardItem, FontStyle, FontWeight, HighlightStyle, InteractiveText,
@@ -1321,6 +1321,7 @@ fn render_code_block(
                 .id(SharedString::from(format!("code-scroll-{block_uid}-{idx}")))
                 .w_full()
                 .overflow_x_scroll()
+                .restrict_scroll_to_axis()
                 .px(em(13.0))
                 .py(em(11.0))
                 .font_family("JetBrains Mono")
@@ -1396,6 +1397,7 @@ fn render_table(
         .id(SharedString::from(format!("tbl-{block_uid}-{idx}")))
         .w_full()
         .overflow_x_scroll()
+        .restrict_scroll_to_axis()
         .rounded(theme.radius_sm)
         .border_1()
         .border_color(theme.border)
@@ -1744,11 +1746,9 @@ pub fn render_block(
                 )
                 .when(is_open && !text.is_empty(), |d| {
                     d.child(
-                        div()
-                            .id(SharedString::from(format!("think-body-{block_key}")))
+                        smooth_scroll_y(SharedString::from(format!("think-body-{block_key}")))
                             .w_full()
                             .max_h(em(200.0))
-                            .overflow_y_scroll()
                             .px(em(12.0))
                             .py(em(9.0))
                             .border_t_1()
@@ -1877,11 +1877,9 @@ pub fn render_block(
                         .then(|| serde_json::to_string_pretty(input).unwrap_or_default())
                         .filter(|s| !s.is_empty());
                     col.child(
-                        div()
-                            .id(SharedString::from(format!("tool-detail-{block_key}")))
+                        smooth_scroll_y(SharedString::from(format!("tool-detail-{block_key}")))
                             .w_full()
                             .max_h(em(240.0))
-                            .overflow_y_scroll()
                             .border_t_1()
                             .border_color(with_alpha(theme.border, 0.7))
                             .bg(with_alpha(theme.base, 0.35))

@@ -9,8 +9,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const exe = process.platform === 'win32' ? 'quorum-cli.exe' : 'quorum-cli';
 
+const targetDir = process.env.CARGO_TARGET_DIR;
 const nativeCandidates = [
   join(root, 'native', 'bin', exe),
+  ...(targetDir ? [join(targetDir, 'release', exe), join(targetDir, 'debug', exe)] : []),
+  join(root, 'native', 'target', 'release', exe),
+  join(root, 'native', 'target', 'debug', exe),
   join(root, 'native', 'quorum-cli', 'target', 'release', exe),
   join(root, 'native', 'quorum-cli', 'target', 'debug', exe),
 ];

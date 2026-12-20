@@ -705,12 +705,47 @@ pub fn is_chat_model(id: &str) -> bool {
     !tail.eq_ignore_ascii_case("gpt-reserve") && !tail.eq_ignore_ascii_case("codex-auto-review")
 }
 
+pub fn normalize_gemini_4_label(id: &str, label: &str) -> String {
+    let tail = id.rsplit('/').next().unwrap_or(id);
+    let lower_tail = tail.to_ascii_lowercase();
+    let is_gemini_4 = lower_tail == "gemini-4"
+        || lower_tail.starts_with("gemini-4-")
+        || lower_tail.starts_with("gemini-4_");
+    if !is_gemini_4 {
+        return label.to_owned();
+    }
+    let trimmed = label.trim();
+    if trimmed.len() <= "gemini ".len() {
+        return label.to_owned();
+    }
+    let prefix = trimmed.get(..6).unwrap_or("");
+    if !prefix.eq_ignore_ascii_case("gemini") {
+        return label.to_owned();
+    }
+    let after_gemini = trimmed.get(6..).unwrap_or("");
+    if !after_gemini.starts_with(char::is_whitespace) {
+        return label.to_owned();
+    }
+    let rest = after_gemini.trim_start();
+    if rest.is_empty() {
+        return label.to_owned();
+    }
+    let already_has_4 = rest == "4"
+        || rest
+            .strip_prefix('4')
+            .is_some_and(|tail| tail.starts_with(char::is_whitespace) || tail.starts_with('.'));
+    if already_has_4 {
+        return trimmed.to_owned();
+    }
+    format!("Gemini 4 {rest}")
+}
+
 pub fn model_display_label(model: &ModelInfo) -> String {
     if model.id.contains(':') && !model.id.starts_with("opencode/") {
         return model.label.clone();
     }
     if model.label != model.id && !model.label.contains('/') {
-        return model.label.clone();
+        return normalize_gemini_4_label(&model.id, &model.label);
     }
     let stripped = model
         .label
@@ -737,8 +772,9 @@ pub fn model_display_label(model: &ModelInfo) -> String {
             "nemotron" => "Nemotron".to_owned(),
             "longcat" => "LongCat".to_owned(),
             "mimo" => "MiMo".to_owned(),
-            "beam" | "big" | "pickle" | "flash" | "preview" | "ultra" | "lightning" | "super"
-            | "space" | "bunny" | "pro" | "highspeed" => {
+            "gemini" | "neon" | "carbon" | "helium" | "hydrogen" | "beam" | "big" | "pickle"
+            | "flash" | "preview" | "ultra" | "lightning" | "super" | "space" | "bunny" | "pro"
+            | "highspeed" => {
                 let mut chars = raw.chars();
                 match chars.next() {
                     Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
@@ -749,7 +785,7 @@ pub fn model_display_label(model: &ModelInfo) -> String {
         };
         words.push(formatted);
     }
-    let joined = words.join(" ");
+    let joined = normalize_gemini_4_label(&model.id, &words.join(" "));
     if is_free {
         return format!("{joined} · Free");
     }
@@ -1423,5 +1459,43 @@ mod tests {
         };
         assert!(model_efforts("claude", Some(&haiku_legacy)).is_empty());
         assert!(!model_efforts("claude", None).is_empty());
+    }
+
+    #[test]
+    fn displays_gemini_4_models_with_version_prefix() {
+        let neon = ModelInfo {
+            id: "gemini-4-neon".to_owned(),
+            label: "Gemini Neon".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(model_display_label(&neon), "Gemini 4 Neon");
+
+        let carbon = ModelInfo {
+            id: "gemini-4-carbon".to_owned(),
+            label: "Gemini Carbon".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(model_display_label(&carbon), "Gemini 4 Carbon");
+
+        let already = ModelInfo {
+            id: "gemini-4-hydrogen".to_owned(),
+            label: "Gemini 4 Hydrogen".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(model_display_label(&already), "Gemini 4 Hydrogen");
+
+        let raw = ModelInfo {
+            id: "gemini-4-neon".to_owned(),
+            label: "gemini-4-neon".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(model_display_label(&raw), "Gemini 4 Neon");
+
+        let helium = ModelInfo {
+            id: "gemini-helium".to_owned(),
+            label: "Gemini Helium".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(model_display_label(&helium), "Gemini Helium");
     }
 }

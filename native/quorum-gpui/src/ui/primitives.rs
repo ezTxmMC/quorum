@@ -34,6 +34,8 @@ pub fn island(theme: &Theme) -> Div {
 
 pub fn island_float(theme: &Theme) -> Div {
     div()
+        .occlude()
+        .on_scroll(|_ev, _win, cx| cx.stop_propagation())
         .bg(theme.overlay)
         .border_1()
         .border_color(theme.border_strong)
@@ -58,6 +60,8 @@ pub fn island_float(theme: &Theme) -> Div {
 
 pub fn composer_shell(theme: &Theme) -> Div {
     div()
+        .occlude()
+        .on_scroll(|_ev, _win, cx| cx.stop_propagation())
         .rounded(em(20.0))
         .bg(theme.composer_bg)
         .border_1()
@@ -454,7 +458,13 @@ pub fn anchored_above_popover(id: impl Into<ElementId>, card: AnyElement) -> Any
                     .anchor(Anchor::BottomLeft)
                     .snap_to_window_with_margin(px(16.0))
                     .offset(point(px(0.0), px(-8.0)))
-                    .child(pop_anchored(id, div().occlude().child(card))),
+                    .child(pop_anchored(
+                        id,
+                        div()
+                            .occlude()
+                            .on_scroll(|_ev, _win, cx| cx.stop_propagation())
+                            .child(card),
+                    )),
             )
             .with_priority(2),
         )
@@ -472,7 +482,13 @@ pub fn anchored_above_right_popover(id: impl Into<ElementId>, card: AnyElement) 
                     .anchor(Anchor::BottomRight)
                     .snap_to_window_with_margin(px(16.0))
                     .offset(point(px(0.0), px(-8.0)))
-                    .child(pop_anchored(id, div().occlude().child(card))),
+                    .child(pop_anchored(
+                        id,
+                        div()
+                            .occlude()
+                            .on_scroll(|_ev, _win, cx| cx.stop_propagation())
+                            .child(card),
+                    )),
             )
             .with_priority(2),
         )

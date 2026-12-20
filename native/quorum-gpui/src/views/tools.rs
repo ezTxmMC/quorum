@@ -1,6 +1,8 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
-use crate::state::catalog::{cli_commands, ordered_providers, provider_features, provider_meta};
+use crate::state::catalog::{
+    cli_commands, model_display_label, ordered_providers, provider_features, provider_meta,
+};
 use crate::state::store::ToastTone;
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::{provider_dot, provider_mark};
@@ -46,7 +48,7 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
         .and_then(|s| s.path.clone())
         .unwrap_or_else(|| "Nicht gefunden".to_owned());
     let detected_models: Vec<String> = status
-        .map(|s| s.models.iter().map(|m| m.label.clone()).collect())
+        .map(|s| s.models.iter().map(model_display_label).collect())
         .unwrap_or_default();
     let bin_name = provider_bin(active_provider);
     let features = provider_features(active_provider);
@@ -54,10 +56,8 @@ pub fn render_tools_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEle
     let detecting = app.providers_detecting > 0;
     let active_cwd = app.active_tools_cwd();
 
-    div()
-        .id("tools-view-scroll")
+    crate::ui::motion::smooth_scroll_y("tools-view-scroll")
         .size_full()
-        .overflow_y_scroll()
         .p(em(24.0))
         .flex()
         .flex_col()

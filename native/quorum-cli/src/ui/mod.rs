@@ -99,146 +99,90 @@ fn render_topbar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &TuiT
             " ◆ ",
             Style::default()
                 .fg(brand_gradient(phase))
-                .bg(theme.island)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            "QUORUM ",
-            Style::default()
-                .fg(brand_gradient(phase + 0.12))
-                .bg(theme.island)
-                .add_modifier(Modifier::BOLD),
+            "quorum  ",
+            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
         ),
     ];
 
     let nav = [
-        (ActiveView::Chat, "Chat", "F1?"),
-        (ActiveView::Remote, "Remote", "F4"),
-        (ActiveView::Workflows, "Workflows", "F5"),
-        (ActiveView::Usage, "Nutzung", "F6"),
-        (ActiveView::Tools, "Tools", "F7"),
-        (ActiveView::Plans, "Pläne", "F8"),
-        (ActiveView::Settings, "Settings", "F9"),
+        (ActiveView::Chat, "Chat"),
+        (ActiveView::Remote, "Remote"),
+        (ActiveView::Workflows, "Workflows"),
+        (ActiveView::Usage, "Nutzung"),
+        (ActiveView::Tools, "Tools"),
+        (ActiveView::Plans, "Pläne"),
+        (ActiveView::Settings, "Settings"),
     ];
-    for (view, label, key) in nav {
+    for (view, label) in nav {
         let active = app.view == view;
-        let bg = if active { theme.accent } else { theme.island };
-        let fg = if active { theme.accent_fg } else { theme.muted };
-        spans.push(Span::styled(
-            format!(" {label}"),
-            Style::default().fg(fg).bg(bg).add_modifier(if active {
-                Modifier::BOLD
-            } else {
-                Modifier::empty()
-            }),
-        ));
-        if view != ActiveView::Chat {
+        if active {
+            spans.push(Span::styled("·", Style::default().fg(theme.accent)));
             spans.push(Span::styled(
-                format!("({key}) "),
-                Style::default()
-                    .fg(if active {
-                        theme.accent_fg
-                    } else {
-                        theme.subtle
-                    })
-                    .bg(bg),
+                format!("{label}  "),
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             ));
         } else {
-            spans.push(Span::styled(" ", Style::default().bg(bg)));
+            spans.push(Span::styled(
+                format!("{label}  "),
+                Style::default().fg(theme.subtle),
+            ));
         }
     }
 
     if !app.running_sessions.is_empty() {
         spans.push(Span::styled(
             format!(
-                "  {} {} aktiv ",
+                " {} {} ",
                 spinner_glyph(app.tick),
                 app.running_sessions.len()
             ),
-            Style::default()
-                .fg(theme.accent)
-                .bg(theme.island)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.accent),
         ));
     }
 
     if matches!(app.remote_status, RemoteClientStatus::Connected { .. }) {
-        spans.push(Span::styled(
-            " ● REMOTE ",
-            Style::default()
-                .fg(theme.ok)
-                .bg(theme.island)
-                .add_modifier(Modifier::BOLD),
-        ));
+        spans.push(Span::styled("● remote ", Style::default().fg(theme.ok)));
     } else if app.remote_host.listening {
         spans.push(Span::styled(
-            format!(" ● HOST:{} ", app.remote_host.port),
-            Style::default().fg(theme.ok).bg(theme.island),
+            format!("● :{} ", app.remote_host.port),
+            Style::default().fg(theme.ok),
         ));
     }
 
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.island)),
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.base)),
         area,
     );
 }
 
 fn render_statusbar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &TuiTheme) {
-    let cwd_str = truncate_display(&app.cwd.display().to_string(), 32);
+    let cwd_name = app
+        .cwd
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| app.cwd.display().to_string());
+    let cwd_short = truncate_display(&cwd_name, 26);
     let spans = vec![
-        Span::styled(
-            format!(" 📁 {cwd_str} "),
-            Style::default().fg(theme.muted).bg(theme.surface),
-        ),
-        Span::styled(" │ ", Style::default().fg(theme.border).bg(theme.surface)),
-        Span::styled(
-            "Ctrl+K",
-            Style::default().fg(theme.accent).bg(theme.surface),
-        ),
-        Span::styled(
-            " Palette  ",
-            Style::default().fg(theme.subtle).bg(theme.surface),
-        ),
-        Span::styled(
-            "Ctrl+B",
-            Style::default().fg(theme.accent).bg(theme.surface),
-        ),
-        Span::styled(
-            " Sidebar  ",
-            Style::default().fg(theme.subtle).bg(theme.surface),
-        ),
-        Span::styled(
-            "Ctrl+G",
-            Style::default().fg(theme.accent).bg(theme.surface),
-        ),
-        Span::styled(
-            " Dock  ",
-            Style::default().fg(theme.subtle).bg(theme.surface),
-        ),
-        Span::styled(
-            "Ctrl+M",
-            Style::default().fg(theme.accent).bg(theme.surface),
-        ),
-        Span::styled(
-            " Modell  ",
-            Style::default().fg(theme.subtle).bg(theme.surface),
-        ),
-        Span::styled("F1", Style::default().fg(theme.accent).bg(theme.surface)),
-        Span::styled(
-            " Hilfe  ",
-            Style::default().fg(theme.subtle).bg(theme.surface),
-        ),
-        Span::styled(
-            "Ctrl+Q",
-            Style::default().fg(theme.accent).bg(theme.surface),
-        ),
-        Span::styled(
-            " Ende ",
-            Style::default().fg(theme.subtle).bg(theme.surface),
-        ),
+        Span::styled(format!(" {cwd_short}"), Style::default().fg(theme.muted)),
+        Span::styled("  ·  ", Style::default().fg(theme.border)),
+        Span::styled("Ctrl+K", Style::default().fg(theme.muted)),
+        Span::styled(" Befehle  ", Style::default().fg(theme.subtle)),
+        Span::styled("Ctrl+M", Style::default().fg(theme.muted)),
+        Span::styled(" Modell  ", Style::default().fg(theme.subtle)),
+        Span::styled("Ctrl+B", Style::default().fg(theme.muted)),
+        Span::styled(" Chats  ", Style::default().fg(theme.subtle)),
+        Span::styled("Ctrl+G", Style::default().fg(theme.muted)),
+        Span::styled(" Dock  ", Style::default().fg(theme.subtle)),
+        Span::styled("F1", Style::default().fg(theme.muted)),
+        Span::styled(" Hilfe", Style::default().fg(theme.subtle)),
     ];
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.surface)),
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.base)),
         area,
     );
 }

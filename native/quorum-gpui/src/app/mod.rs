@@ -1277,6 +1277,7 @@ impl QuorumApp {
         self.chat_follow_bottom = true;
         self.chat_scrolled_up = false;
         self.pending_chat_scroll_bottom = 2;
+        crate::ui::motion::cancel_smooth_scroll("chat-messages-scroll");
         self.chat_scroll.scroll_to_bottom();
     }
 

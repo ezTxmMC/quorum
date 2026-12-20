@@ -5,7 +5,7 @@ use crate::state::store::{Route, short_path};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::motion::{backdrop_in, pop_in, pulsing_dot};
+use crate::ui::motion::{backdrop_in, pop_in, pulsing_dot, smooth_scroll_y};
 use crate::ui::primitives::{
     badge, btn, btn_danger, btn_ghost, icon_btn, icon_btn_danger, icon_for_btn,
     icon_for_danger_btn, island_float, simple_tooltip,
@@ -49,6 +49,8 @@ pub fn render_chat_tabs(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
         .items_end()
         .gap(em(2.0))
         .overflow_x_scroll()
+        .occlude()
+        .on_scroll(|_ev, _win, cx| cx.stop_propagation())
         .flex_shrink_0()
         .children(valid_tabs.into_iter().map(|(tab_id, session)| {
             let active = app.store.active_session_id.as_deref() == Some(tab_id.as_str());
@@ -397,11 +399,9 @@ pub fn render_process_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> Any
                             ),
                     )
                     .child(
-                        div()
-                            .id("proc-modal-scroll")
+                        smooth_scroll_y("proc-modal-scroll")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
                             .p(em(14.0))
                             .flex()
                             .flex_col()

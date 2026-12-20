@@ -180,11 +180,9 @@ fn render_client_workspace(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
     let auth_mode = app.remote_ui.auth_mode;
     let saved = app.remote_client.saved_hosts.clone();
 
-    div()
-        .id("remote-client-setup-scroll")
+    crate::ui::motion::smooth_scroll_y("remote-client-setup-scroll")
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
         .p(em(24.0))
         .flex()
         .flex_col()
@@ -899,8 +897,7 @@ fn render_connected_remote_chats(
                 .min_h_0()
                 .flex()
                 .child(
-                    div()
-                        .id("rc-sessions-col")
+                    crate::ui::motion::smooth_scroll_y("rc-sessions-col")
                         .w(em(268.0))
                         .h_full()
                         .border_r_1()
@@ -909,7 +906,6 @@ fn render_connected_remote_chats(
                         .flex()
                         .flex_col()
                         .gap(em(6.0))
-                        .overflow_y_scroll()
                         .child(
                             btn_primary(theme)
                                 .id("rc-new-remote-chat")
@@ -1018,11 +1014,13 @@ fn render_connected_remote_chats(
                                         .child(
                                             icon_btn(theme, 22.0)
                                                 .id("rc-banner-dismiss")
-                                                .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                                                    if !b_sid.is_empty() {
-                                                        this.send_remote_dismiss_banner(&b_sid);
-                                                    }
-                                                }))
+                                                .on_click(cx.listener(
+                                                    move |this, _ev, _win, _cx| {
+                                                        if !b_sid.is_empty() {
+                                                            this.send_remote_dismiss_banner(&b_sid);
+                                                        }
+                                                    },
+                                                ))
                                                 .child(icon("x", 12.0, fg)),
                                         ),
                                 )
@@ -1032,49 +1030,48 @@ fn render_connected_remote_chats(
                             })
                         })
                         .child(
-                            div()
-                                .id("rc-messages-scroll")
-                                .track_scroll(&app.remote_ui.messages_scroll)
-                                .flex_1()
-                                .min_h_0()
-                                .p(em(16.0))
-                                .overflow_y_scroll()
-                                .flex()
-                                .flex_col()
-                                .gap(em(12.0))
-                                .when(no_messages, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_1()
-                                            .py(em(48.0))
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(em(6.0))
-                                            .child(icon("message-circle", 22.0, theme.subtle))
-                                            .child(
-                                                div()
-                                                    .text_size(em(12.5))
-                                                    .text_color(theme.subtle)
-                                                    .child(
-                                                        "Noch keine Nachrichten in diesem Remote-Chat.",
-                                                    ),
-                                            ),
-                                    )
-                                })
-                                .children(detail_messages.into_iter().enumerate().map(|(mi, msg)| {
-                                    render_remote_message(app, &msg, mi, cx)
-                                })),
+                            crate::ui::motion::attach_smooth_scroll_y(
+                                div().id("rc-messages-scroll"),
+                                "rc-messages-scroll",
+                                &app.remote_ui.messages_scroll,
+                            )
+                            .flex_1()
+                            .min_h_0()
+                            .p(em(16.0))
+                            .flex()
+                            .flex_col()
+                            .gap(em(12.0))
+                            .when(no_messages, |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .py(em(48.0))
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(em(6.0))
+                                        .child(icon("message-circle", 22.0, theme.subtle))
+                                        .child(
+                                            div()
+                                                .text_size(em(12.5))
+                                                .text_color(theme.subtle)
+                                                .child(
+                                                    "Noch keine Nachrichten in diesem Remote-Chat.",
+                                                ),
+                                        ),
+                                )
+                            })
+                            .children(
+                                detail_messages
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(mi, msg)| render_remote_message(app, &msg, mi, cx)),
+                            ),
                         )
                         .when(!detail_queued.is_empty(), |col| {
                             let q_sid = selected_id.clone().unwrap_or_default();
-                            col.child(render_remote_queue_strip(
-                                app,
-                                &q_sid,
-                                &detail_queued,
-                                cx,
-                            ))
+                            col.child(render_remote_queue_strip(app, &q_sid, &detail_queued, cx))
                         })
                         .when_some(selected_session.clone(), |col, sess| {
                             col.child(render_remote_composer_controls(app, &sess, cx))
@@ -2269,11 +2266,9 @@ fn render_host_live_panel(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
     let theme = &app.theme;
     let host = &app.store.remote_host;
 
-    div()
-        .id("remote-host-live-scroll")
+    crate::ui::motion::smooth_scroll_y("remote-host-live-scroll")
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
         .p(em(24.0))
         .flex()
         .flex_col()

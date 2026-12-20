@@ -132,8 +132,7 @@ jobs:
     name: Lint, Typecheck & Tests
     runs-on: ubuntu-24.04
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
-      RUSTFLAGS: '-C link-arg=-fuse-ld=lld'
+      RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
     defaults:
       run:
         shell: bash
@@ -150,33 +149,35 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            lld pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev \
-            squashfs-tools file
+            mold pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ci-linux
+          key: ci-linux-v2
           workspaces: |
-            native/chat-host -> .cargo-target
-            native/quorum-core -> .cargo-target
-            native/quorum-cli -> .cargo-target
-            native/quorum-gpui -> .cargo-target
-            native/updater -> .cargo-target
-            native/quorum-relay -> .cargo-target
-            mobile/quorum-remote/rust -> .cargo-target
+            native -> target
+            native/updater -> target
+            mobile/quorum-remote/rust -> target
       - uses: biomejs/setup-biome@v2
         with:
           version: '2.3.13'
       - run: npm ci
-      - run: npm run lint && npm run typecheck
-      - run: npm test && npm run test:integration
-      - run: npm run build:service && npm run build:worker && npm run build:cli
+      - run: node scripts/build-all.mjs verify-js
+      - run: node scripts/build-all.mjs js
+      - run: node scripts/suites.test.mjs && npm run test:integration
       - run: |
-          for crate in native/chat-host native/quorum-core native/quorum-cli native/quorum-gpui native/updater native/quorum-relay mobile/quorum-remote/rust; do
-            cargo fmt --manifest-path "$crate/Cargo.toml" --check
-            cargo clippy --locked --manifest-path "$crate/Cargo.toml" --all-targets -- -D warnings
-            cargo test --locked --manifest-path "$crate/Cargo.toml"
-          done
+          set -euo pipefail
+          cargo fmt --manifest-path native/Cargo.toml --all -- --check
+          cargo fmt --manifest-path native/updater/Cargo.toml --check
+          cargo fmt --manifest-path mobile/quorum-remote/rust/Cargo.toml --check
+
+          cargo clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path native/updater/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path mobile/quorum-remote/rust/Cargo.toml --all-targets -- -D warnings
+
+          cargo test --locked --manifest-path native/Cargo.toml --workspace
+          cargo test --locked --manifest-path native/updater/Cargo.toml
+          cargo test --locked --manifest-path mobile/quorum-remote/rust/Cargo.toml
 
   # Linux is the primary release target; it publishes directly and unblocks finalization immediately.
   build-linux:
@@ -185,8 +186,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
-      RUSTFLAGS: '-C link-arg=-fuse-ld=lld'
+      RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
     defaults:
       run:
         shell: bash
@@ -208,20 +208,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            lld pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            mold pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev \
             squashfs-tools file
 
       - name: Cache Rust Build
         uses: Swatinem/rust-cache@v2
         with:
-          key: desktop-gpui-linux
+          key: desktop-gpui-linux-v2
           workspaces: |
-            native/chat-host -> .cargo-target
-            native/quorum-core -> .cargo-target
-            native/quorum-cli -> .cargo-target
-            native/quorum-gpui -> .cargo-target
-            native/updater -> .cargo-target
+            native -> target
+            native/updater -> target
 
       - name: Install Dependencies
         run: npm ci
@@ -229,9 +226,7 @@ jobs:
       - name: Build Icons, Backend & Native GPUI Binaries
         env:
           QUORUM_RELEASE_VERSION: ${{ needs.meta.outputs.tag }}
-        run: |
-          npm run icons
-          npm run build
+        run: node scripts/build-all.mjs release --icons
 
       - name: Package Linux AppImage & Debian Packages
         env:
@@ -312,29 +307,20 @@ jobs:
       - name: Cache Rust Build
         uses: Swatinem/rust-cache@v2
         with:
-          key: desktop-gpui-${{ matrix.name }}
+          key: desktop-gpui-${{ matrix.name }}-v2
           workspaces: |
-            native/chat-host -> .cargo-target
-            native/quorum-core -> .cargo-target
-            native/quorum-cli -> .cargo-target
-            native/quorum-gpui -> .cargo-target
+            native -> target
 
       - name: Install Dependencies
         run: npm ci
 
       - name: Build Icons, Backend & Native GPUI Binaries
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
           QUORUM_RELEASE_VERSION: ${{ needs.meta.outputs.tag }}
-        run: |
-          npm run icons
-          npm run build:backend-assets
-          npm run build:cli-native
-          cargo build --release --locked --manifest-path native/quorum-gpui/Cargo.toml
+        run: node scripts/build-all.mjs release --icons --skip-typecheck --skip-cli-js
 
       - name: Package Platform Installers
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
           MATRIX_NAME: ${{ matrix.name }}
         run: |
@@ -452,9 +438,9 @@ jobs:
       - name: Cache Rust Build
         uses: Swatinem/rust-cache@v2
         with:
-          key: remote-android-relay
+          key: remote-android-relay-v2
           workspaces: |
-            native/quorum-relay -> target
+            native -> target
             mobile/quorum-remote/rust -> target
 
       - name: Cache Gradle
@@ -468,7 +454,7 @@ jobs:
             ${{ runner.os }}-quorum-gradle-
 
       - name: Build Quorum Relay
-        run: cargo build --locked --release --manifest-path native/quorum-relay/Cargo.toml
+        run: cargo build --locked --release --manifest-path native/Cargo.toml -p quorum-relay
 
       - name: Prepare Android Release Keystore
         env:
@@ -513,7 +499,7 @@ jobs:
           APK_FILE="release/Quorum-Remote-${RELEASE_TAG}-android.apk"
           RELAY_FILE="release/quorum-relay-${RELEASE_TAG}-linux-x64"
           cp mobile/quorum-remote/dist/Quorum-Remote-android.apk "$APK_FILE"
-          cp native/quorum-relay/target/release/quorum-relay "$RELAY_FILE"
+          cp native/target/release/quorum-relay "$RELAY_FILE"
 
           for attempt in 1 2 3; do
             if gh release upload "$RELEASE_TAG" "$APK_FILE" "$RELAY_FILE" --clobber; then

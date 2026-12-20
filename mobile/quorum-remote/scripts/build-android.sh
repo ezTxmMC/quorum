@@ -58,6 +58,20 @@ echo "Targets:   ${TARGETS}"
 rm -rf "${JNILIBS_DIR}"
 mkdir -p "${JNILIBS_DIR}" "${DIST_DIR}"
 
+ar_bin="${TOOLCHAIN_BIN}/llvm-ar"
+ranlib_bin="${TOOLCHAIN_BIN}/llvm-ranlib"
+
+profile_flag="--release"
+profile_dir="release"
+if [[ "${BUILD_TYPE}" == "debug" ]]; then
+    profile_flag=""
+    profile_dir="debug"
+fi
+
+declare -a CARGO_ENV_VARS=()
+declare -a CARGO_TARGET_ARGS=()
+declare -a TARGET_ABI_PAIRS=()
+
 for target in ${TARGETS}; do
     case "${target}" in
         aarch64-linux-android)
@@ -79,35 +93,40 @@ for target in ${TARGETS}; do
     esac
 
     cc_bin="${TOOLCHAIN_BIN}/${clang_triple}-clang"
-    ar_bin="${TOOLCHAIN_BIN}/llvm-ar"
-    ranlib_bin="${TOOLCHAIN_BIN}/llvm-ranlib"
-
     if [[ ! -x "${cc_bin}" ]]; then
         echo "Compiler nicht gefunden: ${cc_bin}" >&2
         exit 1
     fi
 
-    echo "Kompiliere libquorum_remote.so (${target} -> ${abi}) …"
-    profile_flag="--release"
-    profile_dir="release"
-    if [[ "${BUILD_TYPE}" == "debug" ]]; then
-        profile_flag=""
-        profile_dir="debug"
-    fi
+    CARGO_ENV_VARS+=(
+        "CARGO_TARGET_${env_upper}_LINKER=${cc_bin}"
+        "CC_${env_lower}=${cc_bin}"
+        "AR_${env_lower}=${ar_bin}"
+        "RANLIB_${env_lower}=${ranlib_bin}"
+    )
+    CARGO_TARGET_ARGS+=(--target "${target}")
+    TARGET_ABI_PAIRS+=("${target}:${abi}")
+done
 
-    env \
-        "CARGO_TARGET_${env_upper}_LINKER=${cc_bin}" \
-        "CC_${env_lower}=${cc_bin}" \
-        "AR_${env_lower}=${ar_bin}" \
-        "RANLIB_${env_lower}=${ranlib_bin}" \
-        cargo build \
-            --manifest-path "${RUST_DIR}/Cargo.toml" \
-            --lib \
-            --target "${target}" \
-            ${profile_flag}
+echo "Kompiliere libquorum_remote.so parallel (${TARGETS}) …"
+cargo_cmd=(
+    cargo build
+    --locked
+    --manifest-path "${RUST_DIR}/Cargo.toml"
+    --lib
+    "${CARGO_TARGET_ARGS[@]}"
+)
+if [[ -n "${profile_flag}" ]]; then
+    cargo_cmd+=("${profile_flag}")
+fi
+env "${CARGO_ENV_VARS[@]}" "${cargo_cmd[@]}"
 
+rust_target_dir="${CARGO_TARGET_DIR:-${RUST_DIR}/target}"
+for pair in "${TARGET_ABI_PAIRS[@]}"; do
+    target="${pair%%:*}"
+    abi="${pair##*:}"
     mkdir -p "${JNILIBS_DIR}/${abi}"
-    cp "${RUST_DIR}/target/${target}/${profile_dir}/libquorum_remote.so" \
+    cp "${rust_target_dir}/${target}/${profile_dir}/libquorum_remote.so" \
        "${JNILIBS_DIR}/${abi}/libquorum_remote.so"
 done
 
@@ -118,11 +137,16 @@ if [[ "${BUILD_TYPE}" == "debug" ]]; then
     apk_source="${ANDROID_DIR}/app/build/outputs/apk/debug/app-debug.apk"
 fi
 
+declare -a gradle_args=(--parallel --build-cache)
+if [[ "${CI:-false}" == "true" || "${GRADLE_NO_DAEMON:-0}" == "1" ]]; then
+    gradle_args+=(--no-daemon)
+fi
+
 echo "Baue Android-APK (${gradle_task}) …"
 (
     cd "${ANDROID_DIR}"
     chmod +x ./gradlew
-    ./gradlew --no-daemon "${gradle_task}"
+    ./gradlew "${gradle_args[@]}" "${gradle_task}"
 )
 
 cp "${apk_source}" "${DIST_DIR}/Quorum-Remote-android.apk"

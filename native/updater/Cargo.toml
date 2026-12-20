@@ -10,12 +10,6 @@ description = "Small standalone window that installs a downloaded Quorum AppImag
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 
-[profile.release]
-opt-level = "s"
-lto = true
-strip = true
-panic = "abort"
-
 [lints.rust]
 unsafe_code = "forbid"
 
@@ -24,3 +18,18 @@ all = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+strip = "symbols"
+panic = "abort"

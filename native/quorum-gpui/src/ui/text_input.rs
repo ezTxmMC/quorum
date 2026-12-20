@@ -923,9 +923,9 @@ impl Render for TextInput {
             .line_height(em(20.0));
 
         if self.multiline {
-            container = container
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll_handle);
+            let key = format!("text-input-{:?}", cx.entity_id());
+            container =
+                crate::ui::motion::attach_smooth_scroll_y(container, key, &self.scroll_handle);
         } else {
             container = container.overflow_hidden();
         }

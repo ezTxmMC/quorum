@@ -750,21 +750,21 @@ fn render_cli_limits_card(
                     .when(show_raw, |col| {
                         col.child(tab_enter(
                             SharedString::from(format!("cli-raw-box-{provider}")),
-                            div()
-                                .id(SharedString::from(format!("cli-raw-scroll-{provider}")))
-                                .w_full()
-                                .max_h(em(180.0))
-                                .overflow_y_scroll()
-                                .p(em(10.0))
-                                .rounded(theme.radius_sm)
-                                .bg(theme.base)
-                                .border_1()
-                                .border_color(theme.border)
-                                .font_family("JetBrains Mono")
-                                .text_size(em(11.0))
-                                .line_height(em(15.5))
-                                .text_color(theme.muted)
-                                .child(SharedString::from(raw_text)),
+                            crate::ui::motion::smooth_scroll_y(SharedString::from(format!(
+                                "cli-raw-scroll-{provider}"
+                            )))
+                            .w_full()
+                            .max_h(em(180.0))
+                            .p(em(10.0))
+                            .rounded(theme.radius_sm)
+                            .bg(theme.base)
+                            .border_1()
+                            .border_color(theme.border)
+                            .font_family("JetBrains Mono")
+                            .text_size(em(11.0))
+                            .line_height(em(15.5))
+                            .text_color(theme.muted)
+                            .child(SharedString::from(raw_text)),
                         ))
                     }),
             )

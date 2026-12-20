@@ -7,7 +7,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph},
+    widgets::{Block, Borders, List, ListItem, Paragraph},
 };
 
 pub fn render_sidebar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &TuiTheme) {
@@ -18,20 +18,13 @@ pub fn render_sidebar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: 
     let focused = app.focus == FocusArea::Sidebar;
     let border_color = if focused { theme.accent } else { theme.border };
     let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .borders(Borders::RIGHT)
         .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(theme.island))
-        .title(Span::styled(
-            " Chats ",
-            Style::default()
-                .fg(if focused { theme.accent } else { theme.text })
-                .add_modifier(Modifier::BOLD),
-        ));
+        .style(Style::default().bg(theme.base));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if inner.height < 5 {
+    if inner.height < 4 {
         return;
     }
 
@@ -41,41 +34,20 @@ pub fn render_sidebar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: 
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(1),
-            Constraint::Length(2),
+            Constraint::Length(1),
         ])
         .split(inner);
 
-    let search_line = if app.sidebar_searching {
-        Line::from(vec![
-            Span::styled("⌕ ", Style::default().fg(theme.accent)),
-            Span::styled(
-                format!("{}▏", app.sidebar_query),
-                Style::default().fg(theme.text),
-            ),
-        ])
-    } else if !app.sidebar_query.is_empty() {
-        Line::from(vec![
-            Span::styled("⌕ ", Style::default().fg(theme.accent)),
-            Span::styled(app.sidebar_query.clone(), Style::default().fg(theme.text)),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled("⌕ ", Style::default().fg(theme.subtle)),
-            Span::styled(
-                "Suchen (/) · Neu (Ctrl+N)",
-                Style::default().fg(theme.subtle),
-            ),
-        ])
-    };
-    frame.render_widget(
-        Paragraph::new(search_line).style(Style::default().bg(theme.surface)),
-        chunks[0],
-    );
-
     let filtered = app.filtered_sessions();
-    let count_line = Line::from(vec![
+    let header_line = Line::from(vec![
         Span::styled(
-            format!(" {} Chats", filtered.len()),
+            " Chats",
+            Style::default()
+                .fg(if focused { theme.accent } else { theme.muted })
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" · {}", filtered.len()),
             Style::default().fg(theme.subtle),
         ),
         Span::styled(
@@ -83,12 +55,33 @@ pub fn render_sidebar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: 
             Style::default().fg(theme.warn),
         ),
     ]);
-    frame.render_widget(Paragraph::new(count_line), chunks[1]);
+    frame.render_widget(Paragraph::new(header_line), chunks[0]);
 
-    let max_title = chunks[2].width.saturating_sub(6) as usize;
+    let search_line = if app.sidebar_searching {
+        Line::from(vec![
+            Span::styled(" / ", Style::default().fg(theme.accent)),
+            Span::styled(
+                format!("{}▏", app.sidebar_query),
+                Style::default().fg(theme.text),
+            ),
+        ])
+    } else if !app.sidebar_query.is_empty() {
+        Line::from(vec![
+            Span::styled(" / ", Style::default().fg(theme.accent)),
+            Span::styled(app.sidebar_query.clone(), Style::default().fg(theme.text)),
+        ])
+    } else {
+        Line::from(Span::styled(
+            " / suchen · Ctrl+N neu",
+            Style::default().fg(theme.subtle),
+        ))
+    };
+    frame.render_widget(Paragraph::new(search_line), chunks[1]);
+
+    let max_title = chunks[2].width.saturating_sub(5) as usize;
     let items: Vec<ListItem> = if filtered.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
-            "  Keine Chats gefunden",
+            "  Keine Chats",
             Style::default().fg(theme.subtle),
         )))]
     } else {
@@ -106,7 +99,7 @@ pub fn render_sidebar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: 
                         Style::default().fg(theme.accent),
                     )
                 } else {
-                    Span::styled("● ", Style::default().fg(prov_color))
+                    Span::styled("· ", Style::default().fg(prov_color))
                 };
                 let pin_mark = if sess.pinned { "★ " } else { "" };
                 let raw_title = if sess.title.trim().is_empty() {
@@ -120,7 +113,7 @@ pub fn render_sidebar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: 
                 } else if is_active {
                     theme.surface
                 } else {
-                    theme.island
+                    theme.base
                 };
                 let fg = if is_active || is_cursor {
                     theme.text
@@ -154,19 +147,13 @@ pub fn render_sidebar(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: 
         .collect();
     frame.render_widget(List::new(sliced), chunks[2]);
 
-    let footer = vec![
-        Line::from(Span::styled(
-            "─".repeat(chunks[3].width as usize),
-            Style::default().fg(theme.border),
-        )),
-        Line::from(vec![
-            Span::styled(" p", Style::default().fg(theme.accent)),
-            Span::styled(":Pin ", Style::default().fg(theme.subtle)),
-            Span::styled("r", Style::default().fg(theme.accent)),
-            Span::styled(":Name ", Style::default().fg(theme.subtle)),
-            Span::styled("d", Style::default().fg(theme.bad)),
-            Span::styled(":Del", Style::default().fg(theme.subtle)),
-        ]),
-    ];
+    let footer = Line::from(vec![
+        Span::styled(" p", Style::default().fg(theme.muted)),
+        Span::styled(" Pin ", Style::default().fg(theme.subtle)),
+        Span::styled("r", Style::default().fg(theme.muted)),
+        Span::styled(" Name ", Style::default().fg(theme.subtle)),
+        Span::styled("d", Style::default().fg(theme.muted)),
+        Span::styled(" Del", Style::default().fg(theme.subtle)),
+    ]);
     frame.render_widget(Paragraph::new(footer), chunks[3]);
 }

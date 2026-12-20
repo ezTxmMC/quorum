@@ -172,19 +172,15 @@ fn render_tabs_strip(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &
 }
 
 fn render_messages_area(frame: &mut Frame, area: Rect, app: &mut QuorumTuiApp, theme: &TuiTheme) {
-    let focused = app.focus == FocusArea::Chat;
     let session = app.active_session().cloned();
     let is_running = session
         .as_ref()
         .is_some_and(|s| app.running_sessions.contains_key(&s.id));
 
-    let border_color = if is_running {
-        brand_gradient((app.tick as f32) * 0.03)
-    } else if focused {
-        theme.accent
-    } else {
-        theme.border
-    };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(2)])
+        .split(area);
 
     let title_spans = match &session {
         Some(sess) => {
@@ -198,35 +194,26 @@ fn render_messages_area(frame: &mut Frame, area: Rect, app: &mut QuorumTuiApp, t
                 Span::styled(" ", Style::default()),
                 Span::styled("● ", Style::default().fg(rgb_u32(meta.color))),
                 Span::styled(
-                    truncate_display(title, area.width.saturating_sub(28) as usize),
+                    truncate_display(title, area.width.saturating_sub(24) as usize),
                     Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
                 ),
             ];
             if is_running {
                 list.push(Span::styled(
-                    format!("  {} Arbeitet …", spinner_glyph(app.tick)),
+                    format!("  {}", spinner_glyph(app.tick)),
                     Style::default().fg(theme.accent),
                 ));
             }
-            list.push(Span::styled(" ", Style::default()));
             list
         }
-        None => vec![Span::styled(
-            " Quorum ",
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        )],
+        None => vec![Span::styled(" Quorum", Style::default().fg(theme.subtle))],
     };
+    frame.render_widget(
+        Paragraph::new(Line::from(title_spans)).style(Style::default().bg(theme.base)),
+        chunks[0],
+    );
 
-    let block = RBlock::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(theme.island))
-        .title(Line::from(title_spans));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = chunks[1];
 
     let Some(sess) = session else {
         render_hero_welcome(frame, inner, app, theme);
@@ -255,12 +242,12 @@ fn render_messages_area(frame: &mut Frame, area: Rect, app: &mut QuorumTuiApp, t
         .take(view_h)
         .collect();
     frame.render_widget(
-        Paragraph::new(visible).style(Style::default().bg(theme.island)),
+        Paragraph::new(visible).style(Style::default().bg(theme.base)),
         inner,
     );
 
-    if !app.chat_follow_bottom && max_scroll > 0 && inner.width > 24 && inner.height > 3 {
-        let pill_w = 18_u16;
+    if !app.chat_follow_bottom && max_scroll > 0 && inner.width > 20 && inner.height > 3 {
+        let pill_w = 12_u16;
         let pill_area = Rect::new(
             inner.x + inner.width.saturating_sub(pill_w + 1),
             inner.y + inner.height.saturating_sub(1),
@@ -269,7 +256,7 @@ fn render_messages_area(frame: &mut Frame, area: Rect, app: &mut QuorumTuiApp, t
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                " ↓ Ende (End) ",
+                " ↓ Ende ",
                 Style::default()
                     .fg(theme.accent_fg)
                     .bg(theme.accent)
@@ -283,50 +270,40 @@ fn render_messages_area(frame: &mut Frame, area: Rect, app: &mut QuorumTuiApp, t
 
 fn render_hero_welcome(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme: &TuiTheme) {
     let phase = (app.tick as f32) * 0.025;
-    let logo_lines = [
-        "    ▄▄██████▄▄    ",
-        "  ▄██▀▀    ▀▀██▄  ",
-        " ██▀   ▄▄▄▄   ▀██ ",
-        " ██   ██████   ██ ",
-        " ██▄   ▀▀▀▀   ▄██ ",
-        "  ▀██▄▄    ▄▄██▀  ",
-        "    ▀▀██████▀▀▀██ ",
-    ];
-
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let top_pad = area.height.saturating_sub(15) / 2;
+    let top_pad = area.height.saturating_sub(5) / 2;
     for _ in 0..top_pad {
         lines.push(Line::default());
     }
 
-    for (idx, row) in logo_lines.iter().enumerate() {
-        let color = brand_gradient(phase + (idx as f32) * 0.08);
-        lines.push(Line::from(Span::styled(
-            (*row).to_owned(),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        )));
-    }
-
-    lines.push(Line::default());
-    let word = "Q U O R U M   C L I";
-    let mut title_spans = Vec::new();
-    for (ci, ch) in word.chars().enumerate() {
-        let color = brand_gradient(phase + (ci as f32) * 0.04);
-        title_spans.push(Span::styled(
-            ch.to_string(),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ));
-    }
-    lines.push(Line::from(title_spans));
+    lines.push(Line::from(vec![
+        Span::styled(
+            "◆ ",
+            Style::default()
+                .fg(brand_gradient(phase))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "quorum",
+            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+        ),
+    ]));
 
     let provider_name = app
         .active_session()
         .map(|s| provider_meta(&s.provider).name)
         .unwrap_or("Claude Code");
+    let cwd_name = app
+        .cwd
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| app.cwd.display().to_string());
     let mode_status = if app.backend.has_service() {
-        format!("Bereit · {provider_name} · {}", app.cwd.display())
+        format!("{provider_name} · {cwd_name}")
     } else {
-        format!("Standalone / Remote-Modus · {}", app.cwd.display())
+        format!("Remote · {cwd_name}")
     };
     lines.push(Line::from(Span::styled(
         truncate_display(&mode_status, area.width.saturating_sub(4) as usize),
@@ -335,29 +312,18 @@ fn render_hero_welcome(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme:
     lines.push(Line::default());
 
     lines.push(Line::from(vec![
-        Span::styled(
-            " Ctrl+K ",
-            Style::default().fg(theme.accent_fg).bg(theme.accent),
-        ),
-        Span::styled(" Befehle   ", Style::default().fg(theme.muted)),
-        Span::styled(
-            " Ctrl+M ",
-            Style::default().fg(theme.text).bg(theme.elevated),
-        ),
-        Span::styled(" Modell   ", Style::default().fg(theme.muted)),
-        Span::styled(" F4 ", Style::default().fg(theme.text).bg(theme.elevated)),
-        Span::styled(" Remote   ", Style::default().fg(theme.muted)),
-        Span::styled(
-            " Ctrl+G ",
-            Style::default().fg(theme.text).bg(theme.elevated),
-        ),
-        Span::styled(" Dateien/Git", Style::default().fg(theme.muted)),
+        Span::styled("Ctrl+K", Style::default().fg(theme.accent)),
+        Span::styled(" Befehle  ·  ", Style::default().fg(theme.subtle)),
+        Span::styled("Ctrl+M", Style::default().fg(theme.accent)),
+        Span::styled(" Modell  ·  ", Style::default().fg(theme.subtle)),
+        Span::styled("/", Style::default().fg(theme.accent)),
+        Span::styled(" Hilfe", Style::default().fg(theme.subtle)),
     ]));
 
     frame.render_widget(
         Paragraph::new(lines)
             .alignment(Alignment::Center)
-            .style(Style::default().bg(theme.island)),
+            .style(Style::default().bg(theme.base)),
         area,
     );
 }
@@ -441,16 +407,62 @@ fn render_message_blocks(
     }
     out.push(Line::from(header_spans));
 
+    let mut tool_total = 0usize;
+    let mut tool_errors = 0usize;
+    let mut active_tool: Option<(&str, &serde_json::Value)> = None;
+    for block in &msg.blocks {
+        if let Block::Tool {
+            name,
+            input,
+            output,
+            running,
+            is_error,
+            status,
+            ..
+        } = block
+        {
+            tool_total += 1;
+            if is_error.unwrap_or(false) {
+                tool_errors += 1;
+            }
+            let done = !running.unwrap_or(false)
+                && (output.is_some() || status.as_deref() == Some("done"));
+            if live && !done {
+                active_tool = Some((name.as_str(), input));
+            }
+        }
+    }
+
+    if !live && tool_total > 0 {
+        let (glyph, color) = if tool_errors > 0 {
+            ("✗", theme.bad)
+        } else {
+            ("✓", theme.ok)
+        };
+        let label = if tool_total == 1 {
+            "1 Aufgabe".to_owned()
+        } else {
+            format!("{tool_total} Aufgaben")
+        };
+        let err_suffix = if tool_errors > 0 {
+            format!(" · {tool_errors} Fehler")
+        } else {
+            String::new()
+        };
+        out.push(Line::from(vec![
+            Span::styled(format!("  {glyph} "), Style::default().fg(color)),
+            Span::styled(
+                format!("{label}{err_suffix}"),
+                Style::default().fg(theme.subtle),
+            ),
+            Span::styled(" · Ctrl+G", Style::default().fg(theme.border)),
+        ]));
+    }
+
     for block in &msg.blocks {
         match block {
             Block::Thinking { text } => {
                 if app.show_thinking {
-                    out.push(Line::from(Span::styled(
-                        "  ╭─ Gedankengang (t zum Einklappen)",
-                        Style::default()
-                            .fg(theme.subtle)
-                            .add_modifier(Modifier::ITALIC),
-                    )));
                     for line in render_markdown_lines(text, width.saturating_sub(6), theme) {
                         let mut spans =
                             vec![Span::styled("  │ ", Style::default().fg(theme.subtle))];
@@ -464,56 +476,19 @@ fn render_message_blocks(
                         }
                         out.push(Line::from(spans));
                     }
-                } else {
-                    let preview = text.lines().next().unwrap_or("…");
+                } else if !live {
                     out.push(Line::from(vec![
                         Span::styled("  ◈ ", Style::default().fg(theme.subtle)),
                         Span::styled(
-                            format!(
-                                "Gedankengang ({} Zeichen · t zum Öffnen): ",
-                                text.chars().count()
-                            ),
+                            "Gedankengang · t",
                             Style::default()
                                 .fg(theme.subtle)
                                 .add_modifier(Modifier::ITALIC),
                         ),
-                        Span::styled(
-                            truncate_display(preview, width.saturating_sub(42)),
-                            Style::default().fg(theme.muted),
-                        ),
                     ]));
                 }
             }
-            Block::Tool {
-                name,
-                input,
-                output,
-                is_error,
-                status,
-                ..
-            } => {
-                let done = output.is_some() || status.as_deref() == Some("done");
-                let err = is_error.unwrap_or(false);
-                let (glyph, color) = if !done {
-                    (spinner_glyph(app.tick), theme.accent)
-                } else if err {
-                    ("✗", theme.bad)
-                } else {
-                    ("✓", theme.ok)
-                };
-                let hint = tool_input_hint(input);
-                out.push(Line::from(vec![
-                    Span::styled(format!("  {glyph} "), Style::default().fg(color)),
-                    Span::styled(
-                        name.clone(),
-                        Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        truncate_display(&hint, width.saturating_sub(name.len() + 8)),
-                        Style::default().fg(theme.muted),
-                    ),
-                ]));
-            }
+            Block::Tool { .. } => {}
             Block::Text { text } => {
                 for line in render_markdown_lines(text, width.saturating_sub(4), theme) {
                     let mut spans = vec![Span::raw("  ")];
@@ -534,24 +509,52 @@ fn render_message_blocks(
             }
             Block::Inject { text } => {
                 out.push(Line::from(vec![
-                    Span::styled("  → Direkt: ", Style::default().fg(theme.accent)),
+                    Span::styled("  → ", Style::default().fg(theme.accent)),
                     Span::styled(text.clone(), Style::default().fg(theme.text)),
                 ]));
             }
             Block::Image { path, name, .. } => {
                 let label = name.as_deref().unwrap_or(path.as_str());
                 out.push(Line::from(vec![
-                    Span::styled("  ▣ Bild: ", Style::default().fg(theme.accent)),
+                    Span::styled("  ▣ ", Style::default().fg(theme.accent)),
                     Span::styled(label.to_owned(), Style::default().fg(theme.muted)),
                 ]));
             }
             Block::Model { project_id } => {
                 out.push(Line::from(vec![
-                    Span::styled("  ◆ 3D-Projekt: ", Style::default().fg(theme.accent)),
+                    Span::styled("  ◆ 3D: ", Style::default().fg(theme.accent)),
                     Span::styled(project_id.clone(), Style::default().fg(theme.muted)),
                 ]));
             }
             Block::Unknown(_) => {}
+        }
+    }
+
+    if live {
+        if let Some((name, input)) = active_tool {
+            let hint = tool_input_hint(input);
+            out.push(Line::from(vec![
+                Span::styled(
+                    format!("  {} ", spinner_glyph(app.tick)),
+                    Style::default().fg(theme.accent),
+                ),
+                Span::styled(name.to_owned(), Style::default().fg(theme.accent)),
+                Span::styled(
+                    truncate_display(&hint, width.saturating_sub(name.len() + 10)),
+                    Style::default().fg(theme.muted),
+                ),
+            ]));
+        } else if tool_total > 0 {
+            out.push(Line::from(vec![
+                Span::styled(
+                    format!("  {} ", spinner_glyph(app.tick)),
+                    Style::default().fg(theme.accent),
+                ),
+                Span::styled(
+                    format!("Arbeitet … ({tool_total})"),
+                    Style::default().fg(theme.subtle),
+                ),
+            ]));
         }
     }
 
@@ -560,7 +563,7 @@ fn render_message_blocks(
     {
         out.push(Line::from(vec![
             Span::styled(
-                "  ✗ Fehler: ",
+                "  ✗ ",
                 Style::default().fg(theme.bad).add_modifier(Modifier::BOLD),
             ),
             Span::styled(err.to_owned(), Style::default().fg(theme.bad)),
@@ -576,7 +579,7 @@ fn render_message_blocks(
         if total > 0 || !cost.is_empty() {
             out.push(Line::from(Span::styled(
                 format!(
-                    "  ╰ {} in / {} out tokens{cost}",
+                    "  {} in / {} out{cost}",
                     usage.input_tokens, usage.output_tokens
                 ),
                 Style::default().fg(theme.subtle),
@@ -650,11 +653,11 @@ fn render_composer_box(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme:
 
     let tok = app.composer.estimated_tokens();
     let tok_hint = if tok > 0 {
-        format!(" ~{tok} tok · Enter: Senden · Alt+Enter: Zeile ")
+        format!(" ~{tok} tok · Enter ")
     } else if running {
-        " Enter: Einreihen/Injizieren · Esc: Stopp ".to_owned()
+        " Enter · Esc Stopp ".to_owned()
     } else {
-        " / Befehle · @ Dateien · Ctrl+M Modell · Enter Senden ".to_owned()
+        " / · @ · Enter ".to_owned()
     };
 
     let block = RBlock::default()
@@ -672,7 +675,7 @@ fn render_composer_box(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme:
 
     if app.composer.text().is_empty() && !focused {
         frame.render_widget(
-            Paragraph::new("Nachricht schreiben oder / für Befehle …")
+            Paragraph::new("Nachricht schreiben …")
                 .style(Style::default().fg(theme.subtle).bg(theme.surface)),
             inner,
         );
@@ -680,7 +683,7 @@ fn render_composer_box(frame: &mut Frame, area: Rect, app: &QuorumTuiApp, theme:
     }
 
     let placeholder = if app.composer.text().is_empty() {
-        Paragraph::new("Nachricht schreiben … (/ Befehle, @ Dateien)")
+        Paragraph::new("Nachricht schreiben …")
             .style(Style::default().fg(theme.subtle).bg(theme.surface))
     } else {
         Paragraph::new(app.composer.text())
@@ -790,7 +793,20 @@ fn render_autocomplete_popup(
 }
 
 fn tool_input_hint(input: &serde_json::Value) -> String {
-    for key in ["command", "file_path", "path", "pattern", "url", "query"] {
+    for key in [
+        "toolSummary",
+        "Role",
+        "Description",
+        "description",
+        "Path",
+        "file_path",
+        "path",
+        "CommandLine",
+        "command",
+        "pattern",
+        "url",
+        "query",
+    ] {
         if let Some(v) = input[key].as_str()
             && !v.trim().is_empty()
         {
