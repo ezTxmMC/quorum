@@ -506,6 +506,87 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "No system tray host detected (e.g. GNOME without AppIndicator). Closing the window will quit Quorum normally."
         }
         "Quorum vollständig beenden" => "Quit Quorum completely",
+        "Diskussion" => "Discuss",
+        "KI-Diskussion" => "AI Discussion",
+        "KI-Diskussionsrunde" => "AI Roundtable Discussion",
+        "KI-Diskussion öffnen" => "Open AI Discussion",
+        "Mehrere KI-Modelle über ein Thema diskutieren & Markdown erstellen lassen" => {
+            "Let multiple AI models debate a topic and author a rich Markdown report"
+        }
+        "Lass mehrere KI-Modelle über dein Thema debattieren, sich einigen und ein strukturiertes Markdown-Ergebnis erstellen." => {
+            "Let multiple AI models debate your topic, reach consensus, and produce a structured Markdown report."
+        }
+        "Neue Diskussion" => "New Discussion",
+        "DISKUSSIONEN" => "DISCUSSIONS",
+        "Noch keine Diskussionen." => "No discussions yet.",
+        "Diskussionsthema" => "Discussion Topic",
+        "Beispiele:" => "Examples:",
+        "TEILNEHMENDE KI-MODELLE" => "PARTICIPATING AI MODELS",
+        "Modell hinzufügen" => "Add model",
+        "Modell zur Diskussion hinzufügen" => "Add model to discussion",
+        "Teilnehmer-Modell wählen" => "Choose participant model",
+        "Keine Modelle für diesen Anbieter gefunden." => "No models found for this provider.",
+        "Rolle wählen" => "Choose role",
+        "Rolle / Perspektive" => "Role / Perspective",
+        "Dieses Modell schreibt das finale Markdown-Dokument" => {
+            "This model writes the final Markdown document"
+        }
+        "Autor" => "Author",
+        "DAUER & DISKUSSIONSSTIL" => "DURATION & DISCUSSION STYLE",
+        "Minuten:" => "Minutes:",
+        "Max. Runden:" => "Max rounds:",
+        "Bei Einigung direkt Markdown erstellen" => "Synthesize Markdown immediately on consensus",
+        "Projektkontext (nur lesen)" => "Project context (read-only)",
+        "Diskussion starten" => "Start discussion",
+        "Ansicht" => "Report",
+        "Quelltext" => "Source",
+        "Runde" => "Round",
+        "Runden" => "Rounds",
+        "Beiträge" => "Turns",
+        "Konsens" => "Consensus",
+        "Konsens-Fortschritt" => "Consensus progress",
+        "Zeitbudget" => "Time budget",
+        "THEMA DER DISKUSSION" => "DISCUSSION TOPIC",
+        "Argumentiert …" => "Arguing …",
+        "Formuliert Beitrag …" => "Drafting response …",
+        "Einwerfen" => "Interject",
+        "Pausieren" => "Pause",
+        "Weiterdiskutieren" => "Continue discussion",
+        "Jetzt zusammenfassen" => "Synthesize now",
+        "Zusammenfassen" => "Synthesize",
+        "Markdown kopieren" => "Copy Markdown",
+        "Als .md exportieren" => "Export .md",
+        "Im Chat nutzen" => "Use in Chat",
+        "Lesemodus beenden" => "Exit focus reader",
+        "Fokus-Lesemodus" => "Focus reader mode",
+        "Gliederung & Statistik ein-/ausblenden" => "Toggle outline & stats",
+        "Erstelle strukturiertes Markdown-Ergebnis …" => {
+            "Generating structured Markdown report …"
+        }
+        "Synthese läuft" => "Synthesizing",
+        "Gemeinsame Einigung erzielt" => "Consensus reached",
+        "Diskussions-Ergebnis" => "Discussion Result",
+        "INHALTSVERZEICHNIS" => "TABLE OF CONTENTS",
+        "Keine Überschriften erkannt." => "No headings detected.",
+        "DOKUMENT-ÜBERSICHT" => "DOCUMENT OVERVIEW",
+        "Wörter" => "Words",
+        "Lesezeit" => "Read time",
+        "Abschnitte" => "Sections",
+        "Callouts" => "Callouts",
+        "Tabellen" => "Tables",
+        "Code & Details" => "Code & Details",
+        "Checkliste" => "Checklist",
+        "MODELL-KONSENS" => "MODEL CONSENSUS",
+        "Quellen & Fußnoten" => "Sources & Footnotes",
+        "Hinweis" => "Note",
+        "Tipp" => "Tip",
+        "Wichtig" => "Important",
+        "Warnung" => "Warning",
+        "Risiko" => "Caution",
+        "Fazit" => "Summary",
+        "Pro" => "Pro",
+        "Kontra" => "Con",
+        "Übernehmen" => "Apply",
         _ => key,
     }
 }

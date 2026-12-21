@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod conversation;
 pub mod fallback_dialog;
 pub mod models;
 pub mod remote;

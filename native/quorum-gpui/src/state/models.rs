@@ -1,3 +1,4 @@
+use crate::state::conversation::ConversationSession;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -169,6 +170,8 @@ pub struct PersistedData {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub sessions: Vec<SharedSession>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub conversations: Vec<ConversationSession>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub multi_runs: Vec<Value>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub presets: Vec<Value>,
@@ -187,6 +190,7 @@ impl PersistedData {
             hidden: self.hidden.clone(),
             dismissed: self.dismissed.clone(),
             sessions: Vec::new(),
+            conversations: self.conversations.clone(),
             multi_runs: self.multi_runs.clone(),
             presets: self.presets.clone(),
             extra: self.extra.clone(),

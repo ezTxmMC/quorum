@@ -74,6 +74,7 @@ thread_local! {
     static IMAGE_EXISTS_CACHE: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::with_capacity(32));
     static COPIED_FLASH: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::with_capacity(16));
     static COLLAPSED_CODE_BLOCKS: RefCell<HashSet<String>> = RefCell::new(HashSet::with_capacity(32));
+    static OPEN_DETAILS_BLOCKS: RefCell<HashSet<String>> = RefCell::new(HashSet::with_capacity(32));
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -224,10 +225,53 @@ pub enum InlineKind {
     Bold,
     Italic,
     Strike,
+    Highlight,
+    Kbd,
+    FootnoteRef,
     Code,
     Link,
     FileLink,
     FileLineRef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalloutKind {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+    Summary,
+    Pro,
+    Con,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkdownTocEntry {
+    pub level: u8,
+    pub title: String,
+    pub node_index: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkdownDocStats {
+    pub words: usize,
+    pub reading_minutes: usize,
+    pub headings: usize,
+    pub tables: usize,
+    pub code_blocks: usize,
+    pub callouts: usize,
+    pub details_blocks: usize,
+    pub tasks_checked: usize,
+    pub tasks_total: usize,
+    pub footnotes: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,15 +316,27 @@ pub enum MdNode {
         inline: ParsedInline,
     },
     Quote(Vec<ParsedInline>),
+    Callout {
+        kind: CalloutKind,
+        title: Option<SharedString>,
+        lines: Vec<ParsedInline>,
+    },
+    Details {
+        summary: ParsedInline,
+        body: Vec<MdNode>,
+    },
     Table {
         headers: Vec<ParsedInline>,
+        alignments: Vec<TableAlign>,
         rows: Vec<Vec<ParsedInline>>,
     },
+    Footnotes(Vec<(SharedString, ParsedInline)>),
     Rule,
 }
 
 pub fn parse_markdown(input: &str) -> Vec<MdNode> {
     let mut nodes = Vec::new();
+    let mut footnotes: Vec<(SharedString, ParsedInline)> = Vec::new();
     let mut lines = input.lines().peekable();
     let mut para = Vec::new();
 
@@ -313,8 +369,37 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
             continue;
         }
 
+        if is_details_open(trimmed) {
+            flush_para(&mut para, &mut nodes);
+            let mut summary_text = extract_inline_summary(trimmed);
+            let mut inner_lines: Vec<String> = Vec::new();
+            for next_line in lines.by_ref() {
+                let nt = next_line.trim();
+                if nt.eq_ignore_ascii_case("</details>") {
+                    break;
+                }
+                if summary_text.is_none()
+                    && let Some(sum) = extract_inline_summary(nt)
+                {
+                    summary_text = Some(sum);
+                    continue;
+                }
+                inner_lines.push(next_line.to_owned());
+            }
+            let summary = parse_inline(summary_text.as_deref().unwrap_or("Details"));
+            let body = parse_markdown(&inner_lines.join("\n"));
+            nodes.push(MdNode::Details { summary, body });
+            continue;
+        }
+
         if trimmed.is_empty() {
             flush_para(&mut para, &mut nodes);
+            continue;
+        }
+
+        if let Some((label, body)) = parse_footnote_definition(trimmed) {
+            flush_para(&mut para, &mut nodes);
+            footnotes.push((SharedString::from(label.to_owned()), parse_inline(body)));
             continue;
         }
 
@@ -335,15 +420,33 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
 
         if let Some(rest) = strip_blockquote_prefix(trimmed) {
             flush_para(&mut para, &mut nodes);
-            let mut quote_lines = vec![parse_inline(rest)];
+            let mut raw_quote_lines = vec![rest.to_owned()];
             while let Some(peeked) = lines.peek() {
                 let Some(next_rest) = strip_blockquote_prefix(peeked.trim()) else {
                     break;
                 };
-                quote_lines.push(parse_inline(next_rest));
+                raw_quote_lines.push(next_rest.to_owned());
                 lines.next();
             }
-            nodes.push(MdNode::Quote(quote_lines));
+            if let Some((kind, custom_title)) = parse_callout_header(&raw_quote_lines[0]) {
+                let body_lines: Vec<ParsedInline> = raw_quote_lines
+                    .iter()
+                    .skip(1)
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| parse_inline(l))
+                    .collect();
+                nodes.push(MdNode::Callout {
+                    kind,
+                    title: custom_title.map(SharedString::from),
+                    lines: body_lines,
+                });
+            } else {
+                let quote_lines = raw_quote_lines
+                    .iter()
+                    .map(|l| parse_inline(l))
+                    .collect::<Vec<_>>();
+                nodes.push(MdNode::Quote(quote_lines));
+            }
             continue;
         }
 
@@ -357,7 +460,8 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
                 .into_iter()
                 .map(|c| parse_inline(&c))
                 .collect::<Vec<_>>();
-            lines.next(); // Consume separator line.
+            let sep_line = lines.next().unwrap_or_default();
+            let alignments = parse_table_alignments(sep_line.trim());
             let mut rows = Vec::new();
             while let Some(peeked) = lines.peek() {
                 let row_trimmed = peeked.trim();
@@ -371,7 +475,11 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
                 rows.push(cells);
                 lines.next();
             }
-            nodes.push(MdNode::Table { headers, rows });
+            nodes.push(MdNode::Table {
+                headers,
+                alignments,
+                rows,
+            });
             continue;
         }
 
@@ -430,7 +538,128 @@ pub fn parse_markdown(input: &str) -> Vec<MdNode> {
     }
 
     flush_para(&mut para, &mut nodes);
+    if !footnotes.is_empty() {
+        nodes.push(MdNode::Footnotes(footnotes));
+    }
     nodes
+}
+
+fn is_details_open(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower == "<details>" || lower == "<details open>" || lower.starts_with("<details ")
+}
+
+fn extract_inline_summary(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    let start = lower.find("<summary>")?;
+    let after = start + "<summary>".len();
+    let end = lower[after..].find("</summary>")?;
+    let title = line[after..after + end].trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some(title.to_owned())
+}
+
+fn parse_footnote_definition(trimmed: &str) -> Option<(&str, &str)> {
+    let rest = trimmed.strip_prefix("[^")?;
+    let close = rest.find("]:")?;
+    let label = rest[..close].trim();
+    if label.is_empty() || label.contains(char::is_whitespace) {
+        return None;
+    }
+    let body = rest[close + 2..].trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some((label, body))
+}
+
+fn parse_callout_header(first_line: &str) -> Option<(CalloutKind, Option<String>)> {
+    let trimmed = first_line.trim();
+    let rest = trimmed.strip_prefix("[!")?;
+    let close = rest.find(']')?;
+    let tag = rest[..close].trim().to_ascii_uppercase();
+    let kind = match tag.as_str() {
+        "NOTE" | "HINWEIS" | "INFO" => CalloutKind::Note,
+        "TIP" | "TIPP" => CalloutKind::Tip,
+        "IMPORTANT" | "WICHTIG" => CalloutKind::Important,
+        "WARNING" | "WARNUNG" => CalloutKind::Warning,
+        "CAUTION" | "ACHTUNG" | "RISIKO" => CalloutKind::Caution,
+        "SUMMARY" | "FAZIT" | "CONSENSUS" | "KONSENS" | "ERGEBNIS" => CalloutKind::Summary,
+        "PRO" | "VORTEIL" | "VORTEILE" => CalloutKind::Pro,
+        "CON" | "KONTRA" | "NACHTEIL" | "NACHTEILE" => CalloutKind::Con,
+        _ => return None,
+    };
+    let trailing = rest[close + 1..].trim();
+    let title = (!trailing.is_empty()).then(|| trailing.to_owned());
+    Some((kind, title))
+}
+
+fn parse_table_alignments(sep_row: &str) -> Vec<TableAlign> {
+    split_table_cells(sep_row)
+        .into_iter()
+        .map(|cell| {
+            let trimmed = cell.trim();
+            let left = trimmed.starts_with(':');
+            let right = trimmed.ends_with(':');
+            match (left, right) {
+                (true, true) => TableAlign::Center,
+                (false, true) => TableAlign::Right,
+                _ => TableAlign::Left,
+            }
+        })
+        .collect()
+}
+
+pub fn analyze_markdown_document(input: &str) -> (Vec<MarkdownTocEntry>, MarkdownDocStats) {
+    let nodes = cached_markdown(input, false);
+    let mut toc = Vec::new();
+    let mut stats = MarkdownDocStats::default();
+    collect_markdown_stats(&nodes, &mut toc, &mut stats);
+    stats.words = input.split_whitespace().count();
+    stats.reading_minutes = (stats.words / 200).max(usize::from(stats.words > 0));
+    (toc, stats)
+}
+
+fn collect_markdown_stats(
+    nodes: &[MdNode],
+    toc: &mut Vec<MarkdownTocEntry>,
+    stats: &mut MarkdownDocStats,
+) {
+    for (idx, node) in nodes.iter().enumerate() {
+        match node {
+            MdNode::Heading { level, inline } => {
+                stats.headings += 1;
+                if *level <= 4 {
+                    toc.push(MarkdownTocEntry {
+                        level: *level,
+                        title: inline.text.to_string(),
+                        node_index: idx,
+                    });
+                }
+            }
+            MdNode::Table { .. } => stats.tables += 1,
+            MdNode::CodeBlock { .. } => stats.code_blocks += 1,
+            MdNode::Callout { .. } => stats.callouts += 1,
+            MdNode::Details { body, .. } => {
+                stats.details_blocks += 1;
+                let mut ignored_toc = Vec::new();
+                collect_markdown_stats(body, &mut ignored_toc, stats);
+            }
+            MdNode::ListItem {
+                checked: Some(done),
+                ..
+            } => {
+                stats.tasks_total += 1;
+                if *done {
+                    stats.tasks_checked += 1;
+                }
+            }
+            MdNode::Footnotes(items) => stats.footnotes += items.len(),
+            _ => {}
+        }
+    }
 }
 
 fn is_horizontal_rule(trimmed: &str) -> bool {
@@ -617,6 +846,42 @@ fn parse_inline_into(
             parse_inline_into(&after[..end], text, spans, links);
             spans.push((start..text.len(), InlineKind::Bold));
             rest = &after[end + 2..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("==")
+            && let Some(end) = after.find("==")
+            && end > 0
+        {
+            let start = text.len();
+            parse_inline_into(&after[..end], text, spans, links);
+            spans.push((start..text.len(), InlineKind::Highlight));
+            rest = &after[end + 2..];
+            continue;
+        }
+        if let Some(after) = rest
+            .strip_prefix("<kbd>")
+            .or_else(|| rest.strip_prefix("<KBD>"))
+            && let Some(end) = after.find("</kbd>").or_else(|| after.find("</KBD>"))
+            && end > 0
+        {
+            let start = text.len();
+            text.push_str(after[..end].trim());
+            spans.push((start..text.len(), InlineKind::Kbd));
+            rest = &after[end + 6..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("[^")
+            && let Some(end) = after.find(']')
+            && end > 0
+            && !after[..end].contains(char::is_whitespace)
+            && !after[end + 1..].starts_with(':')
+        {
+            let start = text.len();
+            text.push('[');
+            text.push_str(&after[..end]);
+            text.push(']');
+            spans.push((start..text.len(), InlineKind::FootnoteRef));
+            rest = &after[end + 1..];
             continue;
         }
         if let Some(after) = rest.strip_prefix("~~")
@@ -1017,6 +1282,27 @@ fn render_inline_sized(
                 }),
                 ..Default::default()
             },
+            InlineKind::Highlight => HighlightStyle {
+                color: Some(theme.text),
+                font_weight: Some(FontWeight::MEDIUM),
+                background_color: Some(with_alpha(theme.warn_soft, 0.95)),
+                ..Default::default()
+            },
+            InlineKind::Kbd => {
+                font_overrides.push((range.clone(), SharedString::from(theme.code_font)));
+                HighlightStyle {
+                    color: Some(theme.text),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    background_color: Some(with_alpha(theme.overlay, 0.98)),
+                    ..Default::default()
+                }
+            }
+            InlineKind::FootnoteRef => HighlightStyle {
+                color: Some(theme.accent),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                background_color: Some(with_alpha(theme.accent_soft, 0.65)),
+                ..Default::default()
+            },
             InlineKind::Code => {
                 font_overrides.push((range.clone(), SharedString::from(theme.code_font)));
                 HighlightStyle {
@@ -1404,19 +1690,50 @@ fn toggle_code_collapsed(key: &str) {
     });
 }
 
-fn render_table(
-    theme: &Theme,
+fn is_details_open_state(key: &str) -> bool {
+    OPEN_DETAILS_BLOCKS.with(|cell| cell.borrow().contains(key))
+}
+
+fn toggle_details_open(key: &str) {
+    OPEN_DETAILS_BLOCKS.with(|cell| {
+        let mut set = cell.borrow_mut();
+        if !set.remove(key) {
+            if set.len() >= 512 {
+                set.clear();
+            }
+            set.insert(key.to_owned());
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+struct MdRenderEnv<'a> {
+    theme: &'a Theme,
     lang: Lang,
+    block_uid: &'a str,
+    md_ctx: &'a MarkdownContext,
+    editorial: bool,
+}
+
+fn render_table(
+    env: MdRenderEnv<'_>,
     headers: &[ParsedInline],
+    alignments: &[TableAlign],
     rows: &[Vec<ParsedInline>],
-    block_uid: &str,
     idx: usize,
-    md_ctx: &MarkdownContext,
 ) -> AnyElement {
+    let MdRenderEnv {
+        theme,
+        lang,
+        block_uid,
+        md_ctx,
+        ..
+    } = env;
     let col_count = headers
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0))
         .max(1);
+    let col_align = |c: usize| alignments.get(c).copied().unwrap_or(TableAlign::Left);
     div()
         .id(SharedString::from(format!("tbl-{block_uid}-{idx}")))
         .w_full()
@@ -1440,12 +1757,15 @@ fn render_table(
                         .border_color(theme.border_strong)
                         .children((0..col_count).map(|c| {
                             let cell = headers.get(c);
+                            let align = col_align(c);
                             div()
                                 .flex_1()
                                 .min_w(em(88.0))
                                 .px(em(10.0))
-                                .py(em(6.0))
+                                .py(em(6.5))
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .when(align == TableAlign::Center, |d| d.text_center())
+                                .when(align == TableAlign::Right, |d| d.text_right())
                                 .when(c > 0, |d| d.border_l_1().border_color(theme.border))
                                 .when_some(cell, |d, inline| {
                                     d.child(render_inline(
@@ -1464,14 +1784,17 @@ fn render_table(
                         .w_full()
                         .flex()
                         .when(r > 0, |d| d.border_t_1().border_color(theme.border))
-                        .when(r % 2 == 1, |d| d.bg(with_alpha(theme.base, 0.2)))
+                        .when(r % 2 == 1, |d| d.bg(with_alpha(theme.base, 0.22)))
                         .children((0..col_count).map(|c| {
                             let cell = row.get(c);
+                            let align = col_align(c);
                             div()
                                 .flex_1()
                                 .min_w(em(88.0))
                                 .px(em(10.0))
-                                .py(em(5.5))
+                                .py(em(6.0))
+                                .when(align == TableAlign::Center, |d| d.text_center())
+                                .when(align == TableAlign::Right, |d| d.text_right())
                                 .when(c > 0, |d| d.border_l_1().border_color(theme.border))
                                 .when_some(cell, |d, inline| {
                                     d.child(render_inline(
@@ -1486,6 +1809,251 @@ fn render_table(
                         }))
                 })),
         )
+        .into_any_element()
+}
+
+fn render_callout(
+    env: MdRenderEnv<'_>,
+    kind: CalloutKind,
+    title: Option<&SharedString>,
+    lines: &[ParsedInline],
+    idx: usize,
+) -> AnyElement {
+    let MdRenderEnv {
+        theme,
+        lang,
+        block_uid,
+        md_ctx,
+        ..
+    } = env;
+    let (ico, default_title, tone, soft_bg) = match kind {
+        CalloutKind::Note => ("info", tr(lang, "Hinweis"), theme.accent, theme.accent_soft),
+        CalloutKind::Tip => ("sparkles", tr(lang, "Tipp"), theme.ok, theme.ok_soft),
+        CalloutKind::Important => (
+            "flame",
+            tr(lang, "Wichtig"),
+            theme.accent,
+            theme.accent_soft,
+        ),
+        CalloutKind::Warning => (
+            "triangle-alert",
+            tr(lang, "Warnung"),
+            theme.warn,
+            theme.warn_soft,
+        ),
+        CalloutKind::Caution => (
+            "octagon-alert",
+            tr(lang, "Risiko"),
+            theme.bad,
+            theme.bad_soft,
+        ),
+        CalloutKind::Summary => (
+            "clipboard-check",
+            tr(lang, "Fazit"),
+            theme.ok,
+            theme.ok_soft,
+        ),
+        CalloutKind::Pro => ("check-circle-2", tr(lang, "Pro"), theme.ok, theme.ok_soft),
+        CalloutKind::Con => ("circle-x", tr(lang, "Kontra"), theme.bad, theme.bad_soft),
+    };
+    let heading: SharedString = title
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(default_title));
+
+    div()
+        .w_full()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(with_alpha(tone, 0.30))
+        .border_l(px(3.0))
+        .bg(with_alpha(soft_bg, 0.52))
+        .px(em(13.0))
+        .py(em(10.0))
+        .flex()
+        .flex_col()
+        .gap(em(6.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(em(7.0))
+                .text_size(em(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tone)
+                .child(icon(ico, 13.5, tone))
+                .child(heading),
+        )
+        .when(!lines.is_empty(), |col| {
+            col.child(div().w_full().flex().flex_col().gap(em(4.0)).children(
+                lines.iter().enumerate().map(|(li, line)| {
+                    render_inline(
+                        theme,
+                        lang,
+                        line,
+                        theme.text,
+                        SharedString::from(format!("co-{block_uid}-{idx}-{li}")),
+                        md_ctx,
+                    )
+                }),
+            ))
+        })
+        .into_any_element()
+}
+
+fn render_details(
+    env: MdRenderEnv<'_>,
+    summary: &ParsedInline,
+    body: &[MdNode],
+    idx: usize,
+) -> AnyElement {
+    let MdRenderEnv {
+        theme,
+        lang,
+        block_uid,
+        md_ctx,
+        editorial,
+    } = env;
+    let key = format!("details-{block_uid}-{idx}");
+    let open = is_details_open_state(&key);
+    let click_key = key.clone();
+    let nested_uid = format!("{block_uid}-d{idx}");
+
+    div()
+        .w_full()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(if open {
+            with_alpha(theme.accent, 0.34)
+        } else {
+            theme.border
+        })
+        .bg(with_alpha(theme.surface, 0.62))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(SharedString::from(key))
+                .w_full()
+                .px(em(12.0))
+                .py(em(8.5))
+                .flex()
+                .items_center()
+                .gap(em(8.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(with_alpha(theme.hover, 0.65)))
+                .on_click(move |_ev, window, _cx| {
+                    toggle_details_open(&click_key);
+                    window.refresh();
+                })
+                .child(icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    13.0,
+                    if open { theme.accent } else { theme.muted },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(render_inline(
+                            theme,
+                            lang,
+                            summary,
+                            theme.text,
+                            SharedString::from(format!("det-sum-{block_uid}-{idx}")),
+                            md_ctx,
+                        )),
+                ),
+        )
+        .when(open && !body.is_empty(), |col| {
+            col.child(
+                div()
+                    .w_full()
+                    .px(em(14.0))
+                    .py(em(11.0))
+                    .border_t_1()
+                    .border_color(with_alpha(theme.border, 0.75))
+                    .bg(with_alpha(theme.base, 0.24))
+                    .child(render_markdown_nodes(
+                        MdRenderEnv {
+                            theme,
+                            lang,
+                            block_uid: &nested_uid,
+                            md_ctx,
+                            editorial,
+                        },
+                        body,
+                        None,
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_footnotes(
+    theme: &Theme,
+    lang: Lang,
+    items: &[(SharedString, ParsedInline)],
+    block_uid: &str,
+    idx: usize,
+    md_ctx: &MarkdownContext,
+) -> AnyElement {
+    let font_size = (theme.chat_font_size - 1.5).max(11.0);
+    let line_height = font_size * (18.5 / 12.5);
+    div()
+        .w_full()
+        .mt(em(8.0))
+        .pt(em(10.0))
+        .border_t_1()
+        .border_color(with_alpha(theme.border, 0.85))
+        .flex()
+        .flex_col()
+        .gap(em(6.0))
+        .child(
+            div()
+                .text_size(em(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.subtle)
+                .child(tr(lang, "Quellen & Fußnoten")),
+        )
+        .children(items.iter().enumerate().map(|(fi, (label, inline))| {
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(em(8.0))
+                .child(
+                    div()
+                        .mt(em(2.0))
+                        .px(em(5.5))
+                        .py(em(1.0))
+                        .rounded(theme.radius_sm)
+                        .bg(theme.accent_soft)
+                        .font_family(theme.code_font)
+                        .text_size(em(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.accent)
+                        .flex_shrink_0()
+                        .child(SharedString::from(format!("[{label}]"))),
+                )
+                .child(div().flex_1().min_w_0().child(render_inline_sized(
+                    theme,
+                    lang,
+                    inline,
+                    InlineTextStyle {
+                        base_color: theme.muted,
+                        font_size_em: font_size,
+                        line_height_em: line_height,
+                    },
+                    SharedString::from(format!("fn-{block_uid}-{idx}-{fi}")),
+                    md_ctx,
+                )))
+        }))
         .into_any_element()
 }
 
@@ -1515,40 +2083,327 @@ pub fn render_markdown_with_context(
     md_ctx: &MarkdownContext,
 ) -> AnyElement {
     let nodes = cached_markdown(text, live);
+    render_markdown_nodes(
+        MdRenderEnv {
+            theme,
+            lang,
+            block_uid,
+            md_ctx,
+            editorial: false,
+        },
+        &nodes,
+        None,
+    )
+}
+
+/// Editorial document renderer for structured Markdown reports (e.g. multi-model discussion results).
+pub fn render_markdown_document(
+    theme: &Theme,
+    lang: Lang,
+    text: &str,
+    block_uid: &str,
+    live: bool,
+    md_ctx: &MarkdownContext,
+    highlighted_heading: Option<usize>,
+) -> AnyElement {
+    let nodes = cached_markdown(text, live);
+    render_markdown_nodes(
+        MdRenderEnv {
+            theme,
+            lang,
+            block_uid,
+            md_ctx,
+            editorial: true,
+        },
+        &nodes,
+        highlighted_heading,
+    )
+}
+
+/// Line-numbered raw Markdown viewer with copy button for inspecting or exporting the exact source.
+pub fn render_raw_markdown_source(
+    theme: &Theme,
+    lang: Lang,
+    text: &str,
+    block_uid: &str,
+) -> AnyElement {
+    let copy_key = format!("raw-md-copy-{block_uid}");
+    let copied = is_copied_flash_active(&copy_key);
+    let copy_payload = SharedString::from(text.to_owned());
+    let copy_key_click = copy_key.clone();
+    let lines: Vec<&str> = if text.is_empty() {
+        Vec::new()
+    } else {
+        text.lines().collect()
+    };
+    let line_count = lines.len();
+    let char_count = text.chars().count();
+    let code_size = (theme.chat_font_size - 1.5).max(11.0);
+    let code_lh = code_size * (19.5 / 12.5);
+    let meta = if lang == Lang::En {
+        format!("{line_count} lines · {char_count} chars")
+    } else {
+        format!("{line_count} Zeilen · {char_count} Zeichen")
+    };
+
+    div()
+        .w_full()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .px(em(14.0))
+                .py(em(8.0))
+                .border_b_1()
+                .border_color(with_alpha(theme.border, 0.8))
+                .bg(with_alpha(theme.base, 0.35))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(8.0))
+                        .child(icon("code-2", 13.0, theme.accent))
+                        .child(
+                            div()
+                                .font_family(theme.code_font)
+                                .text_size(em(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child("markdown"),
+                        )
+                        .child(
+                            div()
+                                .text_size(em(11.0))
+                                .text_color(theme.subtle)
+                                .child(SharedString::from(meta)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(copy_key))
+                        .px(em(8.5))
+                        .py(em(3.5))
+                        .rounded(theme.radius_sm)
+                        .flex()
+                        .items_center()
+                        .gap(em(5.0))
+                        .text_size(em(11.5))
+                        .text_color(if copied { theme.ok } else { theme.muted })
+                        .when(copied, |d| d.bg(theme.ok_soft))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                        .on_click(move |_ev, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copy_payload.to_string(),
+                            ));
+                            mark_copied_flash(copy_key_click.clone());
+                            window.refresh();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    cx.background_executor().timer(COPY_FLASH_DURATION).await;
+                                    let _ = cx.update(|window, _| window.refresh());
+                                })
+                                .detach();
+                        })
+                        .child(icon(
+                            if copied { "check" } else { "copy" },
+                            12.0,
+                            if copied { theme.ok } else { theme.muted },
+                        ))
+                        .child(if copied {
+                            tr(lang, "Kopiert")
+                        } else {
+                            tr(lang, "Kopieren")
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(em(12.0))
+                .py(em(10.0))
+                .flex()
+                .flex_col()
+                .gap(em(1.5))
+                .children(lines.into_iter().enumerate().map(|(idx, line)| {
+                    let trimmed = line.trim_start();
+                    let line_color = if trimmed.starts_with('#') {
+                        theme.accent
+                    } else if trimmed.starts_with("> [!") {
+                        theme.ok
+                    } else if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                        theme.warn
+                    } else if trimmed.starts_with('>') || trimmed.starts_with('|') {
+                        theme.muted
+                    } else {
+                        theme.text
+                    };
+                    let weight = if trimmed.starts_with('#') {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    };
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(em(12.0))
+                        .font_family(theme.code_font)
+                        .text_size(em(code_size))
+                        .line_height(em(code_lh))
+                        .child(
+                            div()
+                                .w(em(32.0))
+                                .flex_shrink_0()
+                                .text_right()
+                                .text_color(with_alpha(theme.subtle, 0.65))
+                                .child(SharedString::from(format!("{}", idx + 1))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(weight)
+                                .text_color(line_color)
+                                .child(SharedString::from(if line.is_empty() {
+                                    " ".to_owned()
+                                } else {
+                                    line.to_owned()
+                                })),
+                        )
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_markdown_nodes(
+    env: MdRenderEnv<'_>,
+    nodes: &[MdNode],
+    highlighted_heading: Option<usize>,
+) -> AnyElement {
+    let MdRenderEnv {
+        theme,
+        lang,
+        block_uid,
+        md_ctx,
+        editorial,
+    } = env;
     let font_scale = theme.chat_font_size / 14.0;
+    let gap_em = if editorial {
+        (theme.density.md_gap_em() + 3.0).max(10.0)
+    } else {
+        theme.density.md_gap_em()
+    };
+
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(em(theme.density.md_gap_em()))
+        .gap(em(gap_em))
         .children(nodes.iter().enumerate().map(|(idx, node)| {
             match node {
                 MdNode::Heading { level, inline } => {
-                    let (base_size, base_lh) = match level {
-                        1 => (19.5_f32, 26.0_f32),
-                        2 => (16.8_f32, 23.5_f32),
-                        3 => (15.0_f32, 22.0_f32),
-                        4 => (14.0_f32, 21.0_f32),
-                        _ => (13.2_f32, 20.0_f32),
+                    let (base_size, base_lh) = if editorial {
+                        match level {
+                            1 => (23.0_f32, 30.0_f32),
+                            2 => (18.0_f32, 25.0_f32),
+                            3 => (15.5_f32, 22.5_f32),
+                            4 => (14.2_f32, 21.0_f32),
+                            _ => (13.2_f32, 20.0_f32),
+                        }
+                    } else {
+                        match level {
+                            1 => (19.5_f32, 26.0_f32),
+                            2 => (16.8_f32, 23.5_f32),
+                            3 => (15.0_f32, 22.0_f32),
+                            4 => (14.0_f32, 21.0_f32),
+                            _ => (13.2_f32, 20.0_f32),
+                        }
                     };
                     let size_em = base_size * font_scale;
                     let lh_em = base_lh * font_scale;
+                    let is_highlighted = highlighted_heading == Some(idx);
+
+                    let heading_inline = render_inline_sized(
+                        theme,
+                        lang,
+                        inline,
+                        InlineTextStyle {
+                            base_color: theme.text,
+                            font_size_em: size_em,
+                            line_height_em: lh_em,
+                        },
+                        SharedString::from(format!("hd-{block_uid}-{idx}")),
+                        md_ctx,
+                    );
+
+                    if editorial && *level == 1 {
+                        return div()
+                            .w_full()
+                            .when(idx > 0, |d| d.pt(em(10.0)))
+                            .pb(em(8.0))
+                            .when(is_highlighted, |d| {
+                                d.px(em(10.0))
+                                    .rounded(theme.radius_sm)
+                                    .bg(with_alpha(theme.accent_soft, 0.6))
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(em(6.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child(heading_inline)
+                            .child(div().w(em(48.0)).h(px(2.5)).rounded_full().bg(theme.accent))
+                            .into_any_element();
+                    }
+
+                    if editorial && *level == 2 {
+                        return div()
+                            .w_full()
+                            .when(idx > 0, |d| d.pt(em(12.0)))
+                            .pb(em(5.0))
+                            .border_b_1()
+                            .border_color(with_alpha(theme.border, 0.7))
+                            .when(is_highlighted, |d| {
+                                d.px(em(8.0))
+                                    .rounded(theme.radius_sm)
+                                    .bg(with_alpha(theme.accent_soft, 0.55))
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(em(8.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(
+                                div()
+                                    .w(px(3.0))
+                                    .h(em(15.0))
+                                    .rounded_full()
+                                    .bg(theme.accent)
+                                    .flex_shrink_0(),
+                            )
+                            .child(div().flex_1().min_w_0().child(heading_inline))
+                            .into_any_element();
+                    }
+
                     div()
                         .w_full()
-                        .pt(em(5.0))
+                        .pt(em(if editorial { 8.0 } else { 5.0 }))
+                        .when(is_highlighted, |d| {
+                            d.px(em(8.0))
+                                .py(em(2.0))
+                                .rounded(theme.radius_sm)
+                                .bg(with_alpha(theme.accent_soft, 0.55))
+                        })
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(render_inline_sized(
-                            theme,
-                            lang,
-                            inline,
-                            InlineTextStyle {
-                                base_color: theme.text,
-                                font_size_em: size_em,
-                                line_height_em: lh_em,
-                            },
-                            SharedString::from(format!("hd-{block_uid}-{idx}")),
-                            md_ctx,
-                        ))
+                        .child(heading_inline)
                         .into_any_element()
                 }
                 MdNode::Paragraph(p) => render_inline(
@@ -1561,15 +2416,16 @@ pub fn render_markdown_with_context(
                 ),
                 MdNode::Quote(lines) => div()
                     .w_full()
-                    .pl(em(12.0))
-                    .py(em(4.0))
+                    .pl(em(13.0))
+                    .pr(em(10.0))
+                    .py(em(6.0))
                     .border_l_2()
                     .border_color(theme.accent)
-                    .bg(with_alpha(theme.surface, 0.35))
+                    .bg(with_alpha(theme.surface, 0.42))
                     .rounded_r(theme.radius_sm)
                     .flex()
                     .flex_col()
-                    .gap(em(3.0))
+                    .gap(em(3.5))
                     .children(lines.iter().enumerate().map(|(li, q)| {
                         render_inline(
                             theme,
@@ -1581,12 +2437,39 @@ pub fn render_markdown_with_context(
                         )
                     }))
                     .into_any_element(),
-                MdNode::Rule => div()
-                    .w_full()
-                    .h(px(1.0))
-                    .my(em(4.0))
-                    .bg(theme.border)
-                    .into_any_element(),
+                MdNode::Callout { kind, title, lines } => {
+                    render_callout(env, *kind, title.as_ref(), lines, idx)
+                }
+                MdNode::Details { summary, body } => render_details(env, summary, body, idx),
+                MdNode::Footnotes(items) => {
+                    render_footnotes(theme, lang, items, block_uid, idx, md_ctx)
+                }
+                MdNode::Rule => {
+                    if editorial {
+                        div()
+                            .w_full()
+                            .my(em(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(em(10.0))
+                            .child(div().flex_1().h(px(1.0)).bg(with_alpha(theme.border, 0.85)))
+                            .child(
+                                div()
+                                    .size(em(4.5))
+                                    .rounded_full()
+                                    .bg(with_alpha(theme.accent, 0.6)),
+                            )
+                            .child(div().flex_1().h(px(1.0)).bg(with_alpha(theme.border, 0.85)))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w_full()
+                            .h(px(1.0))
+                            .my(em(4.0))
+                            .bg(theme.border)
+                            .into_any_element()
+                    }
+                }
                 MdNode::ListItem {
                     ordered,
                     index,
@@ -1597,11 +2480,11 @@ pub fn render_markdown_with_context(
                     let marker: AnyElement = if let Some(is_checked) = checked {
                         icon(
                             if *is_checked {
-                                "square-check"
+                                "check-circle-2"
                             } else {
-                                "square"
+                                "circle-dashed"
                             },
-                            13.5,
+                            14.0,
                             if *is_checked { theme.ok } else { theme.subtle },
                         )
                     } else {
@@ -1615,10 +2498,24 @@ pub fn render_markdown_with_context(
                         div()
                             .text_size(em(13.5 * font_scale))
                             .line_height(em(22.5 * font_scale))
-                            .text_color(theme.subtle)
+                            .text_color(if editorial && *ordered {
+                                theme.accent
+                            } else {
+                                theme.subtle
+                            })
+                            .font_weight(if editorial && *ordered {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
                             .flex_shrink_0()
                             .child(SharedString::from(bullet))
                             .into_any_element()
+                    };
+                    let item_color = if *checked == Some(true) {
+                        theme.muted
+                    } else {
+                        theme.text
                     };
                     div()
                         .w_full()
@@ -1635,15 +2532,17 @@ pub fn render_markdown_with_context(
                             theme,
                             lang,
                             inline,
-                            theme.text,
+                            item_color,
                             SharedString::from(format!("li-{block_uid}-{idx}")),
                             md_ctx,
                         )))
                         .into_any_element()
                 }
-                MdNode::Table { headers, rows } => {
-                    render_table(theme, lang, headers, rows, block_uid, idx, md_ctx)
-                }
+                MdNode::Table {
+                    headers,
+                    alignments,
+                    rows,
+                } => render_table(env, headers, alignments, rows, idx),
                 MdNode::CodeBlock {
                     lang: code_lang,
                     code,
@@ -2195,7 +3094,7 @@ mod tests {
         assert!(matches!(nodes[1], MdNode::Heading { level: 4, .. }));
         assert!(matches!(nodes[2], MdNode::Quote(ref q) if q.len() == 2));
         assert!(
-            matches!(nodes[3], MdNode::Table { ref headers, ref rows } if headers.len() == 2 && rows.len() == 1)
+            matches!(nodes[3], MdNode::Table { ref headers, ref rows, .. } if headers.len() == 2 && rows.len() == 1)
         );
         assert!(matches!(nodes[4], MdNode::ListItem { indent: 0, .. }));
         assert!(matches!(nodes[5], MdNode::ListItem { indent: 1, .. }));
@@ -2312,5 +3211,80 @@ mod tests {
         } else {
             panic!("expected tilde code block");
         }
+    }
+
+    #[test]
+    fn parses_callouts_details_table_alignment_highlights_kbd_and_footnotes() {
+        let md = "\
+# Entscheidungsbericht
+
+> [!SUMMARY] Einigung erzielt
+> Alle Modelle empfehlen ==Rust + SQLite== mit <kbd>Ctrl</kbd>+<kbd>S</kbd>[^1].
+
+| Kriterium | Gewicht | Ergebnis |
+|:----------|:-------:|---------:|
+| Latenz    | Hoch    | 2 ms     |
+
+<details>
+<summary>Tiefenanalyse</summary>
+
+- [x] Benchmark geprüft
+- [ ] Rollout planen
+
+</details>
+
+[^1]: Gemessen auf Linux x86_64.
+";
+        let nodes = parse_markdown(md);
+        assert!(matches!(nodes[0], MdNode::Heading { level: 1, .. }));
+        assert!(matches!(
+            nodes[1],
+            MdNode::Callout {
+                kind: CalloutKind::Summary,
+                title: Some(ref t),
+                ref lines,
+            } if t == "Einigung erzielt" && lines.len() == 1
+        ));
+        if let MdNode::Callout { lines, .. } = &nodes[1] {
+            assert!(
+                lines[0]
+                    .spans
+                    .iter()
+                    .any(|(_, k)| *k == InlineKind::Highlight)
+            );
+            assert!(lines[0].spans.iter().any(|(_, k)| *k == InlineKind::Kbd));
+            assert!(
+                lines[0]
+                    .spans
+                    .iter()
+                    .any(|(_, k)| *k == InlineKind::FootnoteRef)
+            );
+        }
+        assert!(matches!(
+            nodes[2],
+            MdNode::Table { ref alignments, .. }
+            if alignments == &[TableAlign::Left, TableAlign::Center, TableAlign::Right]
+        ));
+        assert!(matches!(
+            nodes[3],
+            MdNode::Details { ref summary, ref body }
+            if summary.text.as_ref() == "Tiefenanalyse" && body.len() == 2
+        ));
+        assert!(matches!(
+            nodes[4],
+            MdNode::Footnotes(ref fns) if fns.len() == 1 && fns[0].0.as_ref() == "1"
+        ));
+
+        let (toc, stats) = analyze_markdown_document(md);
+        assert_eq!(toc.len(), 1);
+        assert_eq!(toc[0].title, "Entscheidungsbericht");
+        assert_eq!(stats.headings, 1);
+        assert_eq!(stats.callouts, 1);
+        assert_eq!(stats.tables, 1);
+        assert_eq!(stats.details_blocks, 1);
+        assert_eq!(stats.tasks_checked, 1);
+        assert_eq!(stats.tasks_total, 2);
+        assert_eq!(stats.footnotes, 1);
+        assert!(stats.words > 10);
     }
 }

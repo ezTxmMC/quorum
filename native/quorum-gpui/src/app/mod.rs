@@ -1,6 +1,7 @@
 mod chat;
 mod compaction_fallback;
 mod composer;
+mod conversation;
 mod events;
 mod palette;
 mod remote;
@@ -10,6 +11,7 @@ mod workspace;
 
 use compaction_fallback::CompactionJob;
 pub use composer::AtMentionKind;
+pub use conversation::{ActiveConversationRun, ConversationUiState, ConversationViewMode};
 pub use settings::ProviderManageUi;
 pub use terminal::{PopoutTermEvent, TermOp};
 
@@ -40,6 +42,7 @@ use crate::ui::{
 };
 use crate::views::{
     chat::{render_chat_view, render_import_modal, render_lightbox_modal},
+    conversation::render_conversation_view,
     fallback_dialog::render_fallback_dialog,
     models::{ModelsUiState, render_models_view},
     remote::{RemoteSubTab, RemoteUiState, render_pair_banner, render_remote_view},
@@ -178,6 +181,8 @@ pub struct QuorumApp {
     pub fallback_scope_global: bool,
     pub fallback_picker_search: Entity<TextInput>,
     pub compaction_collectors: HashMap<String, CompactionJob>,
+    pub conversation_runs: HashMap<String, ActiveConversationRun>,
+    pub conv_ui: ConversationUiState,
     pub pending_auto_compact_sends: HashMap<String, crate::state::store::SendRequestOptions>,
     pub fallback_retried_msg_ids: HashSet<String>,
     pub chat_mode_popover_open: bool,
@@ -583,6 +588,80 @@ impl QuorumApp {
                     let _ = weak_fb.update(cx, |_app, cx| cx.notify());
                 })
         });
+        let conv_topic_input = cx.new(|cx| {
+            let weak_t = weak.clone();
+            TextInput::new(
+                cx,
+                theme,
+                "Worüber sollen die KI-Modelle diskutieren? (z. B. Architektur-Entscheidung, Produktstrategie, Code-Design …)",
+            )
+            .multiline(true)
+            .borderless(true)
+            .font_size(em(14.0))
+            .min_height(em(72.0))
+            .on_change(move |text, _w, cx| {
+                let owned = text.to_owned();
+                let _ = weak_t.update(cx, |app, cx| {
+                    app.on_conversation_topic_changed(&owned, cx);
+                });
+            })
+        });
+        let conv_interject_input = cx.new(|cx| {
+            let weak_sub = weak.clone();
+            TextInput::new(
+                cx,
+                theme,
+                "Als Moderator einwerfen oder neue Richtung vorgeben …",
+            )
+            .borderless(true)
+            .font_size(em(13.0))
+            .min_height(em(24.0))
+            .on_submit(move |_text, _w, cx| {
+                let _ = weak_sub.update(cx, |app, cx| {
+                    app.interject_conversation(cx);
+                });
+            })
+        });
+        let conv_role_input = cx.new(|cx| {
+            let weak_sub = weak.clone();
+            TextInput::new(cx, theme, "Rolle / Perspektive (z. B. Kritiker)")
+                .font_size(em(12.0))
+                .min_height(em(26.0))
+                .on_submit(move |_text, _w, cx| {
+                    let _ = weak_sub.update(cx, |app, cx| {
+                        app.commit_participant_role(cx);
+                    });
+                })
+        });
+        let conv_custom_minutes_input = cx.new(|cx| {
+            let weak_c = weak.clone();
+            TextInput::new(cx, theme, "5")
+                .font_size(em(12.0))
+                .min_height(em(26.0))
+                .on_change(move |text, _w, cx| {
+                    let owned = text.to_owned();
+                    let _ = weak_c.update(cx, |app, cx| {
+                        app.apply_conversation_custom_minutes(&owned, cx);
+                    });
+                })
+        });
+        let conv_ui = ConversationUiState {
+            view_mode: ConversationViewMode::Result,
+            show_toc: true,
+            focus_reader: false,
+            highlighted_heading: None,
+            picker_participant_id: None,
+            picker_provider: initial_provider.clone(),
+            editing_role_participant_id: None,
+            expanded_thinking: HashSet::new(),
+            topic_input: conv_topic_input,
+            interject_input: conv_interject_input,
+            role_input: conv_role_input,
+            custom_minutes_input: conv_custom_minutes_input,
+            stream_scroll: ScrollHandle::new(),
+            result_scroll: ScrollHandle::new(),
+            last_timer_tick: Instant::now(),
+        };
         let composer = cx.new(|cx| {
             let weak_c = weak.clone();
             let weak_change = weak.clone();
@@ -1171,6 +1250,8 @@ impl QuorumApp {
             fallback_scope_global: false,
             fallback_picker_search,
             compaction_collectors: HashMap::new(),
+            conversation_runs: HashMap::new(),
+            conv_ui,
             pending_auto_compact_sends: HashMap::new(),
             fallback_retried_msg_ids: HashSet::new(),
             chat_mode_popover_open: false,
@@ -1455,6 +1536,20 @@ impl QuorumApp {
         }
 
         self.store.data = persisted;
+        if let Some(active_conv) = self.store.active_conversation_id.as_deref()
+            && !self
+                .store
+                .data
+                .conversations
+                .iter()
+                .any(|c| c.id == active_conv)
+        {
+            self.store.active_conversation_id = None;
+        }
+        if self.store.active_conversation_id.is_none() {
+            self.store.active_conversation_id =
+                self.store.data.conversations.first().map(|c| c.id.clone());
+        }
         self.store.sessions_rev = self.store.sessions_rev.wrapping_add(1);
         self.store.sidebar_rev = self.store.sidebar_rev.wrapping_add(1);
         self.store.agents_rev = self.store.agents_rev.wrapping_add(1);
@@ -1629,6 +1724,7 @@ impl QuorumApp {
                 self.panels_menu_open = true;
                 cx.notify();
             }
+            "conversation" | "discussion" => self.navigate(Route::Conversation, cx),
             "3d" => self.navigate(Route::ThreeD, cx),
             "3d:viewport" => {
                 self.threed.show_demo_viewport = true;
@@ -1824,6 +1920,7 @@ impl QuorumApp {
         self.clear_composer_popover_flags();
         self.store.route = route;
         match route {
+            Route::Conversation => self.open_conversation_route(cx),
             Route::ThreeD => self.refresh_threed_projects(cx),
             Route::Remote => self.refresh_remote_host(cx),
             Route::Workflows => self.refresh_workflows(cx),
@@ -1991,6 +2088,10 @@ impl QuorumApp {
             &self.provider_ui.acp_cmd_input,
             &self.provider_ui.acp_args_input,
             &self.provider_ui.ollama_pull_input,
+            &self.conv_ui.topic_input,
+            &self.conv_ui.interject_input,
+            &self.conv_ui.role_input,
+            &self.conv_ui.custom_minutes_input,
         ];
         for entity in all {
             entity.update(cx, |input, cx| {
@@ -2179,14 +2280,23 @@ impl QuorumApp {
             || self.panels_menu_open
             || self.sidebar_view_menu_open
             || self.tools_menu_open
-            || self.threed_open_menu_open;
+            || self.threed_open_menu_open
+            || self.conv_ui.picker_participant_id.is_some()
+            || self.conv_ui.editing_role_participant_id.is_some();
         if had_popover {
             self.clear_composer_popover_flags();
             self.panels_menu_open = false;
             self.sidebar_view_menu_open = false;
             self.tools_menu_open = false;
             self.threed_open_menu_open = false;
+            self.conv_ui.picker_participant_id = None;
+            self.conv_ui.editing_role_participant_id = None;
             self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.store.route == Route::Conversation && self.conv_ui.focus_reader {
+            self.conv_ui.focus_reader = false;
             cx.notify();
             return;
         }
@@ -2325,6 +2435,7 @@ impl Render for QuorumApp {
 
         let main_view = match self.store.route {
             Route::Chat => render_chat_view(self, cx),
+            Route::Conversation => render_conversation_view(self, cx),
             Route::ThreeD => render_threed_view(self, cx),
             Route::Remote => render_remote_view(self, cx),
             Route::Workflows => render_workflows_view(self, cx),
@@ -2598,8 +2709,9 @@ fn route_direction(from: Route, to: Route) -> i8 {
     let slot = |r: Route| -> Option<i8> {
         match r {
             Route::Chat => Some(0),
-            Route::ThreeD => Some(1),
-            Route::Remote => Some(2),
+            Route::Conversation => Some(1),
+            Route::ThreeD => Some(2),
+            Route::Remote => Some(3),
             _ => None,
         }
     };

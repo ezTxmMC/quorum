@@ -299,6 +299,10 @@ impl QuorumApp {
 
         self.sync_tray_from_self(cx);
 
+        if self.tick_active_conversations() {
+            dirty = true;
+        }
+
         if dirty {
             cx.notify();
         }
@@ -414,6 +418,10 @@ impl QuorumApp {
                                 self.handle_compaction_event(run_id, &item["event"], cx);
                                 continue;
                             }
+                            if self.conversation_runs.contains_key(run_id) {
+                                self.handle_conversation_event(run_id, &item["event"], cx);
+                                continue;
+                            }
                             if let Some(run_sid) =
                                 self.store.runs.get(run_id).map(|r| r.session_id.clone())
                             {
@@ -445,6 +453,10 @@ impl QuorumApp {
                                 self.handle_compaction_event(run_id, inner, cx);
                                 continue;
                             }
+                            if self.conversation_runs.contains_key(run_id) {
+                                self.handle_conversation_event(run_id, inner, cx);
+                                continue;
+                            }
                             if let Some(run_sid) =
                                 self.store.runs.get(run_id).map(|r| r.session_id.clone())
                             {
@@ -474,6 +486,9 @@ impl QuorumApp {
                 };
                 if self.compaction_collectors.contains_key(run_id) {
                     return self.handle_compaction_event(run_id, &ev.payload["event"], cx);
+                }
+                if self.conversation_runs.contains_key(run_id) {
+                    return self.handle_conversation_event(run_id, &ev.payload["event"], cx);
                 }
                 let mut is_active = false;
                 if let Some(run_sid) = self.store.runs.get(run_id).map(|r| r.session_id.clone()) {

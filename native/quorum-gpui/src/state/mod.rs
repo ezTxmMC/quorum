@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod catalog;
 pub mod context;
+pub mod conversation;
 pub mod models;
 pub mod queue;
 pub mod remote_client;

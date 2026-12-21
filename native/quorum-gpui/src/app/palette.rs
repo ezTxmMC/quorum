@@ -248,6 +248,19 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
             action: PaletteAction::ToggleDock(DockPanel::Changes),
         },
         PaletteItem {
+            id: "cmd-route-conversation".into(),
+            label: tr(lang, "KI-Diskussion öffnen").into(),
+            subtitle: tr(
+                lang,
+                "Mehrere KI-Modelle über ein Thema diskutieren & Markdown erstellen lassen",
+            )
+            .into(),
+            icon_name: "messages-square",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::OpenRoute(Route::Conversation),
+        },
+        PaletteItem {
             id: "cmd-route-threed".into(),
             label: tr(lang, "3D Studio öffnen").into(),
             subtitle: tr(lang, "3D-Modelle generieren und inspizieren").into(),

@@ -7,6 +7,7 @@ use crate::state::context::{
     HANDOFF_BUDGET, build_handoff, cap_tool_output, cap_tool_value, effective_chat_mode,
     is_text_only_provider, message_plain_text, missed_messages, mode_options,
 };
+use crate::state::conversation::{ConversationSession, ConversationStatus, default_participants};
 use crate::state::models::{
     Block, ChatSession, CliUsage, FsEntry, ImportEntry, InlineAttachment, Message, MessageFile,
     MessageUsage, ModeSetting, PersistedData, ProviderOptions, ProviderStatus, QueuedMessage,
@@ -58,6 +59,7 @@ type CachedAgentsEntry = (
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Chat,
+    Conversation,
     ThreeD,
     Remote,
     Workflows,
@@ -199,6 +201,7 @@ pub struct AppStore {
     pub data: PersistedData,
     pub route: Route,
     pub active_session_id: Option<String>,
+    pub active_conversation_id: Option<String>,
     pub open_tabs: Vec<String>,
     pub statuses: HashMap<String, ProviderStatus>,
     pub runs: HashMap<String, ActiveRun>,
@@ -254,6 +257,7 @@ impl AppStore {
             data.settings.default_cwd = home.to_string_lossy().into_owned();
         }
         let first_id = data.sessions.first().map(|s| s.id.clone());
+        let first_conv_id = data.conversations.first().map(|c| c.id.clone());
         let mut open_tabs: Vec<String> = data
             .settings
             .open_tabs
@@ -280,6 +284,7 @@ impl AppStore {
             data,
             route: Route::Chat,
             active_session_id: first_id,
+            active_conversation_id: first_conv_id,
             open_tabs,
             statuses: HashMap::new(),
             runs: HashMap::new(),
@@ -335,6 +340,97 @@ impl AppStore {
     pub fn mark_settings_dirty(&mut self) {
         self.settings_rev = self.settings_rev.wrapping_add(1);
         self.mark_dirty();
+    }
+
+    pub fn mark_conversations_dirty(&mut self) {
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.mark_dirty();
+    }
+
+    pub fn conversation(&self, id: &str) -> Option<&ConversationSession> {
+        self.data.conversations.iter().find(|c| c.id == id)
+    }
+
+    pub fn conversation_mut(&mut self, id: &str) -> Option<&mut ConversationSession> {
+        self.data.conversations.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn active_conversation(&self) -> Option<&ConversationSession> {
+        let id = self.active_conversation_id.as_deref()?;
+        self.conversation(id)
+    }
+
+    pub fn active_conversation_mut(&mut self) -> Option<&mut ConversationSession> {
+        let id = self.active_conversation_id.clone()?;
+        self.conversation_mut(&id)
+    }
+
+    pub fn has_active_conversation(&self) -> bool {
+        self.data.conversations.iter().any(|c| c.status.is_active())
+    }
+
+    pub fn create_conversation(&mut self, cwd: Option<String>, lang: crate::i18n::Lang) -> String {
+        let now = now_ms();
+        let participants = default_participants(&self.statuses, &self.data.settings, lang);
+        let synth_id = participants.first().map(|p| p.id.clone());
+        let conv = ConversationSession {
+            id: Uuid::new_v4().to_string(),
+            title: if lang == crate::i18n::Lang::En {
+                "New Discussion".to_owned()
+            } else {
+                "Neue Diskussion".to_owned()
+            },
+            cwd: cwd.or_else(|| {
+                (!self.data.settings.default_cwd.is_empty())
+                    .then(|| self.data.settings.default_cwd.clone())
+            }),
+            participants,
+            synthesizer_participant_id: synth_id,
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        };
+        let id = conv.id.clone();
+        self.data.conversations.insert(0, conv);
+        self.active_conversation_id = Some(id.clone());
+        self.mark_conversations_dirty();
+        id
+    }
+
+    pub fn delete_conversation(&mut self, id: &str) -> bool {
+        let before = self.data.conversations.len();
+        self.data.conversations.retain(|c| c.id != id);
+        if self.data.conversations.len() == before {
+            return false;
+        }
+        if self.active_conversation_id.as_deref() == Some(id) {
+            self.active_conversation_id = self.data.conversations.first().map(|c| c.id.clone());
+        }
+        self.mark_conversations_dirty();
+        true
+    }
+
+    pub fn duplicate_conversation(&mut self, id: &str) -> Option<String> {
+        let source = self.conversation(id)?.clone();
+        let now = now_ms();
+        let new_id = Uuid::new_v4().to_string();
+        let copy = ConversationSession {
+            id: new_id.clone(),
+            status: ConversationStatus::Draft,
+            current_round: 0,
+            active_participant_index: None,
+            elapsed_secs: 0,
+            turns: Vec::new(),
+            result: None,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+            ..source
+        };
+        self.data.conversations.insert(0, copy);
+        self.active_conversation_id = Some(new_id.clone());
+        self.mark_conversations_dirty();
+        Some(new_id)
     }
 
     pub fn mark_sessions_dirty(&mut self) {
@@ -2757,6 +2853,18 @@ pub fn migrate_loaded_data(data: &mut PersistedData) {
             }
         } else if session.provider == "antigravity" {
             migrate_antigravity(&mut session.options);
+        }
+    }
+
+    // Clean up stale active multi-model conversations from prior crashes.
+    for conv in &mut data.conversations {
+        if conv.status.is_active() {
+            conv.status = if conv.turns.is_empty() {
+                ConversationStatus::Draft
+            } else {
+                ConversationStatus::Paused
+            };
+            conv.active_participant_index = None;
         }
     }
 

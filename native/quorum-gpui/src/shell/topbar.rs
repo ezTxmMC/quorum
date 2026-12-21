@@ -27,6 +27,7 @@ pub fn render_topbar(
     let is_maximized = window.is_maximized();
 
     let active_mode = match app.store.route {
+        Route::Conversation => "conversation",
         Route::ThreeD => "3d",
         Route::Remote => "remote",
         _ => "chat",
@@ -811,14 +812,24 @@ fn render_mode_slider(
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
+    let lang = app.lang;
+    let conv_active = app.store.has_active_conversation();
+    let slot_w = 94.0_f32;
     let modes = [
         ("chat", "Chat", "message-square", Route::Chat),
+        (
+            "conversation",
+            tr(lang, "Diskussion"),
+            "messages-square",
+            Route::Conversation,
+        ),
         ("3d", "3D", "cuboid", Route::ThreeD),
         ("remote", "Remote", "smartphone", Route::Remote),
     ];
     let target_slot: f32 = match active_mode {
-        "3d" => 1.0,
-        "remote" => 2.0,
+        "conversation" => 1.0,
+        "3d" => 2.0,
+        "remote" => 3.0,
         _ => 0.0,
     };
     let pill_bg = theme.overlay;
@@ -839,7 +850,7 @@ fn render_mode_slider(
                 .absolute()
                 .top(em(2.0))
                 .h(em(22.0))
-                .w(em(80.0))
+                .w(em(slot_w))
                 .rounded_full()
                 .bg(pill_bg)
                 .border_1()
@@ -847,7 +858,7 @@ fn render_mode_slider(
                 .with_spring(
                     "mode-slider-thumb",
                     spring_scalar(SPRING_SNAPPY, target_slot),
-                    |thumb, pos| thumb.left(em(2.0 + pos.clamp(-0.08, 2.08) * 80.0)),
+                    move |thumb, pos| thumb.left(em(2.0 + pos.clamp(-0.08, 3.08) * slot_w)),
                 ),
         )
         .children(modes.into_iter().map(|(id, label, ico, route)| {
@@ -855,13 +866,13 @@ fn render_mode_slider(
             div()
                 .id(SharedString::from(format!("mode-slider-{id}")))
                 .relative()
-                .w(em(80.0))
+                .w(em(slot_w))
                 .h_full()
                 .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(em(6.0))
+                .gap(em(5.5))
                 .cursor_pointer()
                 .text_size(em(11.5))
                 .font_weight(FontWeight::MEDIUM)
@@ -877,6 +888,9 @@ fn render_mode_slider(
                     if selected { theme.accent } else { theme.subtle },
                 ))
                 .child(label)
+                .when(id == "conversation" && conv_active, |d| {
+                    d.child(status_dot(theme.accent, em(6.0)))
+                })
                 .when(id == "remote" && remote_tone.is_some(), |d| {
                     if let Some(tone) = remote_tone {
                         d.child(status_dot(tone, em(6.0)))

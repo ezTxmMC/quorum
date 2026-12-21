@@ -265,10 +265,10 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
             .into_any_element();
     }
 
-    let content = if app.store.route == Route::ThreeD {
-        render_threed_sidebar(app, cx)
-    } else {
-        render_chat_sidebar(app, cx)
+    let content = match app.store.route {
+        Route::Conversation => render_conversation_sidebar(app, cx),
+        Route::ThreeD => render_threed_sidebar(app, cx),
+        _ => render_chat_sidebar(app, cx),
     };
 
     let theme = &app.theme;
@@ -1742,6 +1742,202 @@ fn menu_option_row(
                 ),
         )
         .when(selected, |d| d.child(icon("check", 12.5, theme.accent)))
+}
+
+fn render_conversation_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    let theme = &app.theme;
+    let lang = app.lang;
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(
+            div().p(em(10.0)).pb(em(6.0)).child(
+                btn_primary(theme)
+                    .id("sb-new-conversation")
+                    .w_full()
+                    .gap(em(7.0))
+                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                        this.create_new_conversation(cx);
+                    }))
+                    .child(icon("plus", 15.0, theme.accent_fg))
+                    .child(tr(lang, "Neue Diskussion")),
+            ),
+        )
+        .child(
+            div()
+                .px(em(14.0))
+                .py(em(4.0))
+                .text_size(em(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.subtle)
+                .child(SharedString::from(format!(
+                    "{} ({})",
+                    tr(lang, "DISKUSSIONEN"),
+                    app.store.data.conversations.len()
+                ))),
+        )
+        .child(
+            smooth_scroll_y("sb-conv-list")
+                .flex_1()
+                .min_h_0()
+                .px(em(8.0))
+                .pb(em(8.0))
+                .flex()
+                .flex_col()
+                .gap(em(3.0))
+                .when(app.store.data.conversations.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .p(em(10.0))
+                            .text_size(em(12.0))
+                            .text_color(theme.subtle)
+                            .child(tr(lang, "Noch keine Diskussionen.")),
+                    )
+                })
+                .children(app.store.data.conversations.iter().map(|conv| {
+                    let active =
+                        app.store.active_conversation_id.as_deref() == Some(conv.id.as_str());
+                    let open_id = conv.id.clone();
+                    let dup_id = conv.id.clone();
+                    let del_id = conv.id.clone();
+                    let status_ico: AnyElement = match conv.status {
+                        crate::state::conversation::ConversationStatus::Running
+                        | crate::state::conversation::ConversationStatus::Synthesizing => {
+                            spinning_icon(
+                                SharedString::from(format!("sb-conv-spin-{}", conv.id)),
+                                "loader-circle",
+                                13.5,
+                                theme.accent,
+                            )
+                            .into_any_element()
+                        }
+                        crate::state::conversation::ConversationStatus::Completed => icon(
+                            "check-circle-2",
+                            13.5,
+                            if conv.result.as_ref().is_some_and(|r| r.consensus_reached) {
+                                theme.ok
+                            } else {
+                                theme.accent
+                            },
+                        ),
+                        crate::state::conversation::ConversationStatus::Error => {
+                            icon("circle-alert", 13.5, theme.bad)
+                        }
+                        _ => icon(
+                            "messages-square",
+                            13.5,
+                            if active { theme.accent } else { theme.muted },
+                        ),
+                    };
+                    let meta = format!(
+                        "{} · {} {}",
+                        conv.status.label(lang),
+                        conv.participants.len(),
+                        tr(lang, "Modelle")
+                    );
+
+                    div()
+                        .group("sb-conv-row")
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(em(8.0))
+                        .px(em(8.0))
+                        .py(em(7.5))
+                        .rounded(theme.radius_sm)
+                        .bg(if active {
+                            theme.active
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .hover(|s| s.bg(if active { theme.active } else { theme.hover }))
+                        .child(status_ico)
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("sb-conv-{}", conv.id)))
+                                .flex_1()
+                                .min_w_0()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                    this.select_conversation(&open_id, cx);
+                                }))
+                                .flex()
+                                .flex_col()
+                                .gap(em(2.5))
+                                .child(
+                                    div()
+                                        .text_size(em(12.5))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(SharedString::from(
+                                            if conv.title.trim().is_empty() {
+                                                tr(lang, "Neue Diskussion").to_owned()
+                                            } else {
+                                                conv.title.clone()
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(5.0))
+                                        .children(conv.participants.iter().take(4).map(|p| {
+                                            div()
+                                                .size(em(5.5))
+                                                .rounded_full()
+                                                .bg(crate::theme::rgb_u32(p.color_hex))
+                                                .flex_shrink_0()
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(em(10.5))
+                                                .text_color(theme.subtle)
+                                                .truncate()
+                                                .child(SharedString::from(meta)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(2.0))
+                                .opacity(0.0)
+                                .group_hover("sb-conv-row", |s| s.opacity(1.0))
+                                .child(
+                                    icon_btn(theme, 22.0)
+                                        .id(SharedString::from(format!("sb-conv-dup-{}", conv.id)))
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(lang, "Duplizieren"),
+                                            None,
+                                        ))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.duplicate_conversation(&dup_id, cx);
+                                        }))
+                                        .child(icon_for_btn("copy", 11.5, theme)),
+                                )
+                                .child(
+                                    icon_btn_danger(theme, 22.0)
+                                        .id(SharedString::from(format!("sb-conv-del-{}", conv.id)))
+                                        .tooltip(simple_tooltip(*theme, tr(lang, "Löschen"), None))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.delete_conversation(&del_id, cx);
+                                        }))
+                                        .child(icon_for_danger_btn("trash-2", 11.5, theme)),
+                                ),
+                        )
+                })),
+        )
+        .into_any_element()
 }
 
 fn render_threed_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
