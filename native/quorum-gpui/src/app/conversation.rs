@@ -492,15 +492,25 @@ impl QuorumApp {
                 })
             } else {
                 conv.title = conversation_title_from_topic(&conv.topic, lang);
-                if conv.status == ConversationStatus::Completed {
-                    // Extend rounds/timer slightly when the user chooses to continue.
+                let reopening_settled = conv.status == ConversationStatus::Completed
+                    || (conv.status == ConversationStatus::Paused
+                        && evaluate_consensus(conv).reached);
+                if reopening_settled {
+                    // Start a fresh consensus epoch so every participant discusses again instead
+                    // of immediately re-triggering single-author synthesis from prior agreement.
+                    conv.consensus_epoch_turn = conv.turns.len();
                     conv.max_rounds = (conv.completed_rounds() + 2)
                         .max(conv.max_rounds + 2)
-                        .min(20);
+                        .min(30);
                     if let Some(limit) = conv.duration_limit_secs
-                        && conv.elapsed_secs >= limit
+                        && limit.saturating_sub(conv.elapsed_secs) < 120
                     {
-                        conv.duration_limit_secs = Some(conv.elapsed_secs + 180);
+                        let extra = conv
+                            .duration_preset
+                            .duration_secs()
+                            .unwrap_or(180)
+                            .clamp(120, 300);
+                        conv.duration_limit_secs = Some(conv.elapsed_secs + extra);
                     }
                 }
                 conv.status = ConversationStatus::Running;
@@ -516,7 +526,10 @@ impl QuorumApp {
         }
 
         self.conv_ui.last_timer_tick = Instant::now();
-        self.conv_ui.view_mode = ConversationViewMode::Transcript;
+        if self.conv_ui.view_mode != ConversationViewMode::Split {
+            self.conv_ui.view_mode = ConversationViewMode::Transcript;
+        }
+        self.conv_ui.focus_reader = false;
         self.store.mark_conversations_dirty();
         self.advance_conversation(&conv_id, cx);
         cx.notify();
@@ -604,10 +617,37 @@ impl QuorumApp {
             input.set_text(String::new(), cx);
         });
 
+        let (cancel_in_flight, drop_empty_pending) =
+            self.store
+                .conversation(&conv_id)
+                .map_or((false, false), |conv| {
+                    let synth_active = conv.status == ConversationStatus::Synthesizing;
+                    let waiting_empty_turn = conv.status == ConversationStatus::Running
+                        && conv.turns.last().is_some_and(|t| {
+                            !t.is_moderator() && t.text.trim().is_empty() && t.error.is_none()
+                        });
+                    (synth_active || waiting_empty_turn, waiting_empty_turn)
+                });
+
+        if cancel_in_flight {
+            self.cancel_runs_for_conversation(&conv_id, cx);
+        }
+
         let should_resume = {
             let Some(conv) = self.store.conversation_mut(&conv_id) else {
                 return;
             };
+            if drop_empty_pending
+                && conv.turns.last().is_some_and(|t| {
+                    !t.is_moderator() && t.text.trim().is_empty() && t.error.is_none()
+                })
+            {
+                conv.turns.pop();
+            }
+            if cancel_in_flight {
+                conv.active_participant_index = None;
+                conv.status = ConversationStatus::Paused;
+            }
             let turn = ConversationTurn {
                 id: Uuid::new_v4().to_string(),
                 round: conv.current_round.max(1),
@@ -636,10 +676,30 @@ impl QuorumApp {
                 error: None,
             };
             conv.turns.push(turn);
+            // Reset consensus epoch and ensure enough rounds/time so the whole group discusses
+            // the new moderator input together before synthesizing again.
+            conv.consensus_epoch_turn = conv.turns.len();
+            let min_rounds_needed = (conv.completed_rounds() + 2).min(30);
+            if conv.max_rounds < min_rounds_needed {
+                conv.max_rounds = min_rounds_needed;
+            }
+            if let Some(limit) = conv.duration_limit_secs
+                && limit.saturating_sub(conv.elapsed_secs) < 120
+            {
+                let extra = conv
+                    .duration_preset
+                    .duration_secs()
+                    .unwrap_or(180)
+                    .clamp(120, 300);
+                conv.duration_limit_secs = Some(conv.elapsed_secs + extra);
+            }
             conv.updated_at = now_ms();
             matches!(
                 conv.status,
-                ConversationStatus::Paused | ConversationStatus::Completed
+                ConversationStatus::Paused
+                    | ConversationStatus::Completed
+                    | ConversationStatus::Error
+                    | ConversationStatus::Synthesizing
             )
         };
 

@@ -389,6 +389,10 @@ pub struct ConversationSession {
     pub elapsed_secs: u64,
     #[serde(default)]
     pub turns: Vec<ConversationTurn>,
+    /// Turn index where the current consensus phase began (advanced on moderator interjections
+    /// or manual continuation so prior agreements never bypass a new group discussion).
+    #[serde(default)]
+    pub consensus_epoch_turn: usize,
     #[serde(default)]
     pub result: Option<ConversationResult>,
     #[serde(default)]
@@ -431,6 +435,7 @@ impl Default for ConversationSession {
             active_participant_index: None,
             elapsed_secs: 0,
             turns: Vec::new(),
+            consensus_epoch_turn: 0,
             result: None,
             last_error: None,
             created_at: 0,
@@ -607,15 +612,29 @@ fn strip_markers_from_line(line: &str) -> (String, Option<ParticipantStance>, bo
     (out.trim_end().to_owned(), stance, ready)
 }
 
+pub fn consensus_epoch_start(conv: &ConversationSession) -> usize {
+    let after_moderator = conv
+        .turns
+        .iter()
+        .rposition(ConversationTurn::is_moderator)
+        .map_or(0, |idx| idx + 1);
+    conv.consensus_epoch_turn
+        .max(after_moderator)
+        .min(conv.turns.len())
+}
+
 pub fn evaluate_consensus(conv: &ConversationSession) -> ConsensusSnapshot {
+    let epoch_start = consensus_epoch_start(conv);
     let mut latest: HashMap<&str, (ParticipantStance, bool)> = HashMap::new();
-    for turn in &conv.turns {
+    let mut epoch_model_turns = 0usize;
+    for turn in &conv.turns[epoch_start..] {
         if turn.error.is_some() {
             continue;
         }
         let Some(ref pid) = turn.participant_id else {
             continue;
         };
+        epoch_model_turns += 1;
         latest.insert(pid.as_str(), (turn.stance, turn.consensus_ready));
     }
 
@@ -661,10 +680,11 @@ pub fn evaluate_consensus(conv: &ConversationSession) -> ConsensusSnapshot {
     } else {
         (score_sum / total as u32).min(100) as u8
     };
-    let completed_rounds = conv.completed_rounds();
+    let completed_rounds_in_epoch = epoch_model_turns.checked_div(total).unwrap_or(0) as u32;
     let all_spoken = total >= MIN_PARTICIPANTS && participants_spoken == total;
     let all_agreed = total >= MIN_PARTICIPANTS && agreed_count == total;
-    let reached = all_spoken && all_agreed && (completed_rounds >= 2 || ready_count == total);
+    let reached =
+        all_spoken && all_agreed && (completed_rounds_in_epoch >= 2 || ready_count == total);
 
     ConsensusSnapshot {
         stances,
@@ -696,6 +716,11 @@ pub fn next_conversation_step(
     }
 
     let attempts = conv.model_turn_count();
+    let epoch_start = consensus_epoch_start(conv);
+    let epoch_attempts = conv.turns[epoch_start..]
+        .iter()
+        .filter(|t| !t.is_moderator())
+        .count();
     let consensus = evaluate_consensus(conv);
     let completed_rounds = (attempts / n) as u32;
 
@@ -712,9 +737,13 @@ pub fn next_conversation_step(
         };
     }
 
+    // Require every participant to respond at least once in the current phase before a timer or
+    // round boundary terminates the group discussion into synthesis.
+    let full_group_responded = epoch_attempts >= n;
+
     if let Some(limit) = conv.duration_limit_secs
         && elapsed_secs >= limit
-        && attempts >= MIN_PARTICIPANTS.min(n)
+        && full_group_responded
     {
         let formatted = format_elapsed(limit);
         let reason = if consensus.reached {
@@ -736,7 +765,7 @@ pub fn next_conversation_step(
 
     let next_round = (attempts / n) as u32 + 1;
     let max_rounds = conv.max_rounds.max(1);
-    if next_round > max_rounds {
+    if next_round > max_rounds && full_group_responded {
         let reason = if consensus.reached {
             if lang == Lang::En {
                 format!("Consensus reached after {max_rounds} rounds")
@@ -818,6 +847,16 @@ pub fn build_turn_prompt(
     };
 
     let transcript = format_transcript_for_prompt(conv, lang);
+    let epoch_start = consensus_epoch_start(conv);
+    let epoch_model_turns = conv.turns[epoch_start..]
+        .iter()
+        .filter(|t| !t.is_moderator() && t.error.is_none())
+        .count();
+    let has_recent_moderator = epoch_start > 0
+        && conv
+            .turns
+            .get(epoch_start.saturating_sub(1))
+            .is_some_and(ConversationTurn::is_moderator);
     let is_opening = conv.turns.is_empty();
     let role_line = if participant.role.trim().is_empty() {
         String::new()
@@ -830,6 +869,12 @@ pub fn build_turn_prompt(
     if lang == Lang::En {
         let opening_note = if is_opening {
             "You are opening the discussion. Lay out a sharp, well-structured initial position and end with [[STANCE: PARTIAL]] so the other models can respond before consensus is declared."
+        } else if epoch_model_turns == 0 && has_recent_moderator {
+            "The moderator just added a new interjection or follow-up. Respond directly to it from your perspective and end with [[STANCE: PARTIAL]] so the other models in the group can weigh in and decide together before a new consensus is declared."
+        } else if epoch_model_turns == 0 && epoch_start > 0 {
+            "The discussion is continuing for another round. Re-examine open trade-offs or improvements and end with [[STANCE: PARTIAL]] so the group can evaluate them together."
+        } else if has_recent_moderator {
+            "Respond directly to both the moderator's latest interjection and the other participants' reactions by name, working together as a group toward an updated consensus."
         } else {
             "Respond directly to the other participants by name, refine or challenge specific points, and actively move toward an actionable shared conclusion."
         };
@@ -859,6 +904,12 @@ pub fn build_turn_prompt(
     } else {
         let opening_note = if is_opening {
             "Du eröffnest die Diskussion. Formuliere eine klare, strukturierte Ausgangsposition und beende deinen Beitrag mit [[STANCE: PARTIAL]], damit die anderen Modelle erst reagieren können."
+        } else if epoch_model_turns == 0 && has_recent_moderator {
+            "Der Moderator hat gerade einen neuen Einwurf bzw. eine Rückfrage eingebracht. Geh gezielt darauf ein, teile deine Einschätzung und beende diesen ersten Reaktions-Beitrag mit [[STANCE: PARTIAL]], damit die anderen Modelle der Gruppe zuerst darauf antworten und gemeinsam entscheiden können."
+        } else if epoch_model_turns == 0 && epoch_start > 0 {
+            "Die Diskussion wird fortgesetzt. Prüfe offene Punkte oder mögliche Verbesserungen und beende diesen Beitrag mit [[STANCE: PARTIAL]], damit die Gruppe gemeinsam darauf reagieren kann."
+        } else if has_recent_moderator {
+            "Geh gezielt sowohl auf den neuesten Einwurf des Moderators als auch namentlich auf die Reaktionen der anderen Teilnehmer ein und arbeitet gemeinsam in der Gruppe auf eine aktualisierte Einigung hin."
         } else {
             "Geh gezielt und namentlich auf die bisherigen Beiträge ein, schärfe oder hinterfrage konkrete Punkte und arbeite aktiv auf eine tragfähige gemeinsame Lösung hin."
         };
@@ -934,7 +985,8 @@ pub fn build_synthesis_prompt(
              4. Use `> [!PRO]`, `> [!CON]`, `> [!TIP]`, `> [!IMPORTANT]`, or `> [!WARNING]` callouts to spotlight decisive arguments and caveats.\n\
              5. Put optional deep-dives, technical details, or dissenting nuances inside collapsible `<details><summary>Title</summary>...</details>` blocks.\n\
              6. Include code blocks or ASCII/structured snippets if relevant to the topic, and add short footnotes (`[^1]` + `[^1]: ...`) attributing key insights to participating models/rounds.\n\
-             7. Do NOT output any `[[STANCE:...]]` or `[[CONSENSUS_READY]]` tags. Output pure Markdown only.",
+             7. If the moderator introduced follow-up questions or new constraints later in the transcript, make sure the document reflects the group's latest updated consensus on them.\n\
+             8. Do NOT output any `[[STANCE:...]]` or `[[CONSENSUS_READY]]` tags. Output pure Markdown only.",
             topic = conv.topic.trim(),
             roster = roster.join("\n"),
         )
@@ -953,7 +1005,8 @@ pub fn build_synthesis_prompt(
              4. Nutze passende Callouts (`> [!PRO]`, `> [!CON]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`) für zentrale Argumente, Vorteile und Warnungen.\n\
              5. Lagere vertiefende Details, technische Beispiele oder Minderheitsmeinungen in aufklappbare `<details><summary>Titel</summary>...</details>`-Blöcke aus.\n\
              6. Nutze Codeblöcke falls thematisch passend sowie kurze Fußnoten (`[^1]` + `[^1]: ...`), um wichtige Impulse den Modellen/Runden zuzuordnen.\n\
-             7. Gib KEINE `[[STANCE:...]]`- oder `[[CONSENSUS_READY]]`-Tags aus – ausschließlich das fertige Markdown-Dokument auf Deutsch.",
+             7. Falls der Moderator im Verlauf Einwürfe, Rückfragen oder neue Rahmenbedingungen eingebracht hat, bilde den neuesten gemeinsamen Gruppen-Konsens dazu vollständig im Ergebnis ab.\n\
+             8. Gib KEINE `[[STANCE:...]]`- oder `[[CONSENSUS_READY]]`-Tags aus – ausschließlich das fertige Markdown-Dokument auf Deutsch.",
             topic = conv.topic.trim(),
             roster = roster.join("\n"),
         )
@@ -1365,5 +1418,139 @@ mod tests {
             "ueberblick-rust-gpui"
         );
         assert_eq!(format_elapsed(125), "02:05");
+    }
+
+    #[test]
+    fn moderator_interjection_resets_consensus_and_requires_full_group_response() {
+        let mut conv = sample_conv();
+        // Initial discussion reaches 100% consensus after 2 rounds.
+        for (idx, (pid, name, round)) in [
+            ("p1", "Claude Sonnet", 1),
+            ("p2", "GPT-5.4", 1),
+            ("p1", "Claude Sonnet", 2),
+            ("p2", "GPT-5.4", 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            conv.turns.push(ConversationTurn {
+                id: format!("t-{idx}"),
+                round,
+                participant_id: Some(pid.to_owned()),
+                speaker_name: name.to_owned(),
+                text: "Einverstanden.".to_owned(),
+                stance: ParticipantStance::Agree,
+                consensus_ready: true,
+                ..Default::default()
+            });
+        }
+        assert!(evaluate_consensus(&conv).reached);
+
+        // Moderator adds a follow-up question after completion (even with expired timer & round cap).
+        conv.max_rounds = 2;
+        conv.turns.push(ConversationTurn {
+            id: "mod-1".to_owned(),
+            round: 2,
+            participant_id: None,
+            speaker_name: "Moderator (Du)".to_owned(),
+            text: "Was ist mit Offline-Synchronisation?".to_owned(),
+            ..Default::default()
+        });
+
+        let after_mod = evaluate_consensus(&conv);
+        assert!(!after_mod.reached);
+        assert_eq!(after_mod.participants_spoken, 0);
+        assert_eq!(after_mod.consensus_pct, 0);
+
+        // Must NOT jump straight to synthesis (Architekt only): participant 0 speaks first.
+        assert_eq!(
+            next_conversation_step(&conv, 360, Lang::De),
+            NextConversationStep::Speak {
+                round: 3,
+                participant_index: 0,
+            }
+        );
+
+        // First prompt after moderator asks participant to keep consensus open for the group.
+        let p0_prompt = build_turn_prompt(&conv, &conv.participants[0], 3, 120, Lang::De);
+        assert!(p0_prompt.contains("neuen Einwurf"));
+        assert!(p0_prompt.contains("[[STANCE: PARTIAL]]"));
+
+        // Even if participant 0 responds with AGREE + CONSENSUS_READY, participant 1 MUST still speak!
+        conv.turns.push(ConversationTurn {
+            id: "t-after-0".to_owned(),
+            round: 3,
+            participant_id: Some("p1".to_owned()),
+            speaker_name: "Claude Sonnet".to_owned(),
+            text: "CRDTs wären sinnvoll.".to_owned(),
+            stance: ParticipantStance::Agree,
+            consensus_ready: true,
+            ..Default::default()
+        });
+        assert!(!evaluate_consensus(&conv).reached);
+        assert_eq!(
+            next_conversation_step(&conv, 360, Lang::De),
+            NextConversationStep::Speak {
+                round: 3,
+                participant_index: 1,
+            }
+        );
+
+        // Once participant 1 also speaks and agrees, the group consensus is reached again.
+        conv.turns.push(ConversationTurn {
+            id: "t-after-1".to_owned(),
+            round: 3,
+            participant_id: Some("p2".to_owned()),
+            speaker_name: "GPT-5.4".to_owned(),
+            text: "Zustimmung zu CRDT + Sync-Queue.".to_owned(),
+            stance: ParticipantStance::Agree,
+            consensus_ready: true,
+            ..Default::default()
+        });
+        assert!(evaluate_consensus(&conv).reached);
+        assert!(matches!(
+            next_conversation_step(&conv, 150, Lang::De),
+            NextConversationStep::Synthesize {
+                consensus_reached: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn manual_continuation_epoch_reopens_group_discussion() {
+        let mut conv = sample_conv();
+        conv.turns.push(ConversationTurn {
+            id: "t1".to_owned(),
+            round: 1,
+            participant_id: Some("p1".to_owned()),
+            speaker_name: "Claude Sonnet".to_owned(),
+            text: "Vorschlag A".to_owned(),
+            stance: ParticipantStance::Agree,
+            consensus_ready: true,
+            ..Default::default()
+        });
+        conv.turns.push(ConversationTurn {
+            id: "t2".to_owned(),
+            round: 1,
+            participant_id: Some("p2".to_owned()),
+            speaker_name: "GPT-5.4".to_owned(),
+            text: "Einverstanden".to_owned(),
+            stance: ParticipantStance::Agree,
+            consensus_ready: true,
+            ..Default::default()
+        });
+        assert!(evaluate_consensus(&conv).reached);
+
+        // Advancing consensus_epoch_turn (e.g. clicking "Weiterdiskutieren") forces a fresh group pass.
+        conv.consensus_epoch_turn = conv.turns.len();
+        assert!(!evaluate_consensus(&conv).reached);
+        assert_eq!(
+            next_conversation_step(&conv, 40, Lang::De),
+            NextConversationStep::Speak {
+                round: 2,
+                participant_index: 0,
+            }
+        );
     }
 }

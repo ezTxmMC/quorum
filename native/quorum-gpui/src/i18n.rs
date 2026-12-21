@@ -550,6 +550,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Argumentiert …" => "Arguing …",
         "Formuliert Beitrag …" => "Drafting response …",
         "Einwerfen" => "Interject",
+        "In Gruppe diskutieren" => "Discuss with group",
         "Pausieren" => "Pause",
         "Weiterdiskutieren" => "Continue discussion",
         "Jetzt zusammenfassen" => "Synthesize now",

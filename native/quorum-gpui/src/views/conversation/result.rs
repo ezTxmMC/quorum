@@ -1,5 +1,5 @@
 use super::{participant_accent, render_stance_pill};
-use crate::app::QuorumApp;
+use crate::app::{ConversationViewMode, QuorumApp};
 use crate::i18n::{Lang, tr};
 use crate::state::conversation::{
     ConversationResult, ConversationSession, ConversationStatus, ParticipantStance,
@@ -14,8 +14,8 @@ use crate::ui::markdown::{
 };
 use crate::ui::motion::{pulsing_text, smooth_scroll_y, spinning_icon};
 use crate::ui::primitives::{
-    animated_progress_bar, btn, btn_ghost, btn_primary, icon_btn, icon_for_btn, section_eyebrow,
-    simple_tooltip, status_dot,
+    animated_progress_bar, btn, btn_ghost, btn_primary, composer_shell, icon_btn, icon_for_btn,
+    section_eyebrow, simple_tooltip, status_dot,
 };
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 
@@ -129,6 +129,51 @@ pub fn render_result_view(
                 .when(show_sidebar, |row| {
                     row.child(render_result_sidebar(app, conv, &toc, &stats, cx))
                 }),
+        )
+        // Allow following up directly from the Report view (skipped in Split mode where stream
+        // already mounts the same input entity).
+        .when(
+            app.conv_ui.view_mode == ConversationViewMode::Result && !app.conv_ui.focus_reader,
+            |col| {
+                col.child(
+                    div()
+                        .w_full()
+                        .px(em(16.0))
+                        .py(em(10.0))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .bg(with_alpha(theme.surface, 0.35))
+                        .child(
+                            composer_shell(&theme)
+                                .w_full()
+                                .max_w(em(820.0))
+                                .mx_auto()
+                                .px(em(12.0))
+                                .py(em(7.0))
+                                .flex()
+                                .items_center()
+                                .gap(em(10.0))
+                                .child(icon("messages-square", 15.0, theme.accent))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(app.conv_ui.interject_input.clone()),
+                                )
+                                .child(
+                                    btn_primary(&theme)
+                                        .id("conv-res-interject-send")
+                                        .px(em(12.0))
+                                        .py(em(5.5))
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.interject_conversation(cx);
+                                        }))
+                                        .child(icon("send", 12.0, theme.accent_fg))
+                                        .child(tr(lang, "In Gruppe diskutieren")),
+                                ),
+                        ),
+                )
+            },
         )
         .into_any_element()
 }

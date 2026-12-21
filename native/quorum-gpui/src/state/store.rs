@@ -421,6 +421,7 @@ impl AppStore {
             active_participant_index: None,
             elapsed_secs: 0,
             turns: Vec::new(),
+            consensus_epoch_turn: 0,
             result: None,
             last_error: None,
             created_at: now,
