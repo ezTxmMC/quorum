@@ -344,7 +344,7 @@ pub const UI_FONT_PRESETS: [(&str, &str); 9] = [
     ("Segoe UI", "Segoe UI"),
 ];
 
-pub const CODE_FONT_PRESETS: [(&str, &str); 8] = [
+pub const CODE_FONT_PRESETS: [(&str, &str); 9] = [
     ("JetBrains Mono", "JetBrains Mono"),
     ("Fira Code", "Fira Code"),
     ("Cascadia Code", "Cascadia Code"),
@@ -352,8 +352,17 @@ pub const CODE_FONT_PRESETS: [(&str, &str); 8] = [
     ("Source Code Pro", "Source Code Pro"),
     ("Hack", "Hack"),
     ("SF Mono", "SF Mono"),
+    ("Menlo", "Menlo"),
     ("System Monospace", "monospace"),
 ];
+
+pub const fn default_code_font() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Menlo"
+    } else {
+        "JetBrains Mono"
+    }
+}
 
 pub fn resolve_ui_font(value: Option<&str>) -> &'static str {
     let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -370,12 +379,16 @@ pub fn resolve_ui_font(value: Option<&str>) -> &'static str {
 
 pub fn resolve_code_font(value: Option<&str>) -> &'static str {
     let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
-        return "JetBrains Mono";
+        return default_code_font();
     };
+    // CoreText on macOS does not resolve the CSS/fontconfig alias "monospace".
+    if cfg!(target_os = "macos") && raw.eq_ignore_ascii_case("monospace") {
+        return "Menlo";
+    }
     CODE_FONT_PRESETS
         .iter()
         .find(|(_, family)| family.eq_ignore_ascii_case(raw))
-        .map_or("JetBrains Mono", |(_, family)| *family)
+        .map_or_else(default_code_font, |(_, family)| *family)
 }
 
 fn sanitize_chat_font_size(size: Option<f32>) -> f32 {

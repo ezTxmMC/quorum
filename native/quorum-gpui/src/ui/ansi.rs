@@ -160,8 +160,10 @@ pub fn terminal_font(raw: Option<&str>) -> Font {
                 "CaskaydiaCove Nerd Font Mono".to_owned(),
                 "MesloLGS Nerd Font Mono".to_owned(),
                 "Hack Nerd Font Mono".to_owned(),
+                "Menlo".to_owned(),
                 "Noto Sans Symbols 2".to_owned(),
                 "Noto Sans Symbols".to_owned(),
+                "Apple Color Emoji".to_owned(),
                 "Noto Color Emoji".to_owned(),
             ])
         })
@@ -175,11 +177,15 @@ pub fn terminal_font(raw: Option<&str>) -> Font {
 
 pub fn primary_terminal_font(raw: Option<&str>) -> String {
     let Some(stack) = raw else {
-        return "JetBrains Mono".to_owned();
+        return crate::theme::default_code_font().to_owned();
     };
     let trimmed = stack.trim();
     if trimmed.eq_ignore_ascii_case("monospace") || trimmed.eq_ignore_ascii_case("ui-monospace") {
-        return "monospace".to_owned();
+        return if cfg!(target_os = "macos") {
+            "Menlo".to_owned()
+        } else {
+            "monospace".to_owned()
+        };
     }
     for part in stack.split(',') {
         let name = part.trim().trim_matches(['\'', '"']).trim();
@@ -192,7 +198,7 @@ pub fn primary_terminal_font(raw: Option<&str>) -> String {
             return name.to_owned();
         }
     }
-    "JetBrains Mono".to_owned()
+    crate::theme::default_code_font().to_owned()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11", "font-kit"] }
 quorum-core = { path = "../quorum-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
