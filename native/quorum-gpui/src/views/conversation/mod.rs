@@ -5,16 +5,18 @@ mod stream;
 use crate::app::{ConversationViewMode, QuorumApp};
 use crate::i18n::{Lang, tr};
 use crate::state::catalog::{
-    all_models_for_provider, enabled_providers, is_model_hidden, model_display_label, provider_meta,
+    all_models_for_provider, enabled_providers, image_engine_label, is_model_hidden,
+    model_display_label, provider_meta,
 };
 use crate::state::conversation::{
-    ConversationSession, ConversationStatus, ParticipantStance, ROLE_SUGGESTIONS,
-    evaluate_consensus, format_elapsed,
+    ConversationImage, ConversationSession, ConversationStatus, ParticipantStance,
+    ROLE_SUGGESTIONS, evaluate_consensus, format_elapsed,
 };
 use crate::theme::{Theme, em, rgb_u32, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::motion::{pop_in, smooth_scroll_y, spinning_icon};
+use crate::ui::markdown::cached_image_exists;
+use crate::ui::motion::{pop_in, pulsing_text, smooth_scroll_y, spinning_icon};
 use crate::ui::primitives::{
     SegmentedOption, badge, btn, btn_ghost, btn_primary, icon_btn, icon_for_btn, island_float,
     segmented_slider, simple_tooltip, status_dot,
@@ -313,6 +315,17 @@ fn render_arena_header(
                             .child(tr(lang, "Stoppen")),
                     )
                 })
+                .when(conv.status == ConversationStatus::GeneratingImage, |row| {
+                    row.child(
+                        btn(&theme)
+                            .id("conv-hdr-stop-img")
+                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                this.pause_conversation(cx);
+                            }))
+                            .child(icon("square", 11.5, theme.bad))
+                            .child(tr(lang, "Stoppen")),
+                    )
+                })
                 .when(
                     matches!(
                         conv.status,
@@ -321,6 +334,7 @@ fn render_arena_header(
                             | ConversationStatus::Error
                     ),
                     |row| {
+                        let has_image = conv.latest_image().is_some();
                         row.child(
                             btn(&theme)
                                 .id("conv-hdr-resume")
@@ -336,6 +350,19 @@ fn render_arena_header(
                         )
                         .when(!conv.turns.is_empty(), |r| {
                             r.child(
+                                btn_ghost(&theme)
+                                    .id("conv-hdr-gen-img")
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.generate_conversation_image(has_image, cx);
+                                    }))
+                                    .child(icon("image", 12.0, theme.accent))
+                                    .child(if has_image {
+                                        tr(lang, "Bild anpassen")
+                                    } else {
+                                        tr(lang, "Bild erstellen")
+                                    }),
+                            )
+                            .child(
                                 btn_ghost(&theme)
                                     .id("conv-hdr-resynth")
                                     .on_click(cx.listener(|this, _ev, _win, cx| {
@@ -355,13 +382,314 @@ fn render_arena_header(
         .into_any_element()
 }
 
+pub(super) fn render_generating_image_card(theme: &Theme, lang: Lang) -> AnyElement {
+    div()
+        .w_full()
+        .px(em(16.0))
+        .py(em(14.0))
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(with_alpha(theme.accent, 0.42))
+        .bg(with_alpha(theme.accent_soft, 0.45))
+        .flex()
+        .items_center()
+        .gap(em(10.0))
+        .child(spinning_icon(
+            "conv-img-gen-spin",
+            "loader-circle",
+            16.0,
+            theme.accent,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(em(2.0))
+                .child(pulsing_text(
+                    "conv-img-gen-title",
+                    div()
+                        .text_size(em(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(tr(lang, "Bild wird erstellt …")),
+                ))
+                .child(
+                    div()
+                        .text_size(em(11.0))
+                        .text_color(theme.subtle)
+                        .child(tr(
+                            lang,
+                            "Modell-Meinungen und Anpassungen werden in einen Bild-Prompt umgesetzt.",
+                        )),
+                ),
+        )
+        .into_any_element()
+}
+
+pub(super) fn render_conversation_image_card(
+    app: &QuorumApp,
+    img: &ConversationImage,
+    is_latest: bool,
+    is_busy: bool,
+    key_prefix: &str,
+    cx: &mut Context<QuorumApp>,
+) -> AnyElement {
+    let theme = app.theme;
+    let lang = app.lang;
+    let has_file = !img.path.trim().is_empty() && cached_image_exists(&img.path);
+    let prompt_open = app.conv_ui.expanded_image_prompts.contains(&img.id);
+    let engine_lbl = image_engine_label(&img.engine);
+    let img_id_toggle = img.id.clone();
+    let path_open = img.path.clone();
+    let engine_open = (!img.engine.is_empty()).then(|| img.engine.clone());
+    let path_save = img.path.clone();
+    let path_reveal = img.path.clone();
+
+    div()
+        .w_full()
+        .p(em(14.0))
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(if img.error.is_some() {
+            with_alpha(theme.bad, 0.42)
+        } else if is_latest {
+            with_alpha(theme.accent, 0.42)
+        } else {
+            theme.border
+        })
+        .bg(with_alpha(theme.surface, 0.62))
+        .flex()
+        .flex_col()
+        .gap(em(10.0))
+        // Header row
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(em(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(7.0))
+                        .child(icon("image", 14.0, theme.accent))
+                        .child(badge(
+                            &theme,
+                            format!("v{}", img.version),
+                            theme.accent,
+                            theme.accent_soft,
+                        ))
+                        .when(!engine_lbl.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .text_size(em(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(SharedString::from(engine_lbl)),
+                            )
+                        })
+                        .when(img.duration_ms > 0, |row| {
+                            row.child(
+                                div()
+                                    .font_family(theme.code_font)
+                                    .text_size(em(10.5))
+                                    .text_color(theme.subtle)
+                                    .child(SharedString::from(format!(
+                                        "{:.1}s",
+                                        img.duration_ms as f64 / 1000.0
+                                    ))),
+                            )
+                        }),
+                )
+                .child(
+                    btn_ghost(&theme)
+                        .id(SharedString::from(format!("{key_prefix}-prompt-{}", img.id)))
+                        .px(em(7.0))
+                        .py(em(3.0))
+                        .text_size(em(10.5))
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.toggle_conversation_image_prompt(img_id_toggle.clone(), cx);
+                        }))
+                        .child(icon(
+                            if prompt_open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            11.0,
+                            theme.subtle,
+                        ))
+                        .child(tr(lang, "Prompt")),
+                ),
+        )
+        // Adjustment summary
+        .when(!img.reason.trim().is_empty(), |col| {
+            col.child(
+                div()
+                    .text_size(em(12.0))
+                    .line_height(em(17.5))
+                    .text_color(theme.muted)
+                    .child(SharedString::from(img.reason.clone())),
+            )
+        })
+        // Image preview or error
+        .when_some(img.error.clone(), |col, err| {
+            col.child(
+                div()
+                    .px(em(11.0))
+                    .py(em(8.0))
+                    .rounded(theme.radius_sm)
+                    .border_1()
+                    .border_color(with_alpha(theme.bad, 0.35))
+                    .bg(theme.bad_soft)
+                    .flex()
+                    .items_center()
+                    .gap(em(7.0))
+                    .text_size(em(11.5))
+                    .text_color(theme.bad)
+                    .child(icon("circle-alert", 13.5, theme.bad))
+                    .child(SharedString::from(err)),
+            )
+        })
+        .when(has_file, |col| {
+            col.child(
+                div()
+                    .id(SharedString::from(format!("{key_prefix}-open-{}", img.id)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                        this.open_lightbox_image(path_open.clone(), engine_open.clone(), cx);
+                    }))
+                    .child(
+                        gpui::img(std::path::PathBuf::from(&img.path))
+                            .max_w(em(620.0))
+                            .max_h(em(420.0))
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(theme.border),
+                    ),
+            )
+        })
+        // Expandable prompt text
+        .when(prompt_open && !img.prompt.trim().is_empty(), |col| {
+            col.child(
+                div()
+                    .w_full()
+                    .px(em(11.0))
+                    .py(em(8.0))
+                    .rounded(theme.radius_sm)
+                    .border_1()
+                    .border_color(with_alpha(theme.border, 0.8))
+                    .bg(with_alpha(theme.base, 0.45))
+                    .font_family(theme.code_font)
+                    .text_size(em(11.0))
+                    .line_height(em(16.5))
+                    .text_color(theme.muted)
+                    .child(SharedString::from(img.prompt.clone())),
+            )
+        })
+        // Action row
+        .when(has_file, |col| {
+            col.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(em(8.0))
+                    .when(is_latest && !is_busy, |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(em(6.0))
+                                .child(
+                                    btn(&theme)
+                                        .id(SharedString::from(format!(
+                                            "{key_prefix}-opinions-{}",
+                                            img.id
+                                        )))
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.request_model_opinions_on_image(cx);
+                                        }))
+                                        .child(icon("messages-square", 12.0, theme.accent))
+                                        .child(tr(lang, "Meinungen einholen")),
+                                )
+                                .child(
+                                    btn_primary(&theme)
+                                        .id(SharedString::from(format!(
+                                            "{key_prefix}-refine-{}",
+                                            img.id
+                                        )))
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.generate_conversation_image(true, cx);
+                                        }))
+                                        .child(icon("sparkles", 12.0, theme.accent_fg))
+                                        .child(tr(lang, "Nach Meinungen anpassen")),
+                                )
+                                .child(
+                                    btn_ghost(&theme)
+                                        .id(SharedString::from(format!(
+                                            "{key_prefix}-new-{}",
+                                            img.id
+                                        )))
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.generate_conversation_image(false, cx);
+                                        }))
+                                        .child(icon("refresh-cw", 11.5, theme.muted))
+                                        .child(tr(lang, "Neues Bild")),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(em(4.0))
+                            .child(
+                                btn_ghost(&theme)
+                                    .id(SharedString::from(format!("{key_prefix}-save-{}", img.id)))
+                                    .px(em(7.0))
+                                    .py(em(3.0))
+                                    .text_size(em(10.5))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.save_image_as(&path_save, cx);
+                                    }))
+                                    .child(icon("download", 11.0, theme.subtle))
+                                    .child(tr(lang, "Speichern unter")),
+                            )
+                            .child(
+                                btn_ghost(&theme)
+                                    .id(SharedString::from(format!(
+                                        "{key_prefix}-reveal-{}",
+                                        img.id
+                                    )))
+                                    .px(em(7.0))
+                                    .py(em(3.0))
+                                    .text_size(em(10.5))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.reveal_path(&path_reveal, cx);
+                                    }))
+                                    .child(icon("folder-open", 11.0, theme.subtle))
+                                    .child(tr(lang, "Im Ordner zeigen")),
+                            ),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
 pub(super) fn render_status_pill(
     theme: &Theme,
     lang: Lang,
     status: ConversationStatus,
 ) -> AnyElement {
     let (tone, bg) = match status {
-        ConversationStatus::Running => (theme.accent, theme.accent_soft),
+        ConversationStatus::Running | ConversationStatus::GeneratingImage => {
+            (theme.accent, theme.accent_soft)
+        }
         ConversationStatus::Synthesizing => (theme.warn, theme.warn_soft),
         ConversationStatus::Completed => (theme.ok, theme.ok_soft),
         ConversationStatus::Error => (theme.bad, theme.bad_soft),

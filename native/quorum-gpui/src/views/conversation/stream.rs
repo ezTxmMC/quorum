@@ -1,4 +1,7 @@
-use super::{participant_accent, participant_color_rail, render_stance_pill};
+use super::{
+    participant_accent, participant_color_rail, render_conversation_image_card,
+    render_generating_image_card, render_stance_pill,
+};
 use crate::app::QuorumApp;
 use crate::i18n::{Lang, tr};
 use crate::state::conversation::{
@@ -275,23 +278,62 @@ pub fn render_stream_view(
                                         .child(SharedString::from(conv.topic.clone())),
                                 ),
                         )
-                        .children(conv.turns.iter().enumerate().map(|(idx, turn)| {
-                            let is_live = active_turn_id.as_deref() == Some(turn.id.as_str());
-                            let think_open =
-                                app.conv_ui.expanded_thinking.contains(&turn.id) || is_live;
-                            render_turn_card(
-                                TurnRenderCtx {
-                                    theme: &theme,
-                                    lang,
-                                    md_ctx: &md_ctx,
-                                    idx,
-                                    is_live,
-                                    think_open,
-                                },
-                                turn,
-                                cx,
-                            )
-                        }))
+                        .children({
+                            let latest_img_id =
+                                conv.latest_image().map(|img| img.id.as_str());
+                            let is_busy = conv.status.is_active();
+                            let mut timeline: Vec<AnyElement> = Vec::new();
+                            for (idx, turn) in conv.turns.iter().enumerate() {
+                                let is_live = active_turn_id.as_deref() == Some(turn.id.as_str());
+                                let think_open =
+                                    app.conv_ui.expanded_thinking.contains(&turn.id) || is_live;
+                                timeline.push(render_turn_card(
+                                    TurnRenderCtx {
+                                        theme: &theme,
+                                        lang,
+                                        md_ctx: &md_ctx,
+                                        idx,
+                                        is_live,
+                                        think_open,
+                                    },
+                                    turn,
+                                    cx,
+                                ));
+                                let turn_end = idx + 1;
+                                for img in conv
+                                    .images
+                                    .iter()
+                                    .filter(|i| i.after_turn_count == turn_end)
+                                {
+                                    let is_latest = latest_img_id == Some(img.id.as_str());
+                                    timeline.push(render_conversation_image_card(
+                                        app,
+                                        img,
+                                        is_latest,
+                                        is_busy,
+                                        "conv-stream-img",
+                                        cx,
+                                    ));
+                                }
+                            }
+                            for img in conv.images.iter().filter(|i| {
+                                i.after_turn_count == 0 || i.after_turn_count > conv.turns.len()
+                            }) {
+                                let is_latest = latest_img_id == Some(img.id.as_str());
+                                timeline.push(render_conversation_image_card(
+                                    app,
+                                    img,
+                                    is_latest,
+                                    is_busy,
+                                    "conv-stream-img",
+                                    cx,
+                                ));
+                            }
+                            timeline
+                        })
+                        .when(conv.status == ConversationStatus::GeneratingImage, |col| {
+                            col.child(render_generating_image_card(&theme, lang))
+                        })
                         .when_some(conv.last_error.clone(), |col, err| {
                             col.child(
                                 div()

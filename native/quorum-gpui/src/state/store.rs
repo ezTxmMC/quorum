@@ -2719,7 +2719,7 @@ fn build_compact_chat_snapshot(session: &ChatSession) -> Value {
     Value::Object(obj)
 }
 
-fn encode_file_as_inline_attachment(path: &str) -> Option<InlineAttachment> {
+pub(crate) fn encode_file_as_inline_attachment(path: &str) -> Option<InlineAttachment> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > 20 * 1024 * 1024 {
         return None;

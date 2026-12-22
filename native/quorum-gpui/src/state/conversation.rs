@@ -235,6 +235,7 @@ pub enum ConversationStatus {
     Running,
     Paused,
     Synthesizing,
+    GeneratingImage,
     Completed,
     Error,
 }
@@ -250,6 +251,8 @@ impl ConversationStatus {
             (Self::Paused, _) => "Pausiert",
             (Self::Synthesizing, Lang::En) => "Synthesizing",
             (Self::Synthesizing, _) => "Erstellt Ergebnis",
+            (Self::GeneratingImage, Lang::En) => "Generating image",
+            (Self::GeneratingImage, _) => "Erstellt Bild",
             (Self::Completed, Lang::En) => "Completed",
             (Self::Completed, _) => "Abgeschlossen",
             (Self::Error, Lang::En) => "Error",
@@ -258,7 +261,7 @@ impl ConversationStatus {
     }
 
     pub const fn is_active(self) -> bool {
-        matches!(self, Self::Running | Self::Synthesizing)
+        matches!(self, Self::Running | Self::Synthesizing | Self::GeneratingImage)
     }
 }
 
@@ -330,6 +333,30 @@ impl ConversationTurn {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct ConversationImage {
+    pub id: String,
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub after_turn_count: usize,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ConversationResult {
     #[serde(default)]
     pub markdown: String,
@@ -375,6 +402,14 @@ pub struct ConversationSession {
     pub max_rounds: u32,
     #[serde(default = "default_true")]
     pub early_consensus: bool,
+    #[serde(default)]
+    pub image_gen_enabled: bool,
+    #[serde(default)]
+    pub image_engine: Option<String>,
+    #[serde(default)]
+    pub auto_generate_image: bool,
+    #[serde(default)]
+    pub images: Vec<ConversationImage>,
     #[serde(default)]
     pub participants: Vec<ConversationParticipant>,
     #[serde(default)]
@@ -428,6 +463,10 @@ impl Default for ConversationSession {
             duration_limit_secs: DurationPreset::Standard.duration_secs(),
             max_rounds: DurationPreset::Standard.default_max_rounds(),
             early_consensus: true,
+            image_gen_enabled: false,
+            image_engine: None,
+            auto_generate_image: true,
+            images: Vec::new(),
             participants: Vec::new(),
             synthesizer_participant_id: None,
             status: ConversationStatus::Draft,
@@ -486,6 +525,17 @@ impl ConversationSession {
             self.duration_limit_secs = preset.duration_secs();
             self.max_rounds = preset.default_max_rounds();
         }
+    }
+
+    pub fn latest_image(&self) -> Option<&ConversationImage> {
+        self.images
+            .iter()
+            .rev()
+            .find(|img| !img.path.trim().is_empty() && img.error.is_none())
+    }
+
+    pub fn next_image_version(&self) -> u32 {
+        self.images.iter().map(|img| img.version).max().unwrap_or(0) + 1
     }
 }
 
@@ -858,6 +908,19 @@ pub fn build_turn_prompt(
             .get(epoch_start.saturating_sub(1))
             .is_some_and(ConversationTurn::is_moderator);
     let is_opening = conv.turns.is_empty();
+    let image_note = conv.latest_image().map(|img| {
+        if lang == Lang::En {
+            format!(
+                "\nCurrent generated image (v{}) is attached. Visually inspect it carefully, share your honest opinion on what works and what should be improved, and suggest concrete visual adjustments (composition, style, colors, lighting, text, details) if helpful.\n",
+                img.version
+            )
+        } else {
+            format!(
+                "\nDas aktuell generierte Bild (v{}) ist angehängt. Bewerte es visuell aus deiner Perspektive: Was funktioniert gut, was sollte verbessert werden, und welche konkreten Anpassungen (Komposition, Stil, Farben, Licht, Text, Details) schlägst du vor?\n",
+                img.version
+            )
+        }
+    }).unwrap_or_default();
     let role_line = if participant.role.trim().is_empty() {
         String::new()
     } else if lang == Lang::En {
@@ -886,6 +949,7 @@ pub fn build_turn_prompt(
              Discussion style: {style_dir}\n\n\
              Participants:\n{roster}\n\n\
              Topic:\n{topic}\n\n\
+             {image_note}\
              Transcript so far:\n{transcript}\n\n\
              Guidelines:\n\
              - Keep your contribution focused and substantive (about 120-260 words, clear Markdown).\n\
@@ -921,6 +985,7 @@ pub fn build_turn_prompt(
              Diskussionsstil: {style_dir}\n\n\
              Teilnehmer:\n{roster}\n\n\
              Thema:\n{topic}\n\n\
+             {image_note}\
              Bisheriger Diskussionsverlauf:\n{transcript}\n\n\
              Regeln für deinen Beitrag:\n\
              - Antworte fokussiert und gehaltvoll (ca. 120–260 Wörter, klares Markdown).\n\
@@ -934,6 +999,97 @@ pub fn build_turn_prompt(
             name = participant.name,
             style_dir = conv.style.prompt_directive(lang),
             roster = other_roster.join("\n"),
+            topic = conv.topic.trim(),
+        )
+    }
+}
+
+pub fn parse_image_prompt_response(raw: &str) -> (String, String) {
+    let mut reason = String::new();
+    let mut kept_lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(open) = trimmed.find("[[")
+            && let Some(close_rel) = trimmed[open + 2..].find("]]")
+        {
+            let inside = trimmed[open + 2..open + 2 + close_rel].trim();
+            let upper = inside.to_ascii_uppercase();
+            if upper.starts_with("IMAGE_REASON:") || upper.starts_with("REASON:") {
+                let colon = inside.find(':').unwrap_or(0);
+                let val = inside[colon + 1..].trim();
+                if !val.is_empty() {
+                    reason = val.to_owned();
+                }
+                let before = trimmed[..open].trim();
+                let after = trimmed[open + 2 + close_rel + 2..].trim();
+                let rest = format!("{before} {after}").trim().to_owned();
+                if !rest.is_empty() {
+                    kept_lines.push(rest);
+                }
+                continue;
+            }
+        }
+        kept_lines.push(line.to_owned());
+    }
+    let prompt = kept_lines
+        .join("\n")
+        .trim()
+        .trim_matches('`')
+        .trim()
+        .to_owned();
+    (prompt, reason)
+}
+
+pub fn build_image_prompt_synthesis_prompt(
+    conv: &ConversationSession,
+    previous_image: Option<&ConversationImage>,
+    lang: Lang,
+) -> String {
+    let transcript = format_transcript_for_prompt(conv, lang);
+    let prev_block = if let Some(prev) = previous_image {
+        if lang == Lang::En {
+            format!(
+                "\nPrevious image version (v{}) prompt:\n{}\n\
+                 Task: ADJUST and refine the image based on the latest model opinions, critiques, and moderator feedback in the transcript. Keep what the models praised and fix what they criticized.\n",
+                prev.version,
+                prev.prompt.trim()
+            )
+        } else {
+            format!(
+                "\nPrompt der vorherigen Bildversion (v{}):\n{}\n\
+                 Aufgabe: PASSE das Bild gezielt anhand der neuesten Modell-Meinungen, Kritikpunkte und Moderator-Wünsche aus dem Verlauf an. Behalte, was gelobt wurde, und verbessere konkret, was kritisiert wurde.\n",
+                prev.version,
+                prev.prompt.trim()
+            )
+        }
+    } else if lang == Lang::En {
+        "\nTask: Create the initial image generation prompt that reflects the group's discussion, shared aesthetic direction, and concrete details.\n".to_owned()
+    } else {
+        "\nAufgabe: Erstelle den initialen Bildgenerierungs-Prompt, der die Diskussion der Modelle, die gemeinsame Stilrichtung und alle wichtigen Details vereint.\n".to_owned()
+    };
+
+    if lang == Lang::En {
+        format!(
+            "You are a visual prompt director for a multi-model AI discussion in Quorum.\n\
+             Topic: {topic}\n\
+             {prev_block}\n\
+             Discussion Transcript:\n{transcript}\n\n\
+             Output format:\n\
+             1. On the FIRST line, write `[[IMAGE_REASON: <short 1-sentence summary of what this image shows or what was adjusted based on the models' opinions>]]`\n\
+             2. Starting on the next line, output ONLY the final, rich, concrete image generation prompt in English (subject, composition, style, lighting, colors, mood, details, and exact text in quotes if requested).\n\
+             3. Do NOT output code fences, bullet commentary, or `[[STANCE:...]]` tags.",
+            topic = conv.topic.trim(),
+        )
+    } else {
+        format!(
+            "Du bist der visuelle Prompt-Regisseur einer Multi-Modell-KI-Diskussion in Quorum.\n\
+             Thema: {topic}\n\
+             {prev_block}\n\
+             Diskussionsverlauf:\n{transcript}\n\n\
+             Ausgabeformat:\n\
+             1. Schreibe in der ERSTEN Zeile: `[[IMAGE_REASON: <kurzer 1-Satz-Überblick auf Deutsch, was das Bild zeigt bzw. welche Anpassungen aus den Modell-Meinungen übernommen wurden>]]`\n\
+             2. Gib ab der nächsten Zeile AUSSCHLIESSLICH den fertigen, detailreichen Bildgenerierungs-Prompt auf Englisch aus (Motiv, Komposition, Stil, Licht, Farben, Stimmung, Details sowie exakte Beschriftungen in Anführungszeichen falls gewünscht).\n\
+             3. Keine Code-Fences, keine Erklärtexte und keine `[[STANCE:...]]`-Tags.",
             topic = conv.topic.trim(),
         )
     }
@@ -1552,5 +1708,45 @@ mod tests {
                 participant_index: 0,
             }
         );
+    }
+
+    #[test]
+    fn parses_image_reason_and_prompt() {
+        let raw = "[[IMAGE_REASON: Kontrast erhöht und wärmeres Licht ergänzt]]\nA cozy minimalist studio desk, warm sunset light, high contrast";
+        let (prompt, reason) = parse_image_prompt_response(raw);
+        assert_eq!(reason, "Kontrast erhöht und wärmeres Licht ergänzt");
+        assert_eq!(
+            prompt,
+            "A cozy minimalist studio desk, warm sunset light, high contrast"
+        );
+    }
+
+    #[test]
+    fn image_versioning_and_latest_skip_errors() {
+        let mut conv = sample_conv();
+        assert_eq!(conv.next_image_version(), 1);
+        assert!(conv.latest_image().is_none());
+
+        conv.images.push(ConversationImage {
+            id: "i1".to_owned(),
+            version: 1,
+            path: "/tmp/v1.png".to_owned(),
+            prompt: "initial prompt".to_owned(),
+            ..Default::default()
+        });
+        conv.images.push(ConversationImage {
+            id: "i2".to_owned(),
+            version: 2,
+            path: String::new(),
+            error: Some("engine error".to_owned()),
+            ..Default::default()
+        });
+
+        assert_eq!(conv.next_image_version(), 3);
+        assert_eq!(conv.latest_image().map(|i| i.version), Some(1));
+        let refine_prompt =
+            build_image_prompt_synthesis_prompt(&conv, conv.latest_image(), Lang::De);
+        assert!(refine_prompt.contains("v1"));
+        assert!(refine_prompt.contains("initial prompt"));
     }
 }

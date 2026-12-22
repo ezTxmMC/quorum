@@ -1,4 +1,7 @@
-use super::{participant_accent, render_stance_pill};
+use super::{
+    participant_accent, render_conversation_image_card, render_generating_image_card,
+    render_stance_pill,
+};
 use crate::app::{ConversationViewMode, QuorumApp};
 use crate::i18n::{Lang, tr};
 use crate::state::conversation::{
@@ -71,6 +74,25 @@ pub fn render_result_view(
                                 .gap(em(16.0))
                                 .when(!app.conv_ui.focus_reader, |col| {
                                     col.child(render_verdict_hero(&theme, lang, conv, res, is_live))
+                                })
+                                .when(conv.status == ConversationStatus::GeneratingImage, |col| {
+                                    col.child(render_generating_image_card(&theme, lang))
+                                })
+                                .when(!conv.images.is_empty(), |col| {
+                                    let latest_img_id =
+                                        conv.latest_image().map(|img| img.id.as_str());
+                                    let is_busy = conv.status.is_active();
+                                    col.children(conv.images.iter().rev().map(|img| {
+                                        let is_latest = latest_img_id == Some(img.id.as_str());
+                                        render_conversation_image_card(
+                                            app,
+                                            img,
+                                            is_latest,
+                                            is_busy,
+                                            "conv-res-img",
+                                            cx,
+                                        )
+                                    }))
                                 })
                                 .child(
                                     div()

@@ -1,7 +1,7 @@
 use super::{participant_accent, participant_color_rail};
 use crate::app::QuorumApp;
 use crate::i18n::{Lang, tr};
-use crate::state::catalog::provider_meta;
+use crate::state::catalog::{image_engines, provider_meta};
 use crate::state::conversation::{
     ConversationParticipant, ConversationSession, ConversationStyle, DurationPreset,
     MAX_PARTICIPANTS, MIN_PARTICIPANTS,
@@ -57,6 +57,8 @@ pub fn render_setup_view(
     let topic_empty = conv.topic.trim().is_empty();
     let can_start = !topic_empty && conv.participants.len() >= MIN_PARTICIPANTS;
     let synth_id = conv.synthesizer().map(|p| p.id.clone());
+    let available_engines = image_engines(&app.store.statuses);
+    let selected_engine = app.resolved_conversation_image_engine(conv);
     let examples = if lang == Lang::En {
         TOPIC_EXAMPLES_EN
     } else {
@@ -503,7 +505,180 @@ pub fn render_setup_view(
                                 })),
                         ),
                 )
-                // 4. Launch Footer
+                // 4. Optional Image Generation Card
+                .child(
+                    section_card(&theme)
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(em(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(8.0))
+                                        .child(section_eyebrow(
+                                            &theme,
+                                            tr(lang, "BILDGENERIERUNG (OPTIONAL)"),
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("conv-toggle-image-gen")
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(8.0))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.toggle_conversation_image_gen(cx);
+                                        }))
+                                        .child(toggle_pill_animated(
+                                            "conv-image-gen-pill",
+                                            &theme,
+                                            conv.image_gen_enabled,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(em(11.5))
+                                                .text_color(theme.text)
+                                                .child(tr(
+                                                    lang,
+                                                    "Bilder mit Modell-Meinung erstellen",
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .when(conv.image_gen_enabled, |card| {
+                            card.child(if available_engines.is_empty() {
+                                div()
+                                    .px(em(11.0))
+                                    .py(em(8.0))
+                                    .rounded(theme.radius_sm)
+                                    .border_1()
+                                    .border_color(with_alpha(theme.warn, 0.35))
+                                    .bg(theme.warn_soft)
+                                    .text_size(em(11.5))
+                                    .text_color(theme.warn)
+                                    .child(tr(
+                                        lang,
+                                        "Keine Bild-Engine gefunden. Installiere Codex, Antigravity oder ein Ollama-Bildmodell.",
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(em(10.0))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(em(8.0))
+                                            .children(available_engines.iter().enumerate().map(
+                                                |(idx, eng)| {
+                                                    let active = selected_engine.as_deref()
+                                                        == Some(eng.id.as_str());
+                                                    let eid = eng.id.clone();
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "conv-img-eng-{idx}"
+                                                        )))
+                                                        .px(em(10.0))
+                                                        .py(em(7.0))
+                                                        .rounded(theme.radius_sm)
+                                                        .border_1()
+                                                        .border_color(if active {
+                                                            with_alpha(theme.accent, 0.7)
+                                                        } else {
+                                                            theme.border
+                                                        })
+                                                        .bg(if active {
+                                                            theme.accent_soft
+                                                        } else {
+                                                            with_alpha(theme.base, 0.35)
+                                                        })
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(theme.hover))
+                                                        .on_click(cx.listener(
+                                                            move |this, _ev, _win, cx| {
+                                                                this.set_conversation_image_engine(
+                                                                    eid.clone(),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(em(6.0))
+                                                        .child(icon(
+                                                            "image",
+                                                            12.5,
+                                                            if active {
+                                                                theme.accent
+                                                            } else {
+                                                                theme.muted
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .text_size(em(11.5))
+                                                                .font_weight(if active {
+                                                                    FontWeight::SEMIBOLD
+                                                                } else {
+                                                                    FontWeight::MEDIUM
+                                                                })
+                                                                .text_color(theme.text)
+                                                                .child(SharedString::from(
+                                                                    eng.label.clone(),
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(em(10.0))
+                                                                .text_color(theme.subtle)
+                                                                .child(SharedString::from(
+                                                                    eng.via.clone(),
+                                                                )),
+                                                        )
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("conv-toggle-auto-img")
+                                            .flex()
+                                            .items_center()
+                                            .gap(em(8.0))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _ev, _win, cx| {
+                                                this.toggle_conversation_auto_image(cx);
+                                            }))
+                                            .child(toggle_pill_animated(
+                                                "conv-auto-img-pill",
+                                                &theme,
+                                                conv.auto_generate_image,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(em(11.5))
+                                                    .text_color(theme.muted)
+                                                    .child(tr(
+                                                        lang,
+                                                        "Nach Zusammenfassung automatisch erstes Bild erzeugen (danach können Modelle bewerten & anpassen)",
+                                                    )),
+                                            ),
+                                    )
+                                    .into_any_element()
+                            })
+                        }),
+                )
+                // 5. Launch Footer
                 .child(
                     div()
                         .w_full()

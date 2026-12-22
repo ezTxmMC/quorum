@@ -654,6 +654,7 @@ impl QuorumApp {
             picker_provider: initial_provider.clone(),
             editing_role_participant_id: None,
             expanded_thinking: HashSet::new(),
+            expanded_image_prompts: HashSet::new(),
             topic_input: conv_topic_input,
             interject_input: conv_interject_input,
             role_input: conv_role_input,

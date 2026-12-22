@@ -1,16 +1,17 @@
 use super::QuorumApp;
 use crate::i18n::Lang;
-use crate::state::catalog::apply_mode_patch;
+use crate::state::catalog::{apply_mode_patch, image_engines};
 use crate::state::conversation::{
-    ConversationParticipant, ConversationResult, ConversationSession, ConversationStatus,
-    ConversationStyle, ConversationTurn, DurationPreset, MAX_PARTICIPANTS, MIN_PARTICIPANTS,
-    NextConversationStep, ParticipantStance, build_synthesis_prompt, build_turn_prompt,
+    ConversationImage, ConversationParticipant, ConversationResult, ConversationSession,
+    ConversationStatus, ConversationStyle, ConversationTurn, DurationPreset, MAX_PARTICIPANTS,
+    MIN_PARTICIPANTS, NextConversationStep, ParticipantStance,
+    build_image_prompt_synthesis_prompt, build_synthesis_prompt, build_turn_prompt,
     conversation_title_from_topic, default_participants, evaluate_consensus,
-    next_conversation_step, next_participant_color, parse_turn_response, slugify_filename,
-    strip_live_markers,
+    next_conversation_step, next_participant_color, parse_image_prompt_response,
+    parse_turn_response, slugify_filename, strip_live_markers,
 };
 use crate::state::models::ProviderOptions;
-use crate::state::store::{Route, ToastTone, now_ms};
+use crate::state::store::{Route, ToastTone, encode_file_as_inline_attachment, now_ms};
 use crate::ui::text_input::TextInput;
 use gpui::{ClipboardItem, Context, Entity, Focusable, ScrollHandle, Window};
 use serde_json::{Value, json};
@@ -38,6 +39,7 @@ pub struct ConversationUiState {
     pub picker_provider: String,
     pub editing_role_participant_id: Option<String>,
     pub expanded_thinking: HashSet<String>,
+    pub expanded_image_prompts: HashSet<String>,
     pub topic_input: Entity<TextInput>,
     pub interject_input: Entity<TextInput>,
     pub role_input: Entity<TextInput>,
@@ -47,10 +49,28 @@ pub struct ConversationUiState {
     pub last_timer_tick: Instant,
 }
 
+#[derive(Clone, Debug)]
+pub enum ConversationRunKind {
+    Turn,
+    Synthesis,
+    ImagePrompt {
+        reference_previous: bool,
+    },
+    ImageGen {
+        version: u32,
+        engine_id: String,
+        prompt: String,
+        reason: String,
+        generated_path: Option<String>,
+        generated_engine: Option<String>,
+    },
+}
+
 pub struct ActiveConversationRun {
     pub conversation_id: String,
     pub turn_id: String,
     pub is_synthesis: bool,
+    pub kind: ConversationRunKind,
     pub consensus_reached: bool,
     pub reason: String,
     pub started_at: Instant,
@@ -269,6 +289,56 @@ impl QuorumApp {
             self.store.mark_conversations_dirty();
             cx.notify();
         }
+    }
+
+    pub fn resolved_conversation_image_engine(&self, conv: &ConversationSession) -> Option<String> {
+        let engines = image_engines(&self.store.statuses);
+        if let Some(ref selected) = conv.image_engine
+            && engines.iter().any(|e| &e.id == selected)
+        {
+            return Some(selected.clone());
+        }
+        engines.first().map(|e| e.id.clone())
+    }
+
+    pub fn toggle_conversation_image_gen(&mut self, cx: &mut Context<Self>) {
+        let engines = image_engines(&self.store.statuses);
+        let default_engine = engines.first().map(|e| e.id.clone());
+        if let Some(conv) = self.store.active_conversation_mut() {
+            conv.image_gen_enabled = !conv.image_gen_enabled;
+            if conv.image_gen_enabled && conv.image_engine.is_none() {
+                conv.image_engine = default_engine;
+            }
+            conv.updated_at = now_ms();
+            self.store.mark_conversations_dirty();
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_conversation_auto_image(&mut self, cx: &mut Context<Self>) {
+        if let Some(conv) = self.store.active_conversation_mut() {
+            conv.auto_generate_image = !conv.auto_generate_image;
+            conv.updated_at = now_ms();
+            self.store.mark_conversations_dirty();
+            cx.notify();
+        }
+    }
+
+    pub fn set_conversation_image_engine(&mut self, engine_id: String, cx: &mut Context<Self>) {
+        if let Some(conv) = self.store.active_conversation_mut() {
+            conv.image_engine = Some(engine_id);
+            conv.image_gen_enabled = true;
+            conv.updated_at = now_ms();
+            self.store.mark_conversations_dirty();
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_conversation_image_prompt(&mut self, img_id: String, cx: &mut Context<Self>) {
+        if !self.conv_ui.expanded_image_prompts.remove(&img_id) {
+            self.conv_ui.expanded_image_prompts.insert(img_id);
+        }
+        cx.notify();
     }
 
     pub fn open_conversation_model_picker(
@@ -621,7 +691,10 @@ impl QuorumApp {
             self.store
                 .conversation(&conv_id)
                 .map_or((false, false), |conv| {
-                    let synth_active = conv.status == ConversationStatus::Synthesizing;
+                    let synth_active = matches!(
+                        conv.status,
+                        ConversationStatus::Synthesizing | ConversationStatus::GeneratingImage
+                    );
                     let waiting_empty_turn = conv.status == ConversationStatus::Running
                         && conv.turns.last().is_some_and(|t| {
                             !t.is_moderator() && t.text.trim().is_empty() && t.error.is_none()
@@ -700,6 +773,7 @@ impl QuorumApp {
                     | ConversationStatus::Completed
                     | ConversationStatus::Error
                     | ConversationStatus::Synthesizing
+                    | ConversationStatus::GeneratingImage
             )
         };
 
@@ -795,7 +869,7 @@ impl QuorumApp {
         participant_index: usize,
         cx: &mut Context<Self>,
     ) {
-        let (participant, prompt, cwd, opts) = {
+        let (participant, prompt, cwd, opts, latest_image_path) = {
             let Some(conv) = self.store.conversation(conv_id) else {
                 return;
             };
@@ -809,7 +883,11 @@ impl QuorumApp {
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
             let opts = self.build_conversation_provider_options(conv, &p);
-            (p, prompt, cwd, opts)
+            let latest_img = conv
+                .latest_image()
+                .map(|img| img.path.clone())
+                .filter(|path| std::path::Path::new(path).exists());
+            (p, prompt, cwd, opts, latest_img)
         };
 
         let turn_id = Uuid::new_v4().to_string();
@@ -840,6 +918,7 @@ impl QuorumApp {
                 conversation_id: conv_id.to_owned(),
                 turn_id,
                 is_synthesis: false,
+                kind: ConversationRunKind::Turn,
                 consensus_reached: false,
                 reason: String::new(),
                 started_at: Instant::now(),
@@ -851,13 +930,22 @@ impl QuorumApp {
             },
         );
 
-        let req = json!({
+        let mut req = json!({
             "runId": run_id,
             "provider": participant.provider,
             "cwd": cwd,
             "prompt": prompt,
             "options": opts,
         });
+        if let Some(img_path) = latest_image_path {
+            req["images"] = json!([img_path]);
+            if participant.provider == "ollama"
+                && let Some(encoded) = encode_file_as_inline_attachment(&img_path)
+                && let Ok(val) = serde_json::to_value(vec![encoded])
+            {
+                req["attachments"] = val;
+            }
+        }
         let run_id_err = run_id.clone();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
@@ -933,6 +1021,7 @@ impl QuorumApp {
                 conversation_id: conv_id.to_owned(),
                 turn_id: "synthesis".to_owned(),
                 is_synthesis: true,
+                kind: ConversationRunKind::Synthesis,
                 consensus_reached,
                 reason,
                 started_at: Instant::now(),
@@ -963,6 +1052,301 @@ impl QuorumApp {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn generate_conversation_image(
+        &mut self,
+        reference_previous: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conv_id) = self.store.active_conversation_id.clone() else {
+            return;
+        };
+        self.generate_conversation_image_for_id(&conv_id, reference_previous, cx);
+    }
+
+    fn generate_conversation_image_for_id(
+        &mut self,
+        conv_id: &str,
+        reference_previous: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang;
+        let engine_opt = self
+            .store
+            .conversation(conv_id)
+            .and_then(|c| self.resolved_conversation_image_engine(c));
+        let Some(engine_id) = engine_opt else {
+            self.set_toast_tone(
+                if lang == Lang::En {
+                    "No image generation engine installed (Codex, Antigravity, or Ollama image model)."
+                } else {
+                    "Keine Bildgenerierungs-Engine installiert (Codex, Antigravity oder Ollama-Bildmodell)."
+                },
+                ToastTone::Warn,
+                cx,
+            );
+            return;
+        };
+
+        self.cancel_runs_for_conversation(conv_id, cx);
+
+        let (synthesizer, prompt, cwd, opts) = {
+            let Some(conv) = self.store.conversation(conv_id) else {
+                return;
+            };
+            if conv.topic.trim().is_empty() && conv.turns.is_empty() {
+                self.set_toast_tone(
+                    if lang == Lang::En {
+                        "Please enter a topic or start the discussion first."
+                    } else {
+                        "Bitte zuerst ein Thema eingeben oder die Diskussion starten."
+                    },
+                    ToastTone::Warn,
+                    cx,
+                );
+                return;
+            }
+            let Some(synth) = conv.synthesizer().cloned() else {
+                return;
+            };
+            let prev = reference_previous.then(|| conv.latest_image()).flatten();
+            let prompt = build_image_prompt_synthesis_prompt(conv, prev, lang);
+            let cwd = conv
+                .cwd
+                .clone()
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+            let mut opts = self.build_conversation_provider_options(conv, &synth);
+            opts.chat_mode = Some("text".to_owned());
+            opts.extra.insert("maxTurns".to_owned(), json!(1));
+            (synth, prompt, cwd, opts)
+        };
+
+        if let Some(conv) = self.store.conversation_mut(conv_id) {
+            if conv.turns.last().is_some_and(|t| {
+                !t.is_moderator() && t.text.trim().is_empty() && t.error.is_none()
+            }) {
+                conv.turns.pop();
+            }
+            conv.image_gen_enabled = true;
+            if conv.image_engine.is_none() {
+                conv.image_engine = Some(engine_id);
+            }
+            conv.status = ConversationStatus::GeneratingImage;
+            conv.active_participant_index = None;
+            conv.last_error = None;
+            conv.updated_at = now_ms();
+        }
+        self.store.mark_conversations_dirty();
+
+        let run_id = format!("conv-img-prompt-{}", Uuid::new_v4());
+        self.conversation_runs.insert(
+            run_id.clone(),
+            ActiveConversationRun {
+                conversation_id: conv_id.to_owned(),
+                turn_id: "image-prompt".to_owned(),
+                is_synthesis: false,
+                kind: ConversationRunKind::ImagePrompt { reference_previous },
+                consensus_reached: false,
+                reason: String::new(),
+                started_at: Instant::now(),
+                raw_text: String::new(),
+                thinking: String::new(),
+                input_tokens: 0,
+                output_tokens: 0,
+                error: None,
+            },
+        );
+
+        let req = json!({
+            "runId": run_id,
+            "provider": synthesizer.provider,
+            "cwd": cwd,
+            "prompt": prompt,
+            "options": opts,
+        });
+        let run_id_err = run_id.clone();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = backend.call_async("hub:run", &[req]).await;
+            if let Err(err) = res {
+                let _ = this.update(cx, |app, cx| {
+                    app.finish_conversation_run(&run_id_err, false, Some(err), cx);
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn spawn_conversation_image_gen(
+        &mut self,
+        conv_id: &str,
+        prompt: String,
+        reason: String,
+        reference_previous: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let engines = image_engines(&self.store.statuses);
+        let Some((engine_id, engine_provider, cwd, version, prev_path)) =
+            self.store.conversation(conv_id).and_then(|conv| {
+                let eid = self.resolved_conversation_image_engine(conv)?;
+                let eng = engines.iter().find(|e| e.id == eid)?;
+                let cwd = conv
+                    .cwd
+                    .clone()
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or_else(|| self.store.data.settings.default_cwd.clone());
+                let prev = reference_previous
+                    .then(|| conv.latest_image().map(|i| i.path.clone()))
+                    .flatten()
+                    .filter(|p| std::path::Path::new(p).exists());
+                Some((
+                    eng.id.clone(),
+                    eng.provider.clone(),
+                    cwd,
+                    conv.next_image_version(),
+                    prev,
+                ))
+            })
+        else {
+            if let Some(conv) = self.store.conversation_mut(conv_id) {
+                conv.status = if conv.result.is_some() {
+                    ConversationStatus::Completed
+                } else {
+                    ConversationStatus::Paused
+                };
+                conv.updated_at = now_ms();
+            }
+            self.store.mark_conversations_dirty();
+            self.set_toast_tone(
+                if self.lang == Lang::En {
+                    "No image generation engine available."
+                } else {
+                    "Keine Bildgenerierungs-Engine verfügbar."
+                },
+                ToastTone::Warn,
+                cx,
+            );
+            cx.notify();
+            return;
+        };
+
+        let mut opts = self
+            .store
+            .data
+            .settings
+            .provider_defaults
+            .get(&engine_provider)
+            .cloned()
+            .unwrap_or_default();
+        opts.chat_mode = Some("image".to_owned());
+        opts.image_gen = Some(engine_id.clone());
+        opts.model = None;
+        opts.ephemeral = Some(true);
+
+        let run_id = format!("conv-img-gen-{}", Uuid::new_v4());
+        self.conversation_runs.insert(
+            run_id.clone(),
+            ActiveConversationRun {
+                conversation_id: conv_id.to_owned(),
+                turn_id: format!("image-v{version}"),
+                is_synthesis: false,
+                kind: ConversationRunKind::ImageGen {
+                    version,
+                    engine_id: engine_id.clone(),
+                    prompt: prompt.clone(),
+                    reason,
+                    generated_path: None,
+                    generated_engine: None,
+                },
+                consensus_reached: false,
+                reason: String::new(),
+                started_at: Instant::now(),
+                raw_text: String::new(),
+                thinking: String::new(),
+                input_tokens: 0,
+                output_tokens: 0,
+                error: None,
+            },
+        );
+
+        let mut req = json!({
+            "runId": run_id,
+            "provider": engine_provider,
+            "cwd": cwd,
+            "prompt": prompt,
+            "options": opts,
+            "imageGen": engine_id,
+        });
+        if let Some(prev) = prev_path {
+            req["images"] = json!([prev.clone()]);
+            if engine_provider == "ollama"
+                && let Some(encoded) = encode_file_as_inline_attachment(&prev)
+                && let Ok(val) = serde_json::to_value(vec![encoded])
+            {
+                req["attachments"] = val;
+            }
+        }
+
+        let run_id_err = run_id.clone();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = backend.call_async("hub:run", &[req]).await;
+            if let Err(err) = res {
+                let _ = this.update(cx, |app, cx| {
+                    app.finish_conversation_run(&run_id_err, false, Some(err), cx);
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn request_model_opinions_on_image(&mut self, cx: &mut Context<Self>) {
+        let Some(conv_id) = self.store.active_conversation_id.clone() else {
+            return;
+        };
+        let lang = self.lang;
+        let version = {
+            let Some(conv) = self.store.conversation(&conv_id) else {
+                return;
+            };
+            let Some(img) = conv.latest_image() else {
+                self.set_toast_tone(
+                    if lang == Lang::En {
+                        "Generate an image first before asking for opinions."
+                    } else {
+                        "Erstelle zuerst ein Bild, bevor du Meinungen einholst."
+                    },
+                    ToastTone::Info,
+                    cx,
+                );
+                return;
+            };
+            img.version
+        };
+
+        let prompt_text = if lang == Lang::En {
+            format!(
+                "Please evaluate the generated image (v{version}). Share your honest opinion: what works well, what looks off or could be stronger, and list concrete visual adjustments we should make in v{}.",
+                version + 1
+            )
+        } else {
+            format!(
+                "Bitte bewertet das erstellte Bild (v{version}). Teilt eure ehrliche Meinung: Was funktioniert gut, was wirkt noch nicht stimmig und welche konkreten Anpassungen sollten wir für v{} vornehmen?",
+                version + 1
+            )
+        };
+
+        self.conv_ui.interject_input.update(cx, |input, cx| {
+            input.set_text(prompt_text, cx);
+        });
+        if self.conv_ui.view_mode != ConversationViewMode::Split {
+            self.conv_ui.view_mode = ConversationViewMode::Transcript;
+        }
+        self.interject_conversation(cx);
     }
 
     pub(super) fn handle_conversation_event(
@@ -1005,6 +1389,20 @@ impl QuorumApp {
                     run.output_tokens = run.output_tokens.max(out);
                 }
             }
+            "image" => {
+                if let Some(path) = event["path"].as_str()
+                    && !path.trim().is_empty()
+                    && let ConversationRunKind::ImageGen {
+                        ref mut generated_path,
+                        ref mut generated_engine,
+                        ..
+                    } = run.kind
+                {
+                    *generated_path = Some(path.to_owned());
+                    *generated_engine = event["engine"].as_str().map(ToOwned::to_owned);
+                }
+                return true;
+            }
             "notice" => {
                 if event["level"].as_str() == Some("error")
                     && let Some(msg) = event["text"].as_str()
@@ -1024,6 +1422,12 @@ impl QuorumApp {
         let conv_id = run.conversation_id.clone();
         let turn_id = run.turn_id.clone();
         let is_synthesis = run.is_synthesis;
+        if matches!(
+            run.kind,
+            ConversationRunKind::ImagePrompt { .. } | ConversationRunKind::ImageGen { .. }
+        ) {
+            return true;
+        }
         let live_text = if is_synthesis {
             run.raw_text.clone()
         } else {
@@ -1060,53 +1464,200 @@ impl QuorumApp {
         let duration_ms = run.started_at.elapsed().as_millis() as u64;
         let final_err = err.or(run.error);
 
-        if run.is_synthesis {
-            let clean_md = parse_turn_response(&run.raw_text).clean_text;
-            let failed = !ok && clean_md.trim().is_empty();
-            if let Some(conv) = self.store.conversation_mut(&run.conversation_id) {
-                if failed {
-                    conv.status = ConversationStatus::Error;
-                    conv.last_error = final_err.clone().or_else(|| {
-                        Some(if self.lang == Lang::En {
-                            "Synthesis produced no output.".to_owned()
-                        } else {
-                            "Ergebnis-Synthese lieferte keine Ausgabe.".to_owned()
-                        })
-                    });
+        match run.kind {
+            ConversationRunKind::ImagePrompt { reference_previous } => {
+                let (parsed_prompt, parsed_reason) = parse_image_prompt_response(&run.raw_text);
+                let final_prompt = if parsed_prompt.trim().is_empty() {
+                    self.store
+                        .conversation(&run.conversation_id)
+                        .map_or_default(|c| c.topic.trim().to_owned())
                 } else {
-                    if let Some(ref mut res) = conv.result {
-                        res.markdown = clean_md;
-                        res.consensus_reached = run.consensus_reached;
-                        res.reason = run.reason;
-                        res.generated_at = now_ms();
-                        res.duration_ms = duration_ms;
-                        res.input_tokens = run.input_tokens;
-                        res.output_tokens = run.output_tokens;
+                    parsed_prompt
+                };
+                if final_prompt.trim().is_empty() {
+                    if let Some(conv) = self.store.conversation_mut(&run.conversation_id) {
+                        conv.status = if conv.result.is_some() {
+                            ConversationStatus::Completed
+                        } else {
+                            ConversationStatus::Paused
+                        };
+                        conv.last_error = final_err.clone();
+                        conv.updated_at = now_ms();
                     }
-                    conv.status = ConversationStatus::Completed;
-                    conv.last_error = None;
+                    self.store.mark_conversations_dirty();
+                    self.set_toast_tone(
+                        if self.lang == Lang::En {
+                            "Could not create image prompt."
+                        } else {
+                            "Bild-Prompt konnte nicht erstellt werden."
+                        },
+                        ToastTone::Bad,
+                        cx,
+                    );
+                    cx.notify();
+                    return;
                 }
-                conv.active_participant_index = None;
-                conv.updated_at = now_ms();
-            }
-            self.store.mark_conversations_dirty();
-            if failed {
-                if let Some(msg) = final_err {
-                    self.set_toast_tone(msg, ToastTone::Bad, cx);
-                }
-            } else {
-                self.set_toast_tone(
-                    if self.lang == Lang::En {
-                        "Markdown result ready."
+                let reason = if parsed_reason.trim().is_empty() {
+                    if reference_previous {
+                        if self.lang == Lang::En {
+                            "Adjusted based on model opinions".to_owned()
+                        } else {
+                            "Angepasst anhand der Modell-Meinungen".to_owned()
+                        }
+                    } else if self.lang == Lang::En {
+                        "Initial image from discussion".to_owned()
                     } else {
-                        "Markdown-Ergebnis fertiggestellt."
-                    },
-                    ToastTone::Ok,
+                        "Erstes Bild aus der Diskussion".to_owned()
+                    }
+                } else {
+                    parsed_reason
+                };
+                self.spawn_conversation_image_gen(
+                    &run.conversation_id,
+                    final_prompt,
+                    reason,
+                    reference_previous,
                     cx,
                 );
+                return;
             }
-            cx.notify();
-            return;
+            ConversationRunKind::ImageGen {
+                version,
+                engine_id,
+                prompt,
+                reason,
+                generated_path,
+                generated_engine,
+            } => {
+                let engine_used = generated_engine.unwrap_or(engine_id);
+                let failed = generated_path.is_none();
+                let err_msg = if failed {
+                    final_err.clone().or_else(|| {
+                        let fallback_txt = run.raw_text.trim();
+                        if !fallback_txt.is_empty() {
+                            Some(fallback_txt.to_owned())
+                        } else {
+                            Some(if self.lang == Lang::En {
+                                "Image engine returned no image.".to_owned()
+                            } else {
+                                "Bild-Engine hat kein Bild zurückgegeben.".to_owned()
+                            })
+                        }
+                    })
+                } else {
+                    None
+                };
+
+                if let Some(conv) = self.store.conversation_mut(&run.conversation_id) {
+                    let after_turn_count = conv.turns.len();
+                    conv.images.push(ConversationImage {
+                        id: Uuid::new_v4().to_string(),
+                        version,
+                        path: generated_path.unwrap_or_default(),
+                        engine: engine_used,
+                        prompt,
+                        reason,
+                        after_turn_count,
+                        created_at: now_ms(),
+                        duration_ms,
+                        error: err_msg.clone(),
+                    });
+                    conv.status = if conv.result.is_some() {
+                        ConversationStatus::Completed
+                    } else {
+                        ConversationStatus::Paused
+                    };
+                    if let Some(ref msg) = err_msg {
+                        conv.last_error = Some(msg.clone());
+                    } else {
+                        conv.last_error = None;
+                    }
+                    conv.active_participant_index = None;
+                    conv.updated_at = now_ms();
+                }
+                self.store.mark_conversations_dirty();
+                if self.store.active_conversation_id.as_deref() == Some(run.conversation_id.as_str())
+                {
+                    self.conv_ui.stream_scroll.scroll_to_bottom();
+                }
+                if let Some(msg) = err_msg {
+                    self.set_toast_tone(msg, ToastTone::Bad, cx);
+                } else {
+                    self.set_toast_tone(
+                        if self.lang == Lang::En {
+                            format!("Image v{version} generated.")
+                        } else {
+                            format!("Bild v{version} erstellt.")
+                        },
+                        ToastTone::Ok,
+                        cx,
+                    );
+                }
+                cx.notify();
+                return;
+            }
+            ConversationRunKind::Synthesis => {
+                let clean_md = parse_turn_response(&run.raw_text).clean_text;
+                let failed = !ok && clean_md.trim().is_empty();
+                let mut should_auto_image = false;
+                if let Some(conv) = self.store.conversation_mut(&run.conversation_id) {
+                    if failed {
+                        conv.status = ConversationStatus::Error;
+                        conv.last_error = final_err.clone().or_else(|| {
+                            Some(if self.lang == Lang::En {
+                                "Synthesis produced no output.".to_owned()
+                            } else {
+                                "Ergebnis-Synthese lieferte keine Ausgabe.".to_owned()
+                            })
+                        });
+                    } else {
+                        if let Some(ref mut res) = conv.result {
+                            res.markdown = clean_md;
+                            res.consensus_reached = run.consensus_reached;
+                            res.reason = run.reason;
+                            res.generated_at = now_ms();
+                            res.duration_ms = duration_ms;
+                            res.input_tokens = run.input_tokens;
+                            res.output_tokens = run.output_tokens;
+                        }
+                        conv.status = ConversationStatus::Completed;
+                        conv.last_error = None;
+                        should_auto_image = conv.image_gen_enabled
+                            && conv.auto_generate_image
+                            && conv.images.is_empty();
+                    }
+                    conv.active_participant_index = None;
+                    conv.updated_at = now_ms();
+                }
+                self.store.mark_conversations_dirty();
+                if failed {
+                    if let Some(msg) = final_err {
+                        self.set_toast_tone(msg, ToastTone::Bad, cx);
+                    }
+                } else if should_auto_image
+                    && self
+                        .store
+                        .conversation(&run.conversation_id)
+                        .and_then(|c| self.resolved_conversation_image_engine(c))
+                        .is_some()
+                {
+                    self.generate_conversation_image_for_id(&run.conversation_id, false, cx);
+                    return;
+                } else {
+                    self.set_toast_tone(
+                        if self.lang == Lang::En {
+                            "Markdown result ready."
+                        } else {
+                            "Markdown-Ergebnis fertiggestellt."
+                        },
+                        ToastTone::Ok,
+                        cx,
+                    );
+                }
+                cx.notify();
+                return;
+            }
+            ConversationRunKind::Turn => {}
         }
 
         let parsed = parse_turn_response(&run.raw_text);

@@ -1804,7 +1804,8 @@ fn render_conversation_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                     let del_id = conv.id.clone();
                     let status_ico: AnyElement = match conv.status {
                         crate::state::conversation::ConversationStatus::Running
-                        | crate::state::conversation::ConversationStatus::Synthesizing => {
+                        | crate::state::conversation::ConversationStatus::Synthesizing
+                        | crate::state::conversation::ConversationStatus::GeneratingImage => {
                             spinning_icon(
                                 SharedString::from(format!("sb-conv-spin-{}", conv.id)),
                                 "loader-circle",

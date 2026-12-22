@@ -588,6 +588,24 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Pro" => "Pro",
         "Kontra" => "Con",
         "Übernehmen" => "Apply",
+        "BILDGENERIERUNG (OPTIONAL)" => "IMAGE GENERATION (OPTIONAL)",
+        "Bilder mit Modell-Meinung erstellen" => "Create images with model feedback",
+        "Keine Bild-Engine gefunden. Installiere Codex, Antigravity oder ein Ollama-Bildmodell." => {
+            "No image engine found. Install Codex, Antigravity, or an Ollama image model."
+        }
+        "Nach Zusammenfassung automatisch erstes Bild erzeugen (danach können Modelle bewerten & anpassen)" => {
+            "Automatically generate initial image after synthesis (models can critique & refine afterwards)"
+        }
+        "Bild erstellen" => "Generate image",
+        "Bild anpassen" => "Refine image",
+        "Neues Bild" => "New image",
+        "Bild wird erstellt …" => "Generating image …",
+        "Modell-Meinungen und Anpassungen werden in einen Bild-Prompt umgesetzt." => {
+            "Translating model opinions and adjustments into an image prompt."
+        }
+        "Meinungen einholen" => "Get model opinions",
+        "Nach Meinungen anpassen" => "Refine from opinions",
+        "Prompt" => "Prompt",
         _ => key,
     }
 }
