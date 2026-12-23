@@ -10,6 +10,7 @@ use crate::ui::file_links::{
     parse_file_uri, parse_link_target, resolve_file_path,
 };
 use crate::ui::icons::icon;
+use crate::ui::selectable_text::wrap_selectable_text;
 use crate::ui::motion::{pulsing_text, smooth_scroll_y, spinning_icon};
 use crate::ui::primitives::{badge, build_tooltip_view};
 use gpui::{
@@ -1358,6 +1359,8 @@ fn render_inline_sized(
     if !font_overrides.is_empty() {
         styled = styled.with_font_family_overrides(font_overrides);
     }
+    let text_layout = styled.layout().clone();
+    let sel_id = elem_id.clone();
 
     let content = if inline.links.is_empty() {
         styled.into_any_element()
@@ -1419,7 +1422,13 @@ fn render_inline_sized(
         .text_size(em(font_size_em))
         .line_height(em(line_height_em))
         .text_color(base_color)
-        .child(content)
+        .child(wrap_selectable_text(
+            sel_id,
+            inline.text.clone(),
+            text_layout,
+            content,
+            with_alpha(theme.accent, 0.30),
+        ))
         .into_any_element()
 }
 
@@ -1499,10 +1508,12 @@ fn render_code_block(
         })
         .collect();
 
-    let mut styled_code = StyledText::new(display_code);
+    let mut styled_code = StyledText::new(display_code.clone());
     if !highlights.is_empty() {
         styled_code = styled_code.with_highlights(highlights);
     }
+    let code_layout = styled_code.layout().clone();
+    let code_sel_id = SharedString::from(format!("code-sel-{block_uid}-{idx}"));
 
     let copy_key_click = copy_key.clone();
     let fold_key_header = collapse_key.clone();
@@ -1638,7 +1649,13 @@ fn render_code_block(
                 .text_size(em(code_size))
                 .line_height(em(code_lh))
                 .text_color(theme.text)
-                .child(styled_code)
+                .child(wrap_selectable_text(
+                    code_sel_id,
+                    display_code,
+                    code_layout,
+                    styled_code.into_any_element(),
+                    with_alpha(theme.accent, 0.30),
+                ))
         })
         .when(collapsed, |d| {
             let expand_text = if lang == Lang::En {

@@ -377,6 +377,7 @@ impl TextInput {
             cx.notify();
             return;
         }
+        crate::ui::selectable_text::clear_selection();
         let idx = self.value_index_from_position(event.position);
         if event.click_count >= 3 {
             if self.multiline {

@@ -2165,6 +2165,14 @@ impl QuorumApp {
                     self.focus_composer(window, cx);
                 }
             }
+            "c" if plain_primary => {
+                if !self.terminal_focus.is_focused(window)
+                    && let Some(selected) = crate::ui::selectable_text::active_selected_text()
+                {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+                    cx.stop_propagation();
+                }
+            }
             "c" if primary && mods.shift && !mods.alt => {
                 if !self.terminal_focus.is_focused(window) && self.store.route == Route::Chat {
                     self.copy_last_assistant_reply(cx);
