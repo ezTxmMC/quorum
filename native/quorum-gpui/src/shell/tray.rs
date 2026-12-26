@@ -1,10 +1,13 @@
 use crate::app::QuorumApp;
-use crate::i18n::{Lang, tr};
+use crate::i18n::Lang;
+#[cfg(not(target_os = "linux"))]
+use crate::i18n::tr;
 use crate::shell::{
     frame::CLIENT_INSET, launch::LaunchOptions, single_instance::SingleInstanceGuard, window_state,
 };
 use crate::state::queue::{EventReceiver, EventSender};
 use crate::theme::rem_size_for_scale;
+#[cfg(not(target_os = "linux"))]
 use crate::ui::brand::rasterize_quorum_icon_rgba;
 #[cfg(target_os = "macos")]
 use gpui::ActivationPolicy;
@@ -14,18 +17,24 @@ use gpui::{
 };
 #[cfg(target_os = "linux")]
 use std::time::Duration;
+#[cfg(not(target_os = "linux"))]
 use tray_icon::{
     Icon as TrayIconImage, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
 use tray_icon::{MouseButton, MouseButtonState};
 
 const TRAY_ID: &str = "de.eztxm.quorum";
+#[cfg(not(target_os = "linux"))]
 const TRAY_ICON_SIZE: u32 = 64;
+#[cfg(not(target_os = "linux"))]
 const MENU_ID_OPEN: &str = "quorum.tray.open";
+#[cfg(not(target_os = "linux"))]
 const MENU_ID_HIDE: &str = "quorum.tray.hide";
+#[cfg(not(target_os = "linux"))]
 const MENU_ID_NEW_CHAT: &str = "quorum.tray.new_chat";
+#[cfg(not(target_os = "linux"))]
 const MENU_ID_QUIT: &str = "quorum.tray.quit";
 #[cfg(target_os = "linux")]
 const LINUX_TRAY_BOOT_GRACE: Duration = Duration::from_millis(1500);
@@ -40,6 +49,32 @@ pub enum TrayCommand {
     SecondLaunch(LaunchOptions),
 }
 
+#[cfg(target_os = "linux")]
+struct TrayHandle {
+    inner: crate::shell::tray_linux::LinuxTrayHandle,
+}
+
+#[cfg(target_os = "linux")]
+impl TrayHandle {
+    fn create(
+        lang: Lang,
+        window_open: bool,
+        active_runs: usize,
+        tx: EventSender<TrayCommand>,
+    ) -> Result<Self, String> {
+        let tooltip = format_tray_tooltip(lang, active_runs);
+        let inner =
+            crate::shell::tray_linux::LinuxTrayHandle::create(lang, window_open, tooltip, tx)?;
+        Ok(Self { inner })
+    }
+
+    fn sync(&mut self, lang: Lang, window_open: bool, active_runs: usize) {
+        let next_tooltip = format_tray_tooltip(lang, active_runs);
+        self.inner.sync(lang, window_open, next_tooltip);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 struct TrayHandle {
     icon: TrayIcon,
     lang: Lang,
@@ -47,6 +82,7 @@ struct TrayHandle {
     tooltip: String,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl TrayHandle {
     fn create(
         lang: Lang,
@@ -69,10 +105,6 @@ impl TrayHandle {
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(cfg!(target_os = "macos"))
             .with_menu_on_right_click(true);
-
-        // macOS renders `title` as text next to the menu bar icon; only Linux SNI uses it as title metadata.
-        #[cfg(target_os = "linux")]
-        let builder = builder.with_title("Quorum");
 
         let icon = builder
             .build()
@@ -107,6 +139,8 @@ pub struct AppShellState {
     main_window: Option<WindowHandle<QuorumApp>>,
     window_opening: bool,
     tray: Option<TrayHandle>,
+    tray_init_failed: bool,
+    last_quit_mode_explicit: Option<bool>,
     tray_tx: EventSender<TrayCommand>,
     tray_host_available: bool,
     tray_host_checked: bool,
@@ -138,6 +172,8 @@ pub fn install_shell_runtime(
         main_window: None,
         window_opening: false,
         tray: None,
+        tray_init_failed: false,
+        last_quit_mode_explicit: None,
         tray_tx,
         tray_host_available: true,
         tray_host_checked: !cfg!(target_os = "linux"),
@@ -256,7 +292,7 @@ pub fn sync_tray_state_with(
         return;
     }
 
-    let (keep_alive, mac_accessory) = {
+    let (quit_mode_update, mac_accessory) = {
         let state = cx.global_mut::<AppShellState>();
         if state.quitting {
             return;
@@ -264,13 +300,20 @@ pub fn sync_tray_state_with(
         let want_tray = state.forced_tray_session || tray_enabled;
         let window_open = state.main_window.is_some();
 
-        if want_tray && state.tray.is_none() {
+        if should_attempt_tray_create(want_tray, state.tray.is_some(), state.tray_init_failed) {
             match TrayHandle::create(lang, window_open, active_runs, state.tray_tx.clone()) {
-                Ok(handle) => state.tray = Some(handle),
-                Err(err) => eprintln!("Quorum tray init skipped: {err}"),
+                Ok(handle) => {
+                    state.tray = Some(handle);
+                    state.tray_init_failed = false;
+                }
+                Err(err) => {
+                    state.tray_init_failed = true;
+                    eprintln!("Quorum tray init skipped: {err}");
+                }
             }
-        } else if !want_tray && state.tray.is_some() {
+        } else if !want_tray {
             state.tray = None;
+            state.tray_init_failed = false;
         }
 
         if let Some(tray) = state.tray.as_mut() {
@@ -282,16 +325,24 @@ pub fn sync_tray_state_with(
             state.tray_host_available,
             close_to_tray,
         );
+        let quit_mode_update = if state.last_quit_mode_explicit == Some(keep_alive) {
+            None
+        } else {
+            state.last_quit_mode_explicit = Some(keep_alive);
+            Some(keep_alive)
+        };
         let mac_accessory =
             state.main_window.is_none() && !state.window_opening && state.tray.is_some();
-        (keep_alive, mac_accessory)
+        (quit_mode_update, mac_accessory)
     };
 
-    cx.set_quit_mode(if keep_alive {
-        QuitMode::Explicit
-    } else {
-        QuitMode::Default
-    });
+    if let Some(keep_alive) = quit_mode_update {
+        cx.set_quit_mode(if keep_alive {
+            QuitMode::Explicit
+        } else {
+            QuitMode::Default
+        });
+    }
 
     #[cfg(target_os = "macos")]
     if mac_accessory {
@@ -606,12 +657,16 @@ fn probe_tray_host_async(cx: &mut App, started_in_tray: bool) {
             }
             let available = cx
                 .background_executor()
-                .spawn(async { is_linux_tray_host_available() })
+                .spawn(async { crate::shell::tray_linux::is_linux_tray_host_available() })
                 .await;
             cx.update(|cx| {
                 let fallback_window = if let Some(state) = try_shell_state_mut(cx) {
+                    let recovered = !state.tray_host_available && available;
                     state.tray_host_available = available;
                     state.tray_host_checked = true;
+                    if recovered {
+                        state.tray_init_failed = false;
+                    }
                     started_in_tray
                         && (!available || state.tray.is_none())
                         && state.main_window.is_none()
@@ -640,12 +695,16 @@ fn refresh_tray_host_async(cx: &mut App) {
         cx.spawn(async move |cx| {
             let available = cx
                 .background_executor()
-                .spawn(async { is_linux_tray_host_available() })
+                .spawn(async { crate::shell::tray_linux::is_linux_tray_host_available() })
                 .await;
             cx.update(|cx| {
                 if let Some(state) = try_shell_state_mut(cx) {
+                    let recovered = !state.tray_host_available && available;
                     state.tray_host_available = available;
                     state.tray_host_checked = true;
+                    if recovered {
+                        state.tray_init_failed = false;
+                    }
                 }
                 sync_tray_state(cx);
             });
@@ -654,53 +713,7 @@ fn refresh_tray_host_async(cx: &mut App) {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn is_linux_tray_host_available() -> bool {
-    use std::io::ErrorKind;
-    use std::process::Command;
-
-    match Command::new("busctl")
-        .args([
-            "--user",
-            "get-property",
-            "org.kde.StatusNotifierWatcher",
-            "/StatusNotifierWatcher",
-            "org.kde.StatusNotifierWatcher",
-            "IsStatusNotifierHostRegistered",
-        ])
-        .output()
-    {
-        Ok(output) => {
-            if !output.status.success() {
-                return false;
-            }
-            String::from_utf8_lossy(&output.stdout).contains("true")
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => match Command::new("gdbus")
-            .args([
-                "call",
-                "--session",
-                "--dest",
-                "org.kde.StatusNotifierWatcher",
-                "--object-path",
-                "/StatusNotifierWatcher",
-                "--method",
-                "org.freedesktop.DBus.Properties.Get",
-                "org.kde.StatusNotifierWatcher",
-                "IsStatusNotifierHostRegistered",
-            ])
-            .output()
-        {
-            Ok(output) => {
-                output.status.success() && String::from_utf8_lossy(&output.stdout).contains("true")
-            }
-            // If neither D-Bus CLI probe is installed, assume the tray is usable rather than blocking it.
-            Err(gdbus_err) => gdbus_err.kind() == ErrorKind::NotFound,
-        },
-        Err(_) => false,
-    }
-}
-
+#[cfg(not(target_os = "linux"))]
 fn install_event_handlers(tx: EventSender<TrayCommand>) {
     let icon_tx = tx.clone();
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
@@ -726,6 +739,7 @@ fn install_event_handlers(tx: EventSender<TrayCommand>) {
     }));
 }
 
+#[cfg(not(target_os = "linux"))]
 fn build_tray_menu(lang: Lang, window_open: bool) -> Result<Menu, String> {
     let menu = Menu::new();
     let open_label = if window_open {
@@ -755,6 +769,7 @@ fn build_tray_menu(lang: Lang, window_open: bool) -> Result<Menu, String> {
     Ok(menu)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn command_for_menu_id(id: &str) -> Option<TrayCommand> {
     match id {
         MENU_ID_OPEN => Some(TrayCommand::OpenWindow),
@@ -763,6 +778,10 @@ fn command_for_menu_id(id: &str) -> Option<TrayCommand> {
         MENU_ID_QUIT => Some(TrayCommand::Quit),
         _ => None,
     }
+}
+
+fn should_attempt_tray_create(want_tray: bool, has_tray: bool, init_failed: bool) -> bool {
+    want_tray && !has_tray && !init_failed
 }
 
 fn should_stay_in_tray(tray_active: bool, tray_host_available: bool, close_to_tray: bool) -> bool {
@@ -818,23 +837,31 @@ mod tests {
 
     #[test]
     fn maps_menu_ids_and_formats_tooltips() {
-        assert!(matches!(
-            command_for_menu_id(MENU_ID_OPEN),
-            Some(TrayCommand::OpenWindow)
-        ));
-        assert!(matches!(
-            command_for_menu_id(MENU_ID_HIDE),
-            Some(TrayCommand::HideWindow)
-        ));
-        assert!(matches!(
-            command_for_menu_id(MENU_ID_NEW_CHAT),
-            Some(TrayCommand::NewChat)
-        ));
-        assert!(matches!(
-            command_for_menu_id(MENU_ID_QUIT),
-            Some(TrayCommand::Quit)
-        ));
-        assert!(command_for_menu_id("unknown").is_none());
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(matches!(
+                command_for_menu_id(MENU_ID_OPEN),
+                Some(TrayCommand::OpenWindow)
+            ));
+            assert!(matches!(
+                command_for_menu_id(MENU_ID_HIDE),
+                Some(TrayCommand::HideWindow)
+            ));
+            assert!(matches!(
+                command_for_menu_id(MENU_ID_NEW_CHAT),
+                Some(TrayCommand::NewChat)
+            ));
+            assert!(matches!(
+                command_for_menu_id(MENU_ID_QUIT),
+                Some(TrayCommand::Quit)
+            ));
+            assert!(command_for_menu_id("unknown").is_none());
+        }
+
+        assert!(should_attempt_tray_create(true, false, false));
+        assert!(!should_attempt_tray_create(true, false, true));
+        assert!(!should_attempt_tray_create(true, true, false));
+        assert!(!should_attempt_tray_create(false, false, false));
 
         assert_eq!(format_tray_tooltip(Lang::De, 0), "Quorum");
         assert_eq!(format_tray_tooltip(Lang::De, 1), "Quorum · 1 aktiver Lauf");
