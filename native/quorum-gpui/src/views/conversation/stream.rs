@@ -279,8 +279,7 @@ pub fn render_stream_view(
                                 ),
                         )
                         .children({
-                            let latest_img_id =
-                                conv.latest_image().map(|img| img.id.as_str());
+                            let latest_img_id = conv.latest_image().map(|img| img.id.as_str());
                             let is_busy = conv.status.is_active();
                             let mut timeline: Vec<AnyElement> = Vec::new();
                             for (idx, turn) in conv.turns.iter().enumerate() {

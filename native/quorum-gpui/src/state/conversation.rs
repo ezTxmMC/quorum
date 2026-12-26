@@ -261,7 +261,10 @@ impl ConversationStatus {
     }
 
     pub const fn is_active(self) -> bool {
-        matches!(self, Self::Running | Self::Synthesizing | Self::GeneratingImage)
+        matches!(
+            self,
+            Self::Running | Self::Synthesizing | Self::GeneratingImage
+        )
     }
 }
 
@@ -908,7 +911,7 @@ pub fn build_turn_prompt(
             .get(epoch_start.saturating_sub(1))
             .is_some_and(ConversationTurn::is_moderator);
     let is_opening = conv.turns.is_empty();
-    let image_note = conv.latest_image().map(|img| {
+    let image_note = conv.latest_image().map_or_default(|img| {
         if lang == Lang::En {
             format!(
                 "\nCurrent generated image (v{}) is attached. Visually inspect it carefully, share your honest opinion on what works and what should be improved, and suggest concrete visual adjustments (composition, style, colors, lighting, text, details) if helpful.\n",
@@ -920,7 +923,7 @@ pub fn build_turn_prompt(
                 img.version
             )
         }
-    }).unwrap_or_default();
+    });
     let role_line = if participant.role.trim().is_empty() {
         String::new()
     } else if lang == Lang::En {

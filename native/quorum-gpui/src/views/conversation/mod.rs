@@ -413,15 +413,10 @@ pub(super) fn render_generating_image_card(theme: &Theme, lang: Lang) -> AnyElem
                         .text_color(theme.text)
                         .child(tr(lang, "Bild wird erstellt …")),
                 ))
-                .child(
-                    div()
-                        .text_size(em(11.0))
-                        .text_color(theme.subtle)
-                        .child(tr(
-                            lang,
-                            "Modell-Meinungen und Anpassungen werden in einen Bild-Prompt umgesetzt.",
-                        )),
-                ),
+                .child(div().text_size(em(11.0)).text_color(theme.subtle).child(tr(
+                    lang,
+                    "Modell-Meinungen und Anpassungen werden in einen Bild-Prompt umgesetzt.",
+                ))),
         )
         .into_any_element()
 }
@@ -505,7 +500,10 @@ pub(super) fn render_conversation_image_card(
                 )
                 .child(
                     btn_ghost(&theme)
-                        .id(SharedString::from(format!("{key_prefix}-prompt-{}", img.id)))
+                        .id(SharedString::from(format!(
+                            "{key_prefix}-prompt-{}",
+                            img.id
+                        )))
                         .px(em(7.0))
                         .py(em(3.0))
                         .text_size(em(10.5))

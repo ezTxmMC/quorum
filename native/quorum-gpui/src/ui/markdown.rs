@@ -10,9 +10,9 @@ use crate::ui::file_links::{
     parse_file_uri, parse_link_target, resolve_file_path,
 };
 use crate::ui::icons::icon;
-use crate::ui::selectable_text::wrap_selectable_text;
 use crate::ui::motion::{pulsing_text, smooth_scroll_y, spinning_icon};
 use crate::ui::primitives::{badge, build_tooltip_view};
+use crate::ui::selectable_text::wrap_selectable_text;
 use gpui::{
     AnyElement, ClipboardItem, FontStyle, FontWeight, HighlightStyle, InteractiveText,
     SharedString, StrikethroughStyle, StyledText, UnderlineStyle, div, img, prelude::*, px,

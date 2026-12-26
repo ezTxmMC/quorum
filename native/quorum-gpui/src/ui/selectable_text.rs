@@ -154,40 +154,43 @@ pub fn wrap_selectable_text(
         .relative()
         .w_full()
         .cursor_text()
-        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, _cx| {
-            let src = text_down.as_ref();
-            let ix = index_from_position(&layout_down, src, ev.position);
-            ACTIVE_SELECTION.with(|cell| {
-                let mut slot = cell.borrow_mut();
-                if ev.click_count >= 3 {
-                    *slot = Some(ActiveSelection {
-                        id: id_down.to_string(),
-                        text: src.to_owned(),
-                        anchor: 0,
-                        cursor: src.len(),
-                        dragging: false,
-                    });
-                } else if ev.click_count == 2 {
-                    let (start, end) = word_bounds_at(src, ix);
-                    *slot = Some(ActiveSelection {
-                        id: id_down.to_string(),
-                        text: src.to_owned(),
-                        anchor: start,
-                        cursor: end,
-                        dragging: false,
-                    });
-                } else {
-                    *slot = Some(ActiveSelection {
-                        id: id_down.to_string(),
-                        text: src.to_owned(),
-                        anchor: ix,
-                        cursor: ix,
-                        dragging: true,
-                    });
-                }
-            });
-            window.refresh();
-        })
+        .on_mouse_down(
+            MouseButton::Left,
+            move |ev: &MouseDownEvent, window, _cx| {
+                let src = text_down.as_ref();
+                let ix = index_from_position(&layout_down, src, ev.position);
+                ACTIVE_SELECTION.with(|cell| {
+                    let mut slot = cell.borrow_mut();
+                    if ev.click_count >= 3 {
+                        *slot = Some(ActiveSelection {
+                            id: id_down.to_string(),
+                            text: src.to_owned(),
+                            anchor: 0,
+                            cursor: src.len(),
+                            dragging: false,
+                        });
+                    } else if ev.click_count == 2 {
+                        let (start, end) = word_bounds_at(src, ix);
+                        *slot = Some(ActiveSelection {
+                            id: id_down.to_string(),
+                            text: src.to_owned(),
+                            anchor: start,
+                            cursor: end,
+                            dragging: false,
+                        });
+                    } else {
+                        *slot = Some(ActiveSelection {
+                            id: id_down.to_string(),
+                            text: src.to_owned(),
+                            anchor: ix,
+                            cursor: ix,
+                            dragging: true,
+                        });
+                    }
+                });
+                window.refresh();
+            },
+        )
         .on_mouse_move(move |ev: &MouseMoveEvent, window, _cx| {
             if !is_dragging_id(id_move.as_ref()) {
                 return;
@@ -298,7 +301,10 @@ fn paint_selection_rects(
         if (p_hi.y - row_y).abs() <= tol {
             let x0 = p_start.x.max(bounds.left());
             let x1 = p_hi.x.max(x0 + px(2.0));
-            window.paint_quad(fill(Bounds::new(point(x0, row_y), size(x1 - x0, line_h)), color));
+            window.paint_quad(fill(
+                Bounds::new(point(x0, row_y), size(x1 - x0, line_h)),
+                color,
+            ));
             break;
         }
 
@@ -322,7 +328,10 @@ fn paint_selection_rects(
 
         let x0 = p_start.x.max(bounds.left());
         let x1 = bounds.right().max(x0 + px(4.0));
-        window.paint_quad(fill(Bounds::new(point(x0, row_y), size(x1 - x0, line_h)), color));
+        window.paint_quad(fill(
+            Bounds::new(point(x0, row_y), size(x1 - x0, line_h)),
+            color,
+        ));
 
         let next_row_start = next_char_boundary(text, left);
         if next_row_start <= seg_start {

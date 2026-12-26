@@ -4,11 +4,10 @@ use crate::state::catalog::{apply_mode_patch, image_engines};
 use crate::state::conversation::{
     ConversationImage, ConversationParticipant, ConversationResult, ConversationSession,
     ConversationStatus, ConversationStyle, ConversationTurn, DurationPreset, MAX_PARTICIPANTS,
-    MIN_PARTICIPANTS, NextConversationStep, ParticipantStance,
-    build_image_prompt_synthesis_prompt, build_synthesis_prompt, build_turn_prompt,
-    conversation_title_from_topic, default_participants, evaluate_consensus,
-    next_conversation_step, next_participant_color, parse_image_prompt_response,
-    parse_turn_response, slugify_filename, strip_live_markers,
+    MIN_PARTICIPANTS, NextConversationStep, ParticipantStance, build_image_prompt_synthesis_prompt,
+    build_synthesis_prompt, build_turn_prompt, conversation_title_from_topic, default_participants,
+    evaluate_consensus, next_conversation_step, next_participant_color,
+    parse_image_prompt_response, parse_turn_response, slugify_filename, strip_live_markers,
 };
 use crate::state::models::ProviderOptions;
 use crate::state::store::{Route, ToastTone, encode_file_as_inline_attachment, now_ms};
@@ -1124,9 +1123,11 @@ impl QuorumApp {
         };
 
         if let Some(conv) = self.store.conversation_mut(conv_id) {
-            if conv.turns.last().is_some_and(|t| {
-                !t.is_moderator() && t.text.trim().is_empty() && t.error.is_none()
-            }) {
+            if conv
+                .turns
+                .last()
+                .is_some_and(|t| !t.is_moderator() && t.text.trim().is_empty() && t.error.is_none())
+            {
                 conv.turns.pop();
             }
             conv.image_gen_enabled = true;
@@ -1183,7 +1184,7 @@ impl QuorumApp {
     fn spawn_conversation_image_gen(
         &mut self,
         conv_id: &str,
-        prompt: String,
+        prompt: &str,
         reason: String,
         reference_previous: bool,
         cx: &mut Context<Self>,
@@ -1256,7 +1257,7 @@ impl QuorumApp {
                 kind: ConversationRunKind::ImageGen {
                     version,
                     engine_id: engine_id.clone(),
-                    prompt: prompt.clone(),
+                    prompt: prompt.to_owned(),
                     reason,
                     generated_path: None,
                     generated_engine: None,
@@ -1514,7 +1515,7 @@ impl QuorumApp {
                 };
                 self.spawn_conversation_image_gen(
                     &run.conversation_id,
-                    final_prompt,
+                    &final_prompt,
                     reason,
                     reference_previous,
                     cx,
@@ -1576,7 +1577,8 @@ impl QuorumApp {
                     conv.updated_at = now_ms();
                 }
                 self.store.mark_conversations_dirty();
-                if self.store.active_conversation_id.as_deref() == Some(run.conversation_id.as_str())
+                if self.store.active_conversation_id.as_deref()
+                    == Some(run.conversation_id.as_str())
                 {
                     self.conv_ui.stream_scroll.scroll_to_bottom();
                 }
