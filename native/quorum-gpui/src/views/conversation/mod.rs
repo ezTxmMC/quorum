@@ -16,7 +16,7 @@ use crate::theme::{Theme, em, rgb_u32, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::markdown::cached_image_exists;
-use crate::ui::motion::{pop_in, pulsing_text, smooth_scroll_y, spinning_icon};
+use crate::ui::motion::{pop_in, pulsing_text, smooth_scroll_y, spinning_icon, tab_enter};
 use crate::ui::primitives::{
     SegmentedOption, badge, btn, btn_ghost, btn_primary, icon_btn, icon_for_btn, island_float,
     segmented_slider, simple_tooltip, status_dot,
@@ -59,13 +59,26 @@ pub fn render_conversation_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) ->
     let has_result = conv.result.is_some();
 
     let body: AnyElement = if is_draft_setup {
-        setup::render_setup_view(app, &conv, cx)
+        tab_enter(
+            SharedString::from(format!("conv-setup-in-{}", conv.id)),
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(setup::render_setup_view(app, &conv, cx)),
+        )
     } else {
         let effective_mode = match app.conv_ui.view_mode {
             ConversationViewMode::Result if has_result => ConversationViewMode::Result,
             ConversationViewMode::Split if has_result => ConversationViewMode::Split,
             ConversationViewMode::Raw if has_result => ConversationViewMode::Raw,
             _ => ConversationViewMode::Transcript,
+        };
+        let mode_tag = match effective_mode {
+            ConversationViewMode::Result => "result",
+            ConversationViewMode::Raw => "raw",
+            ConversationViewMode::Transcript => "stream",
+            ConversationViewMode::Split => "split",
         };
 
         let content_area: AnyElement = match effective_mode {
@@ -111,7 +124,10 @@ pub fn render_conversation_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) ->
             .when(!app.conv_ui.focus_reader, |col| {
                 col.child(render_arena_header(app, &conv, effective_mode, cx))
             })
-            .child(div().flex_1().min_h_0().w_full().flex().child(content_area))
+            .child(tab_enter(
+                SharedString::from(format!("conv-mode-{}-{mode_tag}", conv.id)),
+                div().flex_1().min_h_0().w_full().flex().child(content_area),
+            ))
             .into_any_element()
     };
 

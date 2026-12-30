@@ -3,7 +3,8 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const MAX_PAYLOAD = 8 * 1024 * 1024;
+const MAX_PAYLOAD = 32 * 1024 * 1024;
+const TCP_KEEPALIVE_MS = 15_000;
 
 export interface WsConnection {
   send(text: string): void;
@@ -37,12 +38,19 @@ function encodeFrame(opcode: number, payload: Buffer): Buffer {
   return out;
 }
 
-function attachSocket(socket: Duplex): WsConnection {
-  let buffer: Buffer = Buffer.alloc(0);
+function attachSocket(socket: Duplex, head?: Buffer): WsConnection {
+  let buffer: Buffer = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
   let fragments: Buffer[] = [];
   let closed = false;
   const messageHandlers = new Set<(text: string) => void>();
   const closeHandlers = new Set<() => void>();
+
+  if ('setNoDelay' in socket && typeof socket.setNoDelay === 'function') {
+    socket.setNoDelay(true);
+  }
+  if ('setKeepAlive' in socket && typeof socket.setKeepAlive === 'function') {
+    socket.setKeepAlive(true, TCP_KEEPALIVE_MS);
+  }
 
   const emitClose = () => {
     if (closed) {
@@ -60,7 +68,11 @@ function attachSocket(socket: Duplex): WsConnection {
     if (closed || socket.destroyed) {
       return;
     }
-    socket.write(frame);
+    try {
+      socket.write(frame);
+    } catch {
+      emitClose();
+    }
   };
 
   const close = (code = 1000, reason = '') => {
@@ -126,17 +138,17 @@ function attachSocket(socket: Duplex): WsConnection {
       } else {
         buffer.copy(payload, 0, offset, offset + length);
       }
-      buffer = buffer.subarray(frameEnd);
+      buffer = frameEnd >= buffer.length ? Buffer.alloc(0) : buffer.subarray(frameEnd);
 
       if (opcode === 0x8) {
         close(1000);
         return;
       }
       if (opcode === 0x9) {
-        writeRaw(encodeFrame(0xA, payload));
+        writeRaw(encodeFrame(0xa, payload));
         continue;
       }
-      if (opcode === 0xA) {
+      if (opcode === 0xa) {
         continue;
       }
       if (opcode === 0x1 || opcode === 0x0) {
@@ -160,6 +172,15 @@ function attachSocket(socket: Duplex): WsConnection {
   });
   socket.on('close', emitClose);
   socket.on('error', emitClose);
+
+  if (buffer.length > 0) {
+    // Allow the caller to register onMessage listeners before draining pipelined upgrade bytes.
+    queueMicrotask(() => {
+      if (!closed) {
+        parseFrames();
+      }
+    });
+  }
 
   return {
     send(text: string) {
@@ -198,7 +219,7 @@ export function startWsServer(
       res.end('Quorum Remote expects a WebSocket connection on /ws.');
     });
 
-    server.on('upgrade', (req, socket) => {
+    server.on('upgrade', (req, socket, head) => {
       const key = req.headers['sec-websocket-key'];
       if (typeof key !== 'string' || !key) {
         socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
@@ -207,12 +228,12 @@ export function startWsServer(
       }
       const accept = createHash('sha1').update(`${key}${WS_GUID}`).digest('base64');
       socket.write(
-        'HTTP/1.1 101 Switching Protocols\r\n'
-        + 'Upgrade: websocket\r\n'
-        + 'Connection: Upgrade\r\n'
-        + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
       );
-      onConnection(attachSocket(socket), req);
+      onConnection(attachSocket(socket, head), req);
     });
 
     server.once('error', reject);

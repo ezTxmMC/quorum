@@ -7,7 +7,7 @@ use crate::state::models::{ChatLimit, FallbackModel};
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
-use crate::ui::motion::{backdrop_in, pop_in, smooth_scroll_y};
+use crate::ui::motion::{backdrop_in, pop_in, smooth_scroll_y, smooth_scroll_y_nested};
 use crate::ui::primitives::{
     btn, btn_ghost, h_divider, icon_btn, icon_btn_danger, icon_for_btn, icon_for_danger_btn,
     island_float, section_eyebrow, toggle_pill_animated,
@@ -347,7 +347,7 @@ pub fn render_fallback_dialog(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                                     .child(section_eyebrow(theme, tr(lang, "MODELL HINZUFÜGEN")))
                                     .child(app.fallback_picker_search.clone())
                                     .child(
-                                        smooth_scroll_y("fb-candidates-list")
+                                        smooth_scroll_y_nested("fb-candidates-list")
                                             .max_h(em(168.0))
                                             .rounded(theme.radius_sm)
                                             .border_1()

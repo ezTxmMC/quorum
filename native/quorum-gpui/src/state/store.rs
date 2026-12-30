@@ -2398,8 +2398,34 @@ fn project_remote_agents_summary(session: &ChatSession, running: bool) -> Option
     }))
 }
 
+const MAX_REMOTE_DETAIL_MESSAGES: usize = 200;
+const MAX_REMOTE_DETAIL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_REMOTE_TEXT_CHARS: usize = 48_000;
+const MAX_REMOTE_TOOL_INPUT_CHARS: usize = 16_000;
+const MAX_REMOTE_TOOL_OUTPUT_CHARS: usize = 24_000;
+const MAX_REMOTE_UNKNOWN_BLOCK_BYTES: usize = 32_000;
+
+fn clip_remote_text(text: &str, max_chars: usize) -> String {
+    if text.len() <= max_chars {
+        return text.to_owned();
+    }
+    let Some((byte_idx, _)) = text.char_indices().nth(max_chars) else {
+        return text.to_owned();
+    };
+    format!("{}\n… [gekürzt für Remote]", &text[..byte_idx])
+}
+
 fn project_remote_block(block: &Block) -> Value {
     match block {
+        Block::Text { text } => {
+            json!({ "kind": "text", "text": clip_remote_text(text, MAX_REMOTE_TEXT_CHARS) })
+        }
+        Block::Thinking { text } => {
+            json!({ "kind": "thinking", "text": clip_remote_text(text, MAX_REMOTE_TEXT_CHARS) })
+        }
+        Block::Inject { text } => {
+            json!({ "kind": "inject", "text": clip_remote_text(text, MAX_REMOTE_TEXT_CHARS) })
+        }
         Block::Tool {
             id,
             name,
@@ -2419,9 +2445,14 @@ fn project_remote_block(block: &Block) -> Value {
             let input_str = match input {
                 Value::Null => None,
                 Value::String(s) if s.is_empty() => None,
-                Value::String(s) => Some(s.clone()),
-                other => serde_json::to_string_pretty(other).ok(),
+                Value::String(s) => Some(clip_remote_text(s, MAX_REMOTE_TOOL_INPUT_CHARS)),
+                other => serde_json::to_string_pretty(other)
+                    .ok()
+                    .map(|s| clip_remote_text(&s, MAX_REMOTE_TOOL_INPUT_CHARS)),
             };
+            let output_str = output
+                .as_deref()
+                .map(|s| clip_remote_text(s, MAX_REMOTE_TOOL_OUTPUT_CHARS));
             json!({
                 "kind": "tool",
                 "id": id,
@@ -2430,8 +2461,16 @@ fn project_remote_block(block: &Block) -> Value {
                 "running": running.unwrap_or(false),
                 "isError": is_error.unwrap_or(false),
                 "input": input_str,
-                "output": output,
+                "output": output_str,
             })
+        }
+        Block::Unknown(val) => {
+            let encoded_len = serde_json::to_string(val).map_or(0, |s| s.len());
+            if encoded_len > MAX_REMOTE_UNKNOWN_BLOCK_BYTES {
+                json!({ "kind": "text", "text": "[Inhalt für Remote gekürzt]" })
+            } else {
+                val.clone()
+            }
         }
         other => serde_json::to_value(other).unwrap_or(Value::Null),
     }
@@ -2450,6 +2489,27 @@ fn project_remote_message(msg: &Message) -> Value {
         "usage": msg.usage,
         "compaction": msg.compaction,
     })
+}
+
+/// Projects the most recent messages of a session within a bounded wire budget so multi-megabyte
+/// chats cannot exceed WebSocket or reverse-proxy frame limits and trigger reconnect loops.
+fn project_remote_messages(messages: &[Message]) -> Vec<Value> {
+    let tail_start = messages.len().saturating_sub(MAX_REMOTE_DETAIL_MESSAGES);
+    let tail = &messages[tail_start..];
+    let mut kept_rev: Vec<Value> = Vec::with_capacity(tail.len());
+    let mut total_bytes = 0usize;
+
+    for msg in tail.iter().rev() {
+        let projected = project_remote_message(msg);
+        let msg_bytes = serde_json::to_string(&projected).map_or(0, |s| s.len());
+        if kept_rev.len() >= 2 && total_bytes.saturating_add(msg_bytes) > MAX_REMOTE_DETAIL_BYTES {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(msg_bytes);
+        kept_rev.push(projected);
+    }
+    kept_rev.reverse();
+    kept_rev
 }
 
 fn session_live_activity(session: &ChatSession) -> Option<String> {
@@ -2563,7 +2623,7 @@ impl RemoteSnapshotInputs {
                 "activity": activity,
             }));
             if self.detail_ids.contains(&s.id) && !s.messages_deferred {
-                let messages: Vec<Value> = s.messages.iter().map(project_remote_message).collect();
+                let messages = project_remote_messages(&s.messages);
                 let queued_json: Vec<Value> = queued_list
                     .iter()
                     .map(|q| json!({ "id": q.id, "text": q.text }))
@@ -3334,5 +3394,61 @@ mod tests {
         assert_eq!(store.data.settings.pinned_order, vec![c.clone(), a.clone()]);
         let _ = store.delete_session(&c);
         assert_eq!(store.data.settings.pinned_order, vec![a]);
+    }
+
+    #[test]
+    fn remote_snapshot_bounds_oversized_messages_and_blocks() {
+        let huge_output = "o".repeat(120_000);
+        let huge_text = "t".repeat(90_000);
+        let messages: Vec<Message> = (0..260)
+            .map(|i| Message {
+                id: format!("m-{i}"),
+                role: if i % 2 == 0 { "user" } else { "assistant" }.to_owned(),
+                provider: Some("claude".to_owned()),
+                model: None,
+                blocks: vec![
+                    Block::Text {
+                        text: huge_text.clone(),
+                    },
+                    Block::Tool {
+                        id: format!("tool-{i}"),
+                        name: "Shell".to_owned(),
+                        input: json!({ "cmd": "x".repeat(40_000) }),
+                        output: Some(huge_output.clone()),
+                        running: Some(false),
+                        is_error: Some(false),
+                        parent_id: None,
+                        extra: HashMap::new(),
+                    },
+                ],
+                created_at: i as u64,
+                ..Message::default()
+            })
+            .collect();
+
+        let projected = project_remote_messages(&messages);
+        assert!(!projected.is_empty());
+        assert!(projected.len() <= MAX_REMOTE_DETAIL_MESSAGES);
+        assert_eq!(projected.last().unwrap()["id"], "m-259");
+
+        let total_bytes = serde_json::to_string(&projected).unwrap().len();
+        assert!(
+            total_bytes <= MAX_REMOTE_DETAIL_BYTES + 256 * 1024,
+            "projected remote messages exceeded wire budget: {total_bytes} bytes"
+        );
+
+        let last_blocks = projected.last().unwrap()["blocks"].as_array().unwrap();
+        assert!(
+            last_blocks[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("[gekürzt für Remote]")
+        );
+        assert!(
+            last_blocks[1]["output"]
+                .as_str()
+                .unwrap()
+                .contains("[gekürzt für Remote]")
+        );
     }
 }

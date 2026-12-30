@@ -18,7 +18,10 @@ use crate::state::store::{DockPanel, short_path};
 use crate::state::usage::session_chat_tokens;
 use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::motion::{handle_smooth_scroll_event, pop_in, pulsing_dot, spinning_icon};
+use crate::ui::motion::{
+    banner_enter, chat_switch_enter, handle_smooth_scroll_event, pop_in, pulsing_dot,
+    smooth_scroll_container, smooth_scroll_to_y, spinning_icon,
+};
 use crate::ui::primitives::{
     btn, btn_ghost, btn_primary, icon_btn, icon_btn_danger, icon_for_btn, icon_for_danger_btn,
     island_float, simple_tooltip,
@@ -293,7 +296,8 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _win, cx| {
                 this.attach_external_paths(paths.paths(), cx);
             }))
-            .child(
+            .child(chat_switch_enter(
+                SharedString::from(format!("chat-empty-in-{session_id}")),
                 div()
                     .flex_1()
                     .min_w_0()
@@ -353,7 +357,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                 .child(SharedString::from(cwd_label)),
                         )
                     }),
-            )
+            ))
             .when(app.store.options_open, |d| {
                 d.child(render_options_panel(app, &session_id, cx))
             })
@@ -408,34 +412,22 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                 .flex()
                 .flex_col()
                 .min_h_0()
-                .child(
-                    div()
-                        .id("chat-messages-scroll")
-                        .track_scroll(&app.chat_scroll)
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_y_scroll()
-                        .occlude()
-                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, win, cx| {
-                            let dy = handle_smooth_scroll_event(
-                                "chat-messages-scroll",
-                                &this.chat_scroll,
-                                ev,
-                                win,
-                                cx,
-                            );
-                            let max_off: f32 = this.chat_scroll.max_offset().y.into();
-                            let cur_off: f32 = this.chat_scroll.offset().y.into();
-                            let next_follow = if dy > 0.5 && max_off > 20.0 {
-                                false
-                            } else {
-                                max_off <= 4.0 || (max_off + cur_off + dy) <= 64.0
-                            };
+                .child({
+                    let weak_app = cx.entity().downgrade();
+                    smooth_scroll_container(
+                        div().id("chat-messages-scroll"),
+                        "chat-messages-scroll",
+                        &app.chat_scroll,
+                    )
+                    .on_scrollbar_change(move |handle, _win, cx| {
+                        let max_off: f32 = handle.max_offset().y.into();
+                        let cur_off: f32 = handle.offset().y.into();
+                        let next_follow = max_off <= 4.0 || (max_off + cur_off) <= 64.0;
+                        let next_scrolled_up = !next_follow && max_off > 80.0;
+                        let _ = weak_app.update(cx, |this, cx| {
                             if !next_follow {
                                 this.pending_chat_scroll_bottom = 0;
                             }
-                            let next_scrolled_up = !next_follow && max_off > 80.0;
                             if this.chat_follow_bottom != next_follow
                                 || this.chat_scrolled_up != next_scrolled_up
                             {
@@ -443,80 +435,108 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                 this.chat_scrolled_up = next_scrolled_up;
                                 cx.notify();
                             }
-                        }))
-                        .px(em(16.0))
-                        .py(em(24.0))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(
-                            div()
-                                .w_full()
-                                .when_some(theme.chat_width.max_width_em(), |d, mw| d.max_w(em(mw)))
-                                .flex()
-                                .flex_col()
-                                .gap(em(theme.density.msg_gap_em()))
-                                .when(hidden_msgs > 0, |col| {
-                                    col.child(
-                                        div().w_full().flex().justify_center().child(
-                                            btn(theme)
-                                                .id("chat-load-older")
-                                                .rounded_full()
-                                                .px(em(14.0))
-                                                .py(em(5.0))
-                                                .text_size(em(11.5))
-                                                .text_color(theme.muted)
-                                                .on_click(cx.listener(
-                                                    move |this, _ev, _win, cx| {
-                                                        let entry = this
-                                                            .chat_visible_limit
-                                                            .entry(sid_load_more.clone())
-                                                            .or_insert(DEFAULT_VISIBLE_MESSAGES);
-                                                        *entry = entry.saturating_add(50);
-                                                        cx.notify();
-                                                    },
-                                                ))
-                                                .child(icon("history", 12.5, theme.subtle))
-                                                .child(SharedString::from(format!(
-                                                    "Ältere Nachrichten laden (+{hidden_msgs})"
-                                                ))),
-                                        ),
-                                    )
-                                })
-                                .children(session.messages[start_idx..].iter().enumerate().map(
-                                    |(offset, msg)| {
-                                        let i = start_idx + offset;
-                                        let is_live =
-                                            active_live_msg_id.as_deref() == Some(msg.id.as_str());
-                                        let is_hit = search_matches.contains(&i);
-                                        let is_focus_hit = focused_match_msg == Some(i);
-                                        let rendered =
-                                            render_message(app, &session_id, msg, is_live, cx);
-                                        if !is_hit {
-                                            return rendered;
-                                        }
-                                        div()
-                                            .w_full()
-                                            .pl(em(10.0))
-                                            .py(em(4.0))
-                                            .rounded(theme.radius)
-                                            .border_l_2()
-                                            .border_color(if is_focus_hit {
-                                                theme.accent
-                                            } else {
-                                                with_alpha(theme.accent, 0.40)
-                                            })
-                                            .bg(if is_focus_hit {
-                                                with_alpha(theme.accent, 0.08)
-                                            } else {
-                                                with_alpha(theme.accent, 0.03)
-                                            })
-                                            .child(rendered)
-                                            .into_any_element()
-                                    },
-                                )),
-                        ),
-                )
+                        });
+                    })
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, win, cx| {
+                        let outcome = handle_smooth_scroll_event(
+                            "chat-messages-scroll",
+                            &this.chat_scroll,
+                            ev,
+                            win,
+                            cx,
+                        );
+                        let next_follow = if outcome.dy > 0.5 && outcome.max_y > 20.0 {
+                            false
+                        } else {
+                            outcome.max_y <= 4.0 || (outcome.max_y + outcome.target_y) <= 64.0
+                        };
+                        if !next_follow {
+                            this.pending_chat_scroll_bottom = 0;
+                        }
+                        let next_scrolled_up = !next_follow && outcome.max_y > 80.0;
+                        if this.chat_follow_bottom != next_follow
+                            || this.chat_scrolled_up != next_scrolled_up
+                        {
+                            this.chat_follow_bottom = next_follow;
+                            this.chat_scrolled_up = next_scrolled_up;
+                            cx.notify();
+                        }
+                    }))
+                    .px(em(16.0))
+                    .py(em(24.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(chat_switch_enter(
+                        SharedString::from(format!("chat-body-in-{session_id}")),
+                        div()
+                            .w_full()
+                            .when_some(theme.chat_width.max_width_em(), |d, mw| d.max_w(em(mw)))
+                            .flex()
+                            .flex_col()
+                            .gap(em(theme.density.msg_gap_em()))
+                            .when(hidden_msgs > 0, |col| {
+                                col.child(
+                                    div().w_full().flex().justify_center().child(
+                                        btn(theme)
+                                            .id("chat-load-older")
+                                            .rounded_full()
+                                            .px(em(14.0))
+                                            .py(em(5.0))
+                                            .text_size(em(11.5))
+                                            .text_color(theme.muted)
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                let entry = this
+                                                    .chat_visible_limit
+                                                    .entry(sid_load_more.clone())
+                                                    .or_insert(DEFAULT_VISIBLE_MESSAGES);
+                                                *entry = entry.saturating_add(50);
+                                                cx.notify();
+                                            }))
+                                            .child(icon("history", 12.5, theme.subtle))
+                                            .child(SharedString::from(format!(
+                                                "Ältere Nachrichten laden (+{hidden_msgs})"
+                                            ))),
+                                    ),
+                                )
+                            })
+                            .children(session.messages[start_idx..].iter().enumerate().map(
+                                |(offset, msg)| {
+                                    let i = start_idx + offset;
+                                    let is_live =
+                                        active_live_msg_id.as_deref() == Some(msg.id.as_str());
+                                    let is_hit = search_matches.contains(&i);
+                                    let is_focus_hit = focused_match_msg == Some(i);
+                                    let rendered =
+                                        render_message(app, &session_id, msg, is_live, cx);
+                                    if !is_hit {
+                                        return rendered;
+                                    }
+                                    div()
+                                        .w_full()
+                                        .pl(em(10.0))
+                                        .py(em(4.0))
+                                        .rounded(theme.radius)
+                                        .border_l_2()
+                                        .border_color(if is_focus_hit {
+                                            theme.accent
+                                        } else {
+                                            with_alpha(theme.accent, 0.40)
+                                        })
+                                        .bg(if is_focus_hit {
+                                            with_alpha(theme.accent, 0.08)
+                                        } else {
+                                            with_alpha(theme.accent, 0.03)
+                                        })
+                                        .child(rendered)
+                                        .into_any_element()
+                                },
+                            )),
+                    ))
+                })
                 .when(show_jump_bottom || app.chat_scrolled_up, |col| {
                     col.child(
                         div()
@@ -535,8 +555,17 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                     .border_color(theme.border_strong)
                                     .text_size(em(11.5))
                                     .text_color(theme.text)
-                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                        this.schedule_chat_scroll_bottom();
+                                    .on_click(cx.listener(|this, _ev, win, cx| {
+                                        let max_off: f32 = this.chat_scroll.max_offset().y.into();
+                                        this.chat_follow_bottom = true;
+                                        this.chat_scrolled_up = false;
+                                        this.pending_chat_scroll_bottom = 0;
+                                        smooth_scroll_to_y(
+                                            "chat-messages-scroll",
+                                            &this.chat_scroll,
+                                            -max_off,
+                                            win,
+                                        );
                                         cx.notify();
                                     }))
                                     .child(icon("arrow-down", 12.5, theme.accent))
@@ -545,7 +574,8 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                     )
                 })
                 .when(!queued.is_empty(), |d| {
-                    d.child(
+                    d.child(banner_enter(
+                        "chat-queued-bar-in",
                         div()
                             .w_full()
                             .px(em(16.0))
@@ -671,7 +701,7 @@ pub fn render_chat_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElem
                                             )
                                     })),
                             ),
-                    )
+                    ))
                 })
                 .child(
                     div()

@@ -15,7 +15,7 @@ use crate::ui::icons::icon;
 use crate::ui::primitives::{icon_btn, island_float, simple_tooltip};
 use gpui::{
     ClipboardItem, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    ScrollEvent, ScrollHandle, SharedString, Window, div, prelude::*, px,
+    ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -803,16 +803,6 @@ impl Render for PopoutTerminalWindow {
                     .bg(resolved.bg)
                     .cursor_text()
                     .track_focus(&self.focus)
-                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _win, _cx| {
-                        let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
-                        let max_off: f32 = this.scroll.max_offset().y.into();
-                        let cur_off: f32 = this.scroll.offset().y.into();
-                        this.follow_bottom = if dy > 0.5 && max_off > 10.0 {
-                            false
-                        } else {
-                            max_off <= 4.0 || (max_off + cur_off - dy) <= 48.0
-                        };
-                    }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _ev, win, cx| {
@@ -854,6 +844,14 @@ impl Render for PopoutTerminalWindow {
                                     }
                                     win.focus(&this.focus, cx);
                                     cx.notify();
+                                });
+                            })
+                        }),
+                        on_follow_change: Some({
+                            let weak = cx.entity().downgrade();
+                            std::rc::Rc::new(move |follow, _win, cx| {
+                                let _ = weak.update(cx, |this, _cx| {
+                                    this.follow_bottom = follow;
                                 });
                             })
                         }),

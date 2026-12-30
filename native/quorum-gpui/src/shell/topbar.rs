@@ -15,6 +15,22 @@ use gpui::{
     Window, div, prelude::*,
 };
 
+const BRAND_WORDMARK_GLYPHS: [&str; 6] = ["Q", "U", "O", "R", "U", "M"];
+
+fn render_brand_wordmark(theme: &crate::theme::Theme) -> AnyElement {
+    // GPUI 0.3 has no CSS letter-spacing on Div, so explicit glyph spacing gives the titlebar
+    // wordmark a bolder, slightly wider appearance alongside the Quorum mark.
+    div()
+        .flex()
+        .items_center()
+        .gap(em(2.2))
+        .text_size(em(12.5))
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .text_color(with_alpha(theme.text, 0.94))
+        .children(BRAND_WORDMARK_GLYPHS.into_iter().map(|ch| div().child(ch)))
+        .into_any_element()
+}
+
 pub fn render_topbar(
     app: &QuorumApp,
     window: &mut Window,
@@ -187,17 +203,11 @@ pub fn render_topbar(
                     div()
                         .flex()
                         .items_center()
-                        .gap(em(8.0))
+                        .gap(em(9.0))
                         .pl(if is_remote { em(14.0) } else { em(8.0) })
-                        .pr(em(12.0))
+                        .pr(em(14.0))
                         .child(quorum_logo(20.0))
-                        .child(
-                            div()
-                                .text_size(em(12.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(with_alpha(theme.text, 0.90))
-                                .child("QUORUM"),
-                        ),
+                        .child(render_brand_wordmark(theme)),
                 )
                 .child(render_mode_slider(active_mode, remote_tone, app, cx)),
         )

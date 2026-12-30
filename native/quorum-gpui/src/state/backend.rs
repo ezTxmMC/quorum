@@ -980,19 +980,22 @@ fn resolve_service_paths() -> Option<(PathBuf, PathBuf)> {
     if let Ok(explicit) = std::env::var("QUORUM_RESOURCES") {
         roots.push(PathBuf::from(explicit));
     }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        roots.push(dir.to_path_buf());
-        if let Some(p1) = dir.parent() {
-            roots.push(p1.join("Resources"));
-            roots.push(p1.join("lib").join("quorum"));
-            roots.push(p1.join("share").join("quorum"));
-            roots.push(p1.to_path_buf());
-            if let Some(p2) = p1.parent() {
-                roots.push(p2.to_path_buf());
-                if let Some(p3) = p2.parent() {
-                    roots.push(p3.to_path_buf());
+    if let Ok(raw_exe) = std::env::current_exe() {
+        // Dereference symlinks (e.g. ~/.local/bin/quorum -> /Applications/Quorum.app/...)
+        // so macOS resolves Contents/Resources next to the real bundle executable.
+        let exe = std::fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.to_path_buf());
+            if let Some(p1) = dir.parent() {
+                roots.push(p1.join("Resources"));
+                roots.push(p1.join("lib").join("quorum"));
+                roots.push(p1.join("share").join("quorum"));
+                roots.push(p1.to_path_buf());
+                if let Some(p2) = p1.parent() {
+                    roots.push(p2.to_path_buf());
+                    if let Some(p3) = p2.parent() {
+                        roots.push(p3.to_path_buf());
+                    }
                 }
             }
         }

@@ -2803,6 +2803,16 @@ fn build_imported_sessions(
             .cloned()
             .unwrap_or_else(|| default_options_for_provider(&entry.provider));
         options.chat_mode = Some("coding".to_owned());
+        if let Some(model) = messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == "assistant")
+            .find_map(|m| m.model.as_deref())
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            options.model = Some(canonical_model(&entry.provider, model));
+        }
         let message_count = messages.len();
         out.push(ChatSession {
             id: Uuid::new_v4().to_string(),
@@ -2924,5 +2934,49 @@ mod tests {
         assert_eq!(encode_base64(b"Quorum"), "UXVvcnVt");
         assert_eq!(encode_base64(b"a"), "YQ==");
         assert_eq!(encode_base64(b"ab"), "YWI=");
+    }
+
+    #[test]
+    fn builds_antigravity_imported_session_with_model_and_resume_id() {
+        let entry = ImportEntry {
+            provider: "antigravity".to_owned(),
+            session_id: "e92aaf66-6591-4a9b-a836-d396f3653f3e".to_owned(),
+            cwd: "/tmp/quorum".to_owned(),
+            title: "Antigravity Session".to_owned(),
+            updated_at: 1_750_000_000_000,
+            file: "/tmp/transcript_full.jsonl".to_owned(),
+        };
+        let payload = json!([{
+            "entry": entry,
+            "messages": [
+                {
+                    "id": "m1",
+                    "role": "user",
+                    "blocks": [{ "kind": "text", "text": "Fix bug" }],
+                    "createdAt": 1_750_000_000_000_u64
+                },
+                {
+                    "id": "m2",
+                    "role": "assistant",
+                    "provider": "antigravity",
+                    "model": "gemini-4-neon",
+                    "blocks": [{ "kind": "text", "text": "Erledigt." }],
+                    "createdAt": 1_750_000_001_000_u64
+                }
+            ]
+        }]);
+        let session = build_imported_session(&payload, &entry);
+        assert!(session.is_some());
+        let session = session.unwrap_or_default();
+        assert_eq!(session.provider, "antigravity");
+        assert_eq!(
+            session
+                .provider_sessions
+                .get("antigravity")
+                .map(String::as_str),
+            Some("e92aaf66-6591-4a9b-a836-d396f3653f3e")
+        );
+        assert_eq!(session.options.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(session.messages.len(), 2);
     }
 }

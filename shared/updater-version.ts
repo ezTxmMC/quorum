@@ -85,9 +85,11 @@ export function isSameReleaseVersion(remoteTag: string, currentVersion: string):
   if (!remote || !current) {
     return false;
   }
-  return remote.channel === current.channel
-    && compareSemverBase(remote.base, current.base) === 0
-    && String(remote.id) === String(current.id);
+  return (
+    remote.channel === current.channel &&
+    compareSemverBase(remote.base, current.base) === 0 &&
+    String(remote.id) === String(current.id)
+  );
 }
 
 /** Extrahiert den 64-stelligen SHA-256-Hash für ein Release-Asset aus einer SHA256SUMS.txt. */
@@ -114,7 +116,10 @@ export function normalizeSha256(value: string | null | undefined): string | unde
   if (!value) {
     return undefined;
   }
-  const clean = value.trim().replace(/^sha256:/i, '').toLowerCase();
+  const clean = value
+    .trim()
+    .replace(/^sha256:/i, '')
+    .toLowerCase();
   return /^[0-9a-f]{64}$/.test(clean) ? clean : undefined;
 }
 
@@ -131,6 +136,67 @@ export interface UpdateOfferInput {
  * - Regulär neuere SemVer-/Kanal-Version, ODER
  * - Gleiche Version (z. B. neu gebautes 1.0.0-beta.2), wenn sich der SHA-256-Hash des Pakets geändert hat.
  */
+export interface ReleaseAssetLike {
+  name: string;
+  browser_download_url: string;
+  size: number;
+  digest?: string | null;
+}
+
+export interface PickReleaseAssetOptions {
+  platform: string;
+  arch?: string;
+  isSystemDeb?: boolean;
+}
+
+/** Selects the best release package for the current OS and architecture. */
+export function pickReleaseAssetForPlatform<T extends ReleaseAssetLike>(
+  list: T[] | undefined,
+  options: PickReleaseAssetOptions,
+): T | undefined {
+  if (!list?.length) {
+    return undefined;
+  }
+  const { platform, arch = '', isSystemDeb = false } = options;
+  if (platform === 'linux') {
+    const order = isSystemDeb ? ['.deb', '.AppImage'] : ['.AppImage', '.deb'];
+    return list.find((a) => a.name.endsWith(order[0])) ?? list.find((a) => a.name.endsWith(order[1]));
+  }
+  if (platform === 'win32') {
+    const own = list.filter((a) => /-win-/i.test(a.name) && !/^quorum-cli-/i.test(a.name));
+    return (
+      own.find((a) => a.name.toLowerCase().endsWith('.exe')) ??
+      own.find((a) => a.name.toLowerCase().endsWith('.zip')) ??
+      list.find((a) => a.name.toLowerCase().endsWith('.exe'))
+    );
+  }
+  if (platform === 'darwin') {
+    const own = list.filter((a) => /-mac-/i.test(a.name) && !/^quorum-cli-/i.test(a.name));
+    const archToken = arch ? `-mac-${arch.toLowerCase()}` : '';
+    const archMatched = archToken ? own.filter((a) => a.name.toLowerCase().includes(archToken)) : [];
+    const pool = archMatched.length > 0 ? archMatched : own;
+    // Prefer .zip so updates extract silently with ditto without mounting a DMG in Finder.
+    return (
+      pool.find((a) => a.name.toLowerCase().endsWith('.zip')) ?? pool.find((a) => a.name.toLowerCase().endsWith('.dmg'))
+    );
+  }
+  return undefined;
+}
+
+/** Resolves the currently running macOS `.app` bundle, avoiding read-only DMG/translocation mounts. */
+export function resolveMacAppTarget(assetsDir: string): string {
+  const clean = assetsDir.replace(/\/+$/, '');
+  const parts = clean.split('/');
+  if (parts.length >= 3 && parts[parts.length - 1] === 'Resources' && parts[parts.length - 2] === 'Contents') {
+    const bundle = parts.slice(0, -2).join('/');
+    const isReadOnlyMount = bundle.includes('/AppTranslocation/') || bundle.startsWith('/Volumes/');
+    if (bundle.toLowerCase().endsWith('.app') && !isReadOnlyMount) {
+      return bundle;
+    }
+  }
+  return '/Applications/Quorum.app';
+}
+
 export function shouldOfferUpdate(input: UpdateOfferInput): boolean {
   if (isNewerVersion(input.remoteTag, input.currentVersion, input.targetChannel)) {
     return true;

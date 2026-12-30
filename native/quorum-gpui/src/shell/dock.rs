@@ -8,7 +8,9 @@ use crate::state::models::Block;
 use crate::state::store::{DockPanel, Route};
 use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::motion::{SPRING_SMOOTH, pulsing_dot, smooth_scroll_y, spinning_icon, spring_phase};
+use crate::ui::motion::{
+    SPRING_SMOOTH, pulsing_dot, smooth_scroll_y, spinning_icon, spring_scalar_snapped, tab_enter,
+};
 use crate::ui::primitives::{
     badge, btn_danger, btn_ghost, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
     icon_for_danger_btn, island, simple_tooltip,
@@ -81,14 +83,13 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
         None
     });
     let Some(panel) = panel_opt else {
-        let base_w = app.dock_width + 8.0;
         return div()
             .flex_shrink_0()
             .overflow_hidden()
             .with_spring(
                 "dock-slide",
-                spring_phase(SPRING_SMOOTH, false),
-                move |el, p| el.w(em(base_w * p.0.max(0.0))),
+                spring_scalar_snapped(SPRING_SMOOTH, 0.0, true),
+                |el, w| el.w(em(w.max(0.0))),
             )
             .into_any_element();
     };
@@ -330,13 +331,31 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
                         ),
                 ),
         )
-        .child(match panel {
-            DockPanel::Files => render_files_dock(app, cx),
-            DockPanel::Agents => render_agents_dock(app, &agents_summary, cx),
-            DockPanel::Changes => render_changes_dock(app, cx),
+        .child({
+            let panel_tag = match panel {
+                DockPanel::Files => "files",
+                DockPanel::Agents => "agents",
+                DockPanel::Changes => "changes",
+            };
+            let body = match panel {
+                DockPanel::Files => render_files_dock(app, cx),
+                DockPanel::Agents => render_agents_dock(app, &agents_summary, cx),
+                DockPanel::Changes => render_changes_dock(app, cx),
+            };
+            tab_enter(
+                SharedString::from(format!("dock-panel-{panel_tag}")),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
         });
 
     let total_w = dock_w + 8.0;
+    let target_w = if open { total_w } else { 0.0 };
     let shell = if dock_left {
         div()
             .h_full()
@@ -358,10 +377,15 @@ pub fn render_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     shell
         .with_spring(
             "dock-slide",
-            spring_phase(SPRING_SMOOTH, open),
-            move |el, p| {
-                let phase = p.0.clamp(0.0, 1.0);
-                el.w(em(total_w * phase)).opacity(phase)
+            spring_scalar_snapped(SPRING_SMOOTH, target_w, resizing),
+            move |el, width| {
+                let clamped = width.max(0.0);
+                let alpha = if total_w > 0.0 {
+                    (clamped / total_w).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                el.w(em(clamped)).opacity(alpha)
             },
         )
         .into_any_element()

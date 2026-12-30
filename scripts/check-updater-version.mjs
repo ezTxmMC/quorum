@@ -3,6 +3,8 @@ import {
   isSameReleaseVersion,
   normalizeSha256,
   parseSha256Sums,
+  pickReleaseAssetForPlatform,
+  resolveMacAppTarget,
   shouldOfferUpdate,
 } from '../shared/updater-version.ts';
 
@@ -56,3 +58,40 @@ assert.equal(shouldOfferUpdate({
   currentVersion: '1.0.0-beta.2',
   targetChannel: 'beta',
 }), true);
+
+// macOS updater prefers .zip over .dmg for silent in-place extraction, falling back to .dmg when needed.
+const macAssets = [
+  { name: 'quorum-cli-1.0.0-mac-arm64.zip', browser_download_url: 'https://example/cli.zip', size: 10 },
+  { name: 'Quorum-1.0.0-mac-arm64.dmg', browser_download_url: 'https://example/app.dmg', size: 100 },
+  { name: 'Quorum-1.0.0-mac-arm64.zip', browser_download_url: 'https://example/app.zip', size: 95 },
+];
+assert.equal(
+  pickReleaseAssetForPlatform(macAssets, { platform: 'darwin', arch: 'arm64' })?.name,
+  'Quorum-1.0.0-mac-arm64.zip',
+);
+assert.equal(
+  pickReleaseAssetForPlatform(macAssets.slice(0, 2), { platform: 'darwin', arch: 'arm64' })?.name,
+  'Quorum-1.0.0-mac-arm64.dmg',
+);
+
+// macOS target bundle resolution stays inside the running writable .app and avoids DMG/translocation mounts.
+assert.equal(
+  resolveMacAppTarget('/Applications/Quorum.app/Contents/Resources'),
+  '/Applications/Quorum.app',
+);
+assert.equal(
+  resolveMacAppTarget('/Users/alice/Applications/Quorum.app/Contents/Resources'),
+  '/Users/alice/Applications/Quorum.app',
+);
+assert.equal(
+  resolveMacAppTarget('/Volumes/Quorum/Quorum.app/Contents/Resources'),
+  '/Applications/Quorum.app',
+);
+assert.equal(
+  resolveMacAppTarget('/private/var/folders/xx/AppTranslocation/ABC/d/Quorum.app/Contents/Resources'),
+  '/Applications/Quorum.app',
+);
+assert.equal(
+  resolveMacAppTarget('/Users/alice/dev/quorum'),
+  '/Applications/Quorum.app',
+);

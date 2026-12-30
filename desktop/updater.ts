@@ -2,7 +2,19 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { access, chmod, copyFile, mkdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  copyFile,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -12,6 +24,8 @@ import {
   normalizeSha256,
   parseReleaseTag,
   parseSha256Sums,
+  pickReleaseAssetForPlatform,
+  resolveMacAppTarget,
   shouldOfferUpdate,
 } from '../shared/updater-version';
 
@@ -79,37 +93,27 @@ export interface DesktopUpdater {
 }
 
 function isSystemDebInstall(assetsDir: string): boolean {
-  return process.platform === 'linux'
-    && !process.env.APPIMAGE
-    && (assetsDir.startsWith('/opt/') || assetsDir.startsWith('/usr/'));
+  return (
+    process.platform === 'linux' &&
+    !process.env.APPIMAGE &&
+    (assetsDir.startsWith('/opt/') || assetsDir.startsWith('/usr/'))
+  );
 }
 
 export function pickReleaseAsset(
   list: GithubReleaseAsset[] | undefined,
   assetsDir = '',
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
 ): GithubReleaseAsset | undefined {
-  if (!list?.length) {
-    return undefined;
-  }
-  const plat = process.platform;
-  if (plat === 'linux') {
-    const order = isSystemDebInstall(assetsDir) ? ['.deb', '.AppImage'] : ['.AppImage', '.deb'];
-    return list.find((a) => a.name.endsWith(order[0]))
-      ?? list.find((a) => a.name.endsWith(order[1]));
-  }
-  if (plat === 'win32') {
-    const own = list.filter((a) => /-win-/i.test(a.name) && !/^quorum-cli-/i.test(a.name));
-    return own.find((a) => a.name.toLowerCase().endsWith('.exe'))
-      ?? own.find((a) => a.name.toLowerCase().endsWith('.zip'))
-      ?? list.find((a) => a.name.toLowerCase().endsWith('.exe'));
-  }
-  if (plat === 'darwin') {
-    const own = list.filter((a) => /-mac-/i.test(a.name) && !/^quorum-cli-/i.test(a.name));
-    return own.find((a) => a.name.toLowerCase().endsWith('.dmg'))
-      ?? own.find((a) => a.name.toLowerCase().endsWith('.zip'));
-  }
-  return undefined;
+  return pickReleaseAssetForPlatform(list, {
+    platform,
+    arch,
+    isSystemDeb: platform === 'linux' && isSystemDebInstall(assetsDir),
+  });
 }
+
+export { resolveMacAppTarget };
 
 function sha256File(filePath: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -123,7 +127,8 @@ function sha256File(filePath: string): Promise<string> {
 
 function detachedEnvironment(): NodeJS.ProcessEnv {
   const mount = process.env.APPDIR;
-  const isStale = (entry: string) => entry.startsWith('/tmp/.mount_') || (Boolean(mount) && entry.startsWith(mount ?? ''));
+  const isStale = (entry: string) =>
+    entry.startsWith('/tmp/.mount_') || (Boolean(mount) && entry.startsWith(mount ?? ''));
   const clean: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) {
     if (value === undefined || STALE_ENV_VARS.has(name)) {
@@ -180,11 +185,7 @@ export function createDesktopUpdater(deps: UpdaterDeps): DesktopUpdater {
     }
     try {
       await mkdir(root, { recursive: true });
-      await writeFile(
-        metaPath,
-        JSON.stringify({ version: version.replace(/^v/i, ''), sha256: cleanHash }),
-        'utf8',
-      );
+      await writeFile(metaPath, JSON.stringify({ version: version.replace(/^v/i, ''), sha256: cleanHash }), 'utf8');
     } catch {
       /* non-critical metadata */
     }
@@ -195,7 +196,11 @@ export function createDesktopUpdater(deps: UpdaterDeps): DesktopUpdater {
     if (appImagePath) {
       try {
         const st = await stat(appImagePath);
-        if (cachedAppImageHash && cachedAppImageHash.path === appImagePath && cachedAppImageHash.mtimeMs === st.mtimeMs) {
+        if (
+          cachedAppImageHash &&
+          cachedAppImageHash.path === appImagePath &&
+          cachedAppImageHash.mtimeMs === st.mtimeMs
+        ) {
           return cachedAppImageHash.sha256;
         }
         const sha256 = await sha256File(appImagePath);
@@ -237,7 +242,8 @@ export function createDesktopUpdater(deps: UpdaterDeps): DesktopUpdater {
   async function handOverToNativeUpdater(
     filePath: string,
     target: string,
-    binLink: string,
+    binLink: string | undefined,
+    cliLink: string | undefined,
     language: string,
   ): Promise<boolean> {
     const source = join(assets, 'native/bin/quorum-updater');
@@ -246,21 +252,24 @@ export function createDesktopUpdater(deps: UpdaterDeps): DesktopUpdater {
       await mkdir(dirname(copy), { recursive: true });
       const [srcStat, dstStat] = await Promise.all([stat(source), stat(copy).catch(() => undefined)]);
       if (!dstStat || dstStat.size !== srcStat.size || Math.floor(dstStat.mtimeMs) !== Math.floor(srcStat.mtimeMs)) {
-        await copyFile(source, copy);
-        await chmod(copy, 0o755);
-        await utimes(copy, srcStat.atime, srcStat.mtime).catch(() => undefined);
+        // Atomic rename gives a fresh inode so Apple Silicon AMFI never reuses a stale code-signature cache.
+        const stagedCopy = `${copy}.tmp`;
+        await copyFile(source, stagedCopy);
+        await chmod(stagedCopy, 0o755);
+        await utimes(stagedCopy, srcStat.atime, srcStat.mtime).catch(() => undefined);
+        await rename(stagedCopy, copy);
       }
     } catch {
       return false;
     }
     const appPid = process.env.QUORUM_APP_PID || String(process.ppid || process.pid);
-    const args = [
-      '--source', filePath,
-      '--target', target,
-      '--pid', appPid,
-      '--link', binLink,
-      '--lang', language === 'de' ? 'de' : 'en',
-    ];
+    const args = ['--source', filePath, '--target', target, '--pid', appPid, '--lang', language === 'de' ? 'de' : 'en'];
+    if (binLink) {
+      args.push('--link', binLink);
+    }
+    if (cliLink) {
+      args.push('--cli-link', cliLink);
+    }
     return new Promise((resolve) => {
       const child = spawn(copy, args, {
         detached: true,
@@ -275,15 +284,161 @@ export function createDesktopUpdater(deps: UpdaterDeps): DesktopUpdater {
     });
   }
 
+  async function installMacBundle(filePath: string, language: string): Promise<Record<string, unknown>> {
+    const target = resolveMacAppTarget(assets);
+    const binLink = join(homedir(), '.local', 'bin', 'quorum');
+    const cliLink = join(homedir(), '.local', 'bin', 'quorum-cli');
+    if (await handOverToNativeUpdater(filePath, target, binLink, cliLink, language)) {
+      return {
+        quitRequired: true,
+        message:
+          language === 'de'
+            ? 'Update wird installiert – Quorum startet gleich neu.'
+            : 'Installing update – Quorum will restart shortly.',
+      };
+    }
+
+    // Detached fallback when native quorum-updater is not bundled yet: silently extract, swap atomically, relaunch.
+    const appPid = process.env.QUORUM_APP_PID || String(process.ppid || process.pid);
+    const scriptPath = join(root, 'updates', 'apply-macos-update.sh');
+    await mkdir(dirname(scriptPath), { recursive: true });
+    const scriptContent = `#!/usr/bin/env bash
+set -euo pipefail
+src="$1"
+target="$2"
+pid="$3"
+
+for _ in $(seq 1 1800); do
+  /bin/kill -0 "$pid" 2>/dev/null || break
+  sleep 0.05
+done
+if /bin/kill -0 "$pid" 2>/dev/null; then
+  exit 0
+fi
+
+stage="$(mktemp -d "\${TMPDIR:-/tmp}/quorum-update.XXXXXX")"
+mnt=""
+cleanup() {
+  if [[ -n "$mnt" ]]; then
+    /usr/bin/hdiutil detach -force "$mnt" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$stage"
+}
+trap cleanup EXIT
+
+case "$(printf '%s' "$src" | tr '[:upper:]' '[:lower:]')" in
+  *.zip)
+    /usr/bin/ditto -x -k "$src" "$stage"
+    ;;
+  *.dmg)
+    mnt="$stage/mnt"
+    mkdir -p "$mnt"
+    /usr/bin/hdiutil attach -nobrowse -readonly -noverify -mountpoint "$mnt" "$src" >/dev/null
+    found_dmg="$(find "$mnt" -maxdepth 1 -name '*.app' -print | head -n 1)"
+    [[ -n "$found_dmg" ]]
+    /usr/bin/ditto "$found_dmg" "$stage/Quorum.app"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+
+new_app="$stage/Quorum.app"
+if [[ ! -f "$new_app/Contents/Info.plist" ]]; then
+  new_app="$(find "$stage" -maxdepth 1 -name '*.app' -print | head -n 1)"
+fi
+[[ -n "$new_app" && -f "$new_app/Contents/Info.plist" ]]
+/usr/bin/xattr -dr com.apple.quarantine "$new_app" 2>/dev/null || true
+
+parent="$(dirname "$target")"
+base="$(basename "$target")"
+incoming="$parent/.$base.new.$$"
+backup="$parent/.$base.backup.$$"
+
+swap_direct() {
+  mkdir -p "$parent"
+  rm -rf "$incoming" "$backup"
+  /usr/bin/ditto "$new_app" "$incoming"
+  if [[ -e "$target" ]]; then
+    mv "$target" "$backup"
+  fi
+  if ! mv "$incoming" "$target"; then
+    if [[ -e "$backup" ]]; then
+      mv "$backup" "$target"
+    fi
+    rm -rf "$incoming"
+    return 1
+  fi
+  rm -rf "$backup"
+  /usr/bin/touch "$target" || true
+}
+
+if ! swap_direct 2>/dev/null; then
+  helper="$stage/elevated-swap.sh"
+  cat > "$helper" <<'HELPER'
+#!/usr/bin/env bash
+set -euo pipefail
+new_app="$1"; target="$2"; parent="$(dirname "$target")"; base="$(basename "$target")"
+incoming="$parent/.$base.new.$$"; backup="$parent/.$base.backup.$$"
+mkdir -p "$parent"; rm -rf "$incoming" "$backup"
+/usr/bin/ditto "$new_app" "$incoming"
+/usr/bin/xattr -dr com.apple.quarantine "$incoming" 2>/dev/null || true
+if [[ -e "$target" ]]; then mv "$target" "$backup"; fi
+if ! mv "$incoming" "$target"; then
+  if [[ -e "$backup" ]]; then mv "$backup" "$target"; fi
+  rm -rf "$incoming"; exit 1
+fi
+rm -rf "$backup"; /usr/bin/touch "$target" || true
+HELPER
+  chmod 0755 "$helper"
+  /usr/bin/osascript - "$helper" "$new_app" "$target" <<'APPLESCRIPT'
+on run argv
+  set helperPath to quoted form of (item 1 of argv)
+  set srcPath to quoted form of (item 2 of argv)
+  set dstPath to quoted form of (item 3 of argv)
+  do shell script "/bin/bash " & helperPath & " " & srcPath & " " & dstPath with administrator privileges
+end run
+APPLESCRIPT
+fi
+
+rm -f "$src" || true
+user_bin="$HOME/.local/bin"
+mkdir -p "$user_bin" 2>/dev/null || true
+if [[ -f "$target/Contents/MacOS/quorum" && ( ! -e "$user_bin/quorum" || -L "$user_bin/quorum" ) ]]; then
+  ln -sf "$target/Contents/MacOS/quorum" "$user_bin/quorum" 2>/dev/null || true
+fi
+if [[ -f "$target/Contents/MacOS/quorum-cli" && ( ! -e "$user_bin/quorum-cli" || -L "$user_bin/quorum-cli" ) ]]; then
+  ln -sf "$target/Contents/MacOS/quorum-cli" "$user_bin/quorum-cli" 2>/dev/null || true
+fi
+/usr/bin/open -n "$target" >/dev/null 2>&1 || true
+`;
+    await writeFile(scriptPath, scriptContent, { mode: 0o755 });
+    const child = spawn('/bin/bash', [scriptPath, filePath, target, appPid], {
+      detached: true,
+      stdio: 'ignore',
+      env: detachedEnvironment(),
+    });
+    child.unref();
+    return {
+      quitRequired: true,
+      message:
+        language === 'de'
+          ? 'Update wird installiert – Quorum startet gleich neu.'
+          : 'Installing update – Quorum will restart shortly.',
+    };
+  }
+
   async function installAppImage(filePath: string, language: string): Promise<Record<string, unknown>> {
     const target = process.env.APPIMAGE || join(homedir(), '.local', 'share', 'quorum', 'Quorum.AppImage');
     const binLink = join(homedir(), '.local', 'bin', 'quorum');
-    if (await handOverToNativeUpdater(filePath, target, binLink, language)) {
+    const cliLink = join(homedir(), '.local', 'bin', 'quorum-cli');
+    if (await handOverToNativeUpdater(filePath, target, binLink, cliLink, language)) {
       return {
         quitRequired: true,
-        message: language === 'de'
-          ? 'Update wird installiert – Quorum startet gleich neu.'
-          : 'Installing update – Quorum will restart shortly.',
+        message:
+          language === 'de'
+            ? 'Update wird installiert – Quorum startet gleich neu.'
+            : 'Installing update – Quorum will restart shortly.',
       };
     }
 
@@ -302,8 +457,10 @@ export function createDesktopUpdater(deps: UpdaterDeps): DesktopUpdater {
       await rm(filePath, { force: true });
     }
     await mkdir(dirname(binLink), { recursive: true });
-    await rm(binLink, { force: true });
-    await symlink(target, binLink).catch(() => undefined);
+    for (const linkPath of [binLink, cliLink]) {
+      await rm(linkPath, { force: true });
+      await symlink(target, linkPath).catch(() => undefined);
+    }
 
     const appPid = process.env.QUORUM_APP_PID || String(process.ppid || process.pid);
     const relaunchScript = join(root, 'updates', 'apply-update.sh');
@@ -322,9 +479,7 @@ setsid "$app" >/dev/null 2>&1 &
     child.unref();
     return {
       quitRequired: true,
-      message: language === 'de'
-        ? 'Update installiert – Quorum startet neu.'
-        : 'Update installed – restarting Quorum.',
+      message: language === 'de' ? 'Update installiert – Quorum startet neu.' : 'Update installed – restarting Quorum.',
     };
   }
 
@@ -528,6 +683,9 @@ setsid "$app" >/dev/null 2>&1 &
       if (process.platform === 'linux' && filePath.endsWith('.AppImage')) {
         return installAppImage(filePath, language);
       }
+      if (process.platform === 'darwin' && /\.(zip|dmg)$/i.test(filePath)) {
+        return installMacBundle(filePath, language);
+      }
       if (process.platform === 'win32' && filePath.toLowerCase().endsWith('.exe')) {
         const started = await new Promise<boolean>((resolve) => {
           const installer = spawn(filePath, [], { detached: true, stdio: 'ignore' });
@@ -540,9 +698,10 @@ setsid "$app" >/dev/null 2>&1 &
         if (started) {
           return {
             quitRequired: true,
-            message: language === 'de'
-              ? 'Installer gestartet – Quorum wird für das Update beendet.'
-              : 'Installer launched – closing Quorum to apply the update.',
+            message:
+              language === 'de'
+                ? 'Installer gestartet – Quorum wird für das Update beendet.'
+                : 'Installer launched – closing Quorum to apply the update.',
           };
         }
       }

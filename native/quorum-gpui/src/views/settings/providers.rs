@@ -13,7 +13,7 @@ use crate::state::models::ProviderOptions;
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::motion::{chevron_indicator, spinning_icon};
+use crate::ui::motion::{chevron_spring, disclosure_enter, spinning_icon};
 use crate::ui::primitives::{
     badge, btn, btn_ghost, h_divider, icon_btn, simple_tooltip, toggle_switch_animated,
 };
@@ -319,7 +319,12 @@ fn render_provider_card(
                                     12.5,
                                     if expanded { theme.accent } else { theme.muted },
                                 ))
-                                .child(chevron_indicator(expanded, theme.subtle)),
+                                .child(chevron_spring(
+                                    SharedString::from(format!("prov-chev-{pid}")),
+                                    expanded,
+                                    12.0,
+                                    theme.subtle,
+                                )),
                         )
                         .when(idx > 0, |d| {
                             d.child(
@@ -360,8 +365,12 @@ fn render_provider_card(
                 ),
         )
         .when(expanded, |card| {
-            card.child(h_divider(theme))
-                .child(render_provider_config_body(app, pid, customized, cx))
+            card.child(h_divider(theme)).child(disclosure_enter(
+                SharedString::from(format!("prov-cfg-open-{pid}")),
+                div()
+                    .w_full()
+                    .child(render_provider_config_body(app, pid, customized, cx)),
+            ))
         })
         .into_any_element()
 }
@@ -1080,7 +1089,7 @@ fn render_provider_model_catalog(
         )
         .when(!filtered.is_empty(), |col| {
             col.child(
-                crate::ui::motion::smooth_scroll_y(SharedString::from(format!(
+                crate::ui::motion::smooth_scroll_y_nested(SharedString::from(format!(
                     "pcfg-catalog-scroll-{pid}"
                 )))
                 .max_h(em(192.0))

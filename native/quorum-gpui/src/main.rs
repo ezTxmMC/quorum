@@ -13,7 +13,7 @@ use crate::shell::{
     launch::{HELP_TEXT, LaunchOptions, app_version_string},
     single_instance::{self, SingleInstanceOutcome},
     tray::{self, TrayCommand},
-    window_state,
+    user_bin, window_state,
 };
 use crate::state::{backend::Backend, queue::event_channel};
 use crate::theme::rem_size_for_scale;
@@ -47,6 +47,7 @@ fn main() {
     // Begin opening SQLite (fast split snapshot) and spawning the Node service immediately so
     // boot I/O runs in parallel with Wayland/X11 + Vulkan/Blade initialization.
     let boot = Backend::start_async();
+    user_bin::sync_user_bin_links_async();
 
     let gpui_app = gpui_platform::application()
         .with_assets(QuorumAssets)

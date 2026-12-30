@@ -15,7 +15,7 @@ use crate::ui::markdown::{
     MarkdownContext, MarkdownDocStats, MarkdownTocEntry, analyze_markdown_document, fmt_tokens,
     render_markdown_document, render_raw_markdown_source,
 };
-use crate::ui::motion::{pulsing_text, smooth_scroll_y, spinning_icon};
+use crate::ui::motion::{attach_smooth_scroll_y, pulsing_text, smooth_scroll_y, spinning_icon};
 use crate::ui::primitives::{
     animated_progress_bar, btn, btn_ghost, btn_primary, composer_shell, icon_btn, icon_for_btn,
     section_eyebrow, simple_tooltip, status_dot,
@@ -56,9 +56,12 @@ pub fn render_result_view(
                 .overflow_hidden()
                 // Center Editorial Markdown Paper
                 .child(
-                    smooth_scroll_y("conv-result-scroll")
-                        .track_scroll(&app.conv_ui.result_scroll)
-                        .flex_1()
+                    attach_smooth_scroll_y(
+                        div().id("conv-result-scroll"),
+                        "conv-result-scroll",
+                        &app.conv_ui.result_scroll,
+                    )
+                    .flex_1()
                         .min_w_0()
                         .h_full()
                         .px(em(if app.conv_ui.focus_reader { 36.0 } else { 24.0 }))

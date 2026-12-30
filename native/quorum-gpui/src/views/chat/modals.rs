@@ -584,7 +584,7 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                 "import-modal-pop",
                 island_float(theme)
                     .id("import-modal-card")
-                    .w(em(680.0))
+                    .w(em(740.0))
                     .max_w(relative(0.92))
                     .h(em(540.0))
                     .max_h(relative(0.88))
@@ -660,16 +660,21 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                     .justify_between()
                                     .gap(em(8.0))
                                     .child(
-                                        div().flex().items_center().gap(em(4.0)).children(
-                                            [
-                                                ("all", "Alle"),
-                                                ("claude", "Claude Code"),
-                                                ("codex", "GPT Codex"),
-                                                ("kimi", "Kimi Code"),
-                                            ]
-                                            .into_iter()
-                                            .map(
-                                                |(pid, lbl)| {
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(em(4.0))
+                                            .children(
+                                                [
+                                                    ("all", "Alle"),
+                                                    ("claude", "Claude Code"),
+                                                    ("codex", "GPT Codex"),
+                                                    ("antigravity", "Antigravity"),
+                                                    ("kimi", "Kimi Code"),
+                                                ]
+                                                .into_iter()
+                                                .map(|(pid, lbl)| {
                                                     let active = filter_prov == pid;
                                                     btn(theme)
                                                         .id(SharedString::from(format!(
@@ -696,9 +701,8 @@ pub fn render_import_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                                                             },
                                                         ))
                                                         .child(lbl)
-                                                },
+                                                }),
                                             ),
-                                        ),
                                     )
                                     .child(
                                         div()

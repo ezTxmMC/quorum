@@ -11,7 +11,7 @@ const workspaceManifest = join(root, 'native', 'Cargo.toml');
 const updaterManifest = join(root, 'native', 'updater', 'Cargo.toml');
 const binOutputDir = join(root, 'native', 'bin');
 const isWin = process.platform === 'win32';
-const isLinux = process.platform === 'linux';
+const hasNativeUpdater = process.platform === 'linux' || process.platform === 'darwin';
 const exe = isWin ? '.exe' : '';
 
 const workspaceTargetDir = process.env.CARGO_TARGET_DIR
@@ -150,7 +150,7 @@ async function runMode(mode, rawArgs) {
       if (includeIcons) {
         tasks.push(iconsTask());
       }
-      if (isLinux) {
+      if (hasNativeUpdater) {
         tasks.push(updaterCargoBuild());
       }
 
@@ -161,7 +161,7 @@ async function runMode(mode, rawArgs) {
         { targetDir: workspaceTargetDir, profile: 'release', name: 'quorum-chat-host' },
         { targetDir: workspaceTargetDir, profile: 'release', name: 'quorum-3d-engine' },
       ];
-      if (isLinux) {
+      if (hasNativeUpdater) {
         staged.push({ targetDir: updaterTargetDir, profile: 'release', name: 'quorum-updater' });
       }
       await stageBinaries(staged);

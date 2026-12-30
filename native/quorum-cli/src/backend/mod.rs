@@ -153,7 +153,10 @@ fn resolve_resource_dir() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(raw_exe) = std::env::current_exe() {
+        // Dereference symlinks (e.g. ~/.local/bin/quorum-cli -> /Applications/Quorum.app/...)
+        // so macOS resolves Contents/Resources next to the real bundle executable.
+        let exe = std::fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
         if let Some(dir) = exe.parent()
             && let Some(parent) = dir.parent()
         {

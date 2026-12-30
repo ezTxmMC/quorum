@@ -12,10 +12,11 @@ import {
   type RemoteTrustedDevice,
 } from '../../shared/remote';
 import { hashRemotePassword, isArgon2Hash, verifyRemotePassword } from './password';
-import { startWsServer, type SimpleWsServer, type WsConnection } from './ws';
+import { type SimpleWsServer, startWsServer, type WsConnection } from './ws';
 
 const PAIR_TTL_MS = 90_000;
 const RELAY_RECONNECT_MS = 4_000;
+const RELAY_PING_MS = 20_000;
 
 function generateSixDigitCode(): string {
   return String(randomInt(100_000, 1_000_000));
@@ -84,12 +85,14 @@ export class RemoteHost {
   private pairingCode = generateSixDigitCode();
   private relayCode = generateRelayCode();
   private server: SimpleWsServer | null = null;
+  private serverStartingPort: number | null = null;
   private listeningPort = DEFAULT_REMOTE_PORT;
   private serverError: string | undefined;
   private relayWs: WebSocket | null = null;
   private relayConnected = false;
   private relayError: string | undefined;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  private relayPingTimer: ReturnType<typeof setInterval> | undefined;
   private disposed = false;
 
   private readonly clients = new Map<string, AuthenticatedClient>();
@@ -106,7 +109,7 @@ export class RemoteHost {
     const incoming = next ?? {};
     const prevEnabled = Boolean(this.settings.enabled);
     const prevPort = this.settings.port || DEFAULT_REMOTE_PORT;
-    const prevRelay = `${Boolean(this.settings.relayEnabled)}|${this.settings.relayUrl ?? ''}|${this.relayCode}`;
+    const prevRelay = `${prevEnabled}|${Boolean(this.settings.relayEnabled)}|${(this.settings.relayUrl ?? '').trim()}|${normalizeCode(this.relayCode)}`;
 
     this.settings = incoming;
     if (incoming.relayCode && normalizeCode(incoming.relayCode).length >= 4) {
@@ -126,16 +129,19 @@ export class RemoteHost {
       return;
     }
 
-    if (!prevEnabled || prevPort !== port || !this.server) {
+    if (!prevEnabled || prevPort !== port || (!this.server && this.serverStartingPort !== port)) {
       void this.restartServer(port);
     }
 
-    const nextRelay = `${Boolean(incoming.relayEnabled)}|${incoming.relayUrl ?? ''}|${this.relayCode}`;
+    const nextRelay = `${enabled}|${Boolean(incoming.relayEnabled)}|${(incoming.relayUrl ?? '').trim()}|${normalizeCode(this.relayCode)}`;
+    const wantsRelay = Boolean(incoming.relayEnabled && incoming.relayUrl?.trim());
     if (nextRelay !== prevRelay) {
       this.stopRelay();
-      if (incoming.relayEnabled && incoming.relayUrl?.trim()) {
+      if (wantsRelay) {
         this.connectRelay();
       }
+    } else if (wantsRelay && !this.relayWs && !this.relayReconnectTimer) {
+      this.connectRelay();
     }
 
     this.emitStatus();
@@ -243,6 +249,7 @@ export class RemoteHost {
   }
 
   private async restartServer(port: number): Promise<void> {
+    this.serverStartingPort = port;
     await this.stopServer();
     this.serverError = undefined;
     try {
@@ -252,7 +259,7 @@ export class RemoteHost {
         (conn) => this.handleDirectConnection(conn),
         () => ({ ok: true, app: 'quorum-remote-host', hostName: this.hostName }),
       );
-      if (this.disposed || !this.settings.enabled) {
+      if (this.disposed || !this.settings.enabled || this.serverStartingPort !== port) {
         await created.close();
         return;
       }
@@ -260,6 +267,10 @@ export class RemoteHost {
       this.listeningPort = created.port;
     } catch (error) {
       this.serverError = error instanceof Error ? error.message : String(error);
+    } finally {
+      if (this.serverStartingPort === port) {
+        this.serverStartingPort = null;
+      }
     }
     this.emitStatus();
   }
@@ -309,11 +320,28 @@ export class RemoteHost {
       if (this.relayWs !== ws) {
         return;
       }
-      ws.send(JSON.stringify({
-        type: 'host_register',
-        code: this.relayCode,
-        host_name: this.hostName,
-      }));
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'host_register',
+            code: this.relayCode,
+            host_name: this.hostName,
+          }),
+        );
+      } catch {
+        return;
+      }
+      clearInterval(this.relayPingTimer);
+      this.relayPingTimer = setInterval(() => {
+        if (this.relayWs !== ws || ws.readyState !== WebSocket.OPEN) {
+          return;
+        }
+        try {
+          ws.send(JSON.stringify({ type: 'ping' }));
+        } catch {
+          /* close event handles reconnect */
+        }
+      }, RELAY_PING_MS);
     });
 
     ws.addEventListener('message', (event) => {
@@ -342,6 +370,8 @@ export class RemoteHost {
       if (this.relayWs !== ws) {
         return;
       }
+      clearInterval(this.relayPingTimer);
+      this.relayPingTimer = undefined;
       this.relayWs = null;
       this.relayConnected = false;
       for (const id of [...this.relayTransports.keys()]) {
@@ -377,7 +407,11 @@ export class RemoteHost {
         via: 'relay',
         send: (payload) => {
           if (this.relayWs === ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'relay_send', client_id: clientId, payload }));
+            try {
+              ws.send(JSON.stringify({ type: 'relay_send', client_id: clientId, payload }));
+            } catch {
+              /* close event handles cleanup */
+            }
           }
         },
         close: () => {
@@ -415,6 +449,8 @@ export class RemoteHost {
   private stopRelay(): void {
     clearTimeout(this.relayReconnectTimer);
     this.relayReconnectTimer = undefined;
+    clearInterval(this.relayPingTimer);
+    this.relayPingTimer = undefined;
     this.relayConnected = false;
     this.relayError = undefined;
     const ws = this.relayWs;
@@ -462,11 +498,14 @@ export class RemoteHost {
 
     if (type === 'select_session') {
       const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : undefined;
+      const changed = client.selectedSessionId !== sessionId;
       client.selectedSessionId = sessionId;
       if (this.latestSnapshot && sessionId && this.latestSnapshot.details[sessionId]) {
         this.sendProjectedState(client, this.latestSnapshot);
       }
-      this.emitStatus();
+      if (changed) {
+        this.emitStatus();
+      }
       return;
     }
 
@@ -547,9 +586,8 @@ export class RemoteHost {
     if (this.disposed || this.clients.has(transport.id)) {
       return;
     }
-    const stillOpen = transport.via === 'direct'
-      ? this.directTransports.has(transport.id)
-      : this.relayTransports.has(transport.id);
+    const stillOpen =
+      transport.via === 'direct' ? this.directTransports.has(transport.id) : this.relayTransports.has(transport.id);
     if (!stillOpen) {
       return;
     }
@@ -597,9 +635,10 @@ export class RemoteHost {
   }
 
   private sendProjectedState(client: AuthenticatedClient, snapshot: RemoteSnapshot): void {
-    const chosenId = client.selectedSessionId && snapshot.details[client.selectedSessionId]
-      ? client.selectedSessionId
-      : snapshot.sessions[0]?.id;
+    const requestedExists = Boolean(
+      client.selectedSessionId && snapshot.sessions.some((s) => s.id === client.selectedSessionId),
+    );
+    const chosenId = requestedExists ? client.selectedSessionId : snapshot.sessions[0]?.id;
     const selectedDetail = chosenId ? snapshot.details[chosenId] : undefined;
     client.selectedSessionId = chosenId;
     client.transport.send({

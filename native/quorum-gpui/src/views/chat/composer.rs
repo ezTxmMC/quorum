@@ -13,7 +13,7 @@ use crate::ui::file_links::is_image_path;
 use crate::ui::icons::icon;
 use crate::ui::markdown::cached_image_exists;
 use crate::ui::motion::{
-    SPRING_SNAPPY, chevron_indicator, pop_in, pulsing_dot, run_beam, smooth_scroll_y,
+    SPRING_SNAPPY, banner_enter, chevron_spring, pop_in, pulsing_dot, run_beam, smooth_scroll_y,
     spinning_icon, spring_phase,
 };
 use crate::ui::primitives::{
@@ -371,7 +371,8 @@ pub(super) fn render_composer_block(
                 .flex()
                 .flex_col()
                 .when(!app.attachments.is_empty(), |d| {
-                    d.child(
+                    d.child(banner_enter(
+                        "comp-attachments-in",
                         div()
                             .px(em(14.0))
                             .pt(em(10.0))
@@ -423,7 +424,7 @@ pub(super) fn render_composer_block(
                                             .child(icon("x", 10.5, theme.subtle)),
                                     )
                             })),
-                    )
+                    ))
                 })
                 .child(
                     div()
@@ -518,8 +519,10 @@ pub(super) fn render_composer_block(
                                                             meta.model_label.clone(),
                                                         )),
                                                 )
-                                                .child(chevron_indicator(
+                                                .child(chevron_spring(
+                                                    "comp-model-chev",
                                                     app.model_picker_open,
+                                                    12.0,
                                                     theme.subtle,
                                                 )),
                                         )

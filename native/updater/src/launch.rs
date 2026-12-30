@@ -5,12 +5,14 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::thread;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
-/// Set by the AppImage runtime, AppImageLauncher, Electron and the desktop launcher for the instance that just exited.
-/// Inherited by the new instance they point at a mount that is going away; AppImageLauncher then fails to start it.
-const STALE_VARIABLES: [&str; 16] = [
+/// Set by the AppImage runtime, AppImageLauncher, macOS bundle launcher and the desktop launcher for
+/// the instance that just exited. Inherited by the new instance they point at paths going away.
+const STALE_VARIABLES: [&str; 19] = [
     "APPDIR",
     "APPIMAGE",
     "ARGV0",
@@ -27,6 +29,9 @@ const STALE_VARIABLES: [&str; 16] = [
     "MEMORY_PRESSURE_WRITE",
     "SYSTEMD_EXEC_PID",
     "QUORUM_DETACHED",
+    "QUORUM_RESOURCES",
+    "QUORUM_NODE",
+    "QUORUM_APP_PID",
 ];
 const MOUNT_PREFIX: &[u8] = b"/tmp/.mount_";
 
@@ -64,31 +69,57 @@ pub fn clean_environment(
 /// Starts the app detached. Returns false when it could not be started at all.
 pub fn start(target: &Path, arguments: &[OsString]) -> bool {
     let environment = clean_environment(std::env::vars_os());
-    // A process started from here would stay in the control group of the instance that just exited.
-    // A scope of its own is what the desktop gives every app it launches.
-    let mut scoped = Command::new("systemd-run");
-    scoped
-        .args(["--user", "--scope", "--quiet", "--collect", "--"])
-        .arg(target)
-        .args(arguments);
-    if let Some(mut child) = spawn(scoped, &environment) {
-        // Kurz auf sofortige systemd-run-Fehler prüfen, ohne den Neustart auszubremsen.
-        let mut failed = false;
-        for _ in 0..3 {
-            thread::sleep(Duration::from_millis(20));
-            match child.try_wait() {
-                Ok(Some(status)) if !status.success() => {
-                    failed = true;
-                    break;
-                }
-                Ok(Some(_)) => return true,
-                _ => {}
-            }
+
+    #[cfg(target_os = "macos")]
+    if target
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        let mut open_cmd = Command::new("/usr/bin/open");
+        open_cmd.arg("-n").arg(target);
+        if !arguments.is_empty() {
+            open_cmd.arg("--args").args(arguments);
         }
-        if !failed {
+        if spawn(open_cmd, &environment).is_some() {
             return true;
         }
+        let binary = target.join("Contents/MacOS/quorum");
+        if binary.is_file() {
+            let mut direct = Command::new(binary);
+            direct.args(arguments);
+            return spawn(direct, &environment).is_some();
+        }
     }
+
+    #[cfg(target_os = "linux")]
+    {
+        // A process started from here would stay in the control group of the instance that just exited.
+        // A scope of its own is what the desktop gives every app it launches.
+        let mut scoped = Command::new("systemd-run");
+        scoped
+            .args(["--user", "--scope", "--quiet", "--collect", "--"])
+            .arg(target)
+            .args(arguments);
+        if let Some(mut child) = spawn(scoped, &environment) {
+            // Kurz auf sofortige systemd-run-Fehler prüfen, ohne den Neustart auszubremsen.
+            let mut failed = false;
+            for _ in 0..3 {
+                thread::sleep(Duration::from_millis(20));
+                match child.try_wait() {
+                    Ok(Some(status)) if !status.success() => {
+                        failed = true;
+                        break;
+                    }
+                    Ok(Some(_)) => return true,
+                    _ => {}
+                }
+            }
+            if !failed {
+                return true;
+            }
+        }
+    }
+
     let mut direct = Command::new(target);
     direct.args(arguments);
     spawn(direct, &environment).is_some()

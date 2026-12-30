@@ -7,7 +7,7 @@ use crate::ui::ansi::{
     terminal_font,
 };
 use crate::ui::icons::icon;
-use crate::ui::motion::{SPRING_SMOOTH, chevron_indicator, spring_phase};
+use crate::ui::motion::{SPRING_SMOOTH, chevron_spring, spring_scalar_snapped};
 use crate::ui::primitives::{
     anchored_above_popover, badge, h_divider, icon_btn, icon_for_btn, island_float,
     section_eyebrow, simple_tooltip,
@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 pub(super) type TerminalLineClickCallback =
     std::rc::Rc<dyn Fn(usize, bool, &mut Window, &mut gpui::App)>;
+pub(super) type TerminalFollowCallback = std::rc::Rc<dyn Fn(bool, &mut Window, &mut gpui::App)>;
 
 pub(super) struct TerminalViewportProps<'a> {
     pub scroll_id: &'static str,
@@ -36,6 +37,7 @@ pub(super) struct TerminalViewportProps<'a> {
     pub cursor_blink: bool,
     pub selected_range: Option<(usize, usize)>,
     pub on_line_click: Option<TerminalLineClickCallback>,
+    pub on_follow_change: Option<TerminalFollowCallback>,
 }
 
 pub struct TerminalResizeDrag;
@@ -65,8 +67,8 @@ pub fn render_terminal_drawer(
             .overflow_hidden()
             .with_spring(
                 "terminal-drawer-slide",
-                spring_phase(SPRING_SMOOTH, false),
-                move |el, p| el.h(em(target_h * p.0.max(0.0))),
+                spring_scalar_snapped(SPRING_SMOOTH, 0.0, true),
+                |el, h| el.h(em(h.max(0.0))),
             )
             .into_any_element();
     }
@@ -140,16 +142,6 @@ pub fn render_terminal_drawer(
                 .bg(resolved_theme.bg)
                 .cursor_text()
                 .track_focus(&app.terminal_focus)
-                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _win, _cx| {
-                    let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
-                    let max_off: f32 = this.terminal_scroll.max_offset().y.into();
-                    let cur_off: f32 = this.terminal_scroll.offset().y.into();
-                    this.terminal_follow_bottom = if dy > 0.5 && max_off > 10.0 {
-                        false
-                    } else {
-                        max_off <= 4.0 || (max_off + cur_off - dy) <= 48.0
-                    };
-                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _ev, win, cx| {
@@ -191,9 +183,19 @@ pub fn render_terminal_drawer(
                             });
                         })
                     }),
+                    on_follow_change: Some({
+                        let weak = cx.entity().downgrade();
+                        std::rc::Rc::new(move |follow, _win, cx| {
+                            let _ = weak.update(cx, |this, _cx| {
+                                this.terminal_follow_bottom = follow;
+                            });
+                        })
+                    }),
                 })),
         );
 
+    let desired_h = if open { target_h } else { 0.0 };
+    let resizing = app.terminal_resizing;
     div()
         .w_full()
         .flex_shrink_0()
@@ -201,10 +203,15 @@ pub fn render_terminal_drawer(
         .child(inner)
         .with_spring(
             "terminal-drawer-slide",
-            spring_phase(SPRING_SMOOTH, open),
-            move |el, p| {
-                let phase = p.0.clamp(0.0, 1.0);
-                el.h(em(target_h * phase)).opacity(phase)
+            spring_scalar_snapped(SPRING_SMOOTH, desired_h, resizing),
+            move |el, height| {
+                let clamped = height.max(0.0);
+                let alpha = if target_h > 0.0 {
+                    (clamped / target_h).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                el.h(em(clamped)).opacity(alpha)
             },
         )
         .into_any_element()
@@ -391,8 +398,10 @@ fn render_terminal_header(
                                             !this.terminal_shell_menu_open;
                                         cx.notify();
                                     }))
-                                    .child(chevron_indicator(
+                                    .child(chevron_spring(
+                                        "term-shell-chev",
                                         app.terminal_shell_menu_open,
+                                        12.0,
                                         theme.muted,
                                     )),
                             )
@@ -680,43 +689,69 @@ pub(super) fn render_terminal_viewport(props: TerminalViewportProps<'_>) -> AnyE
     let sel_bg = with_alpha(props.term_theme.cursor, 0.22);
     let sel_range = props.selected_range;
     let on_click = props.on_line_click;
-    crate::ui::motion::attach_smooth_scroll_y(
-        div().id(props.scroll_id),
-        props.scroll_id,
-        props.scroll_handle,
-    )
-    .size_full()
-    .px(em(9.0))
-    .py(em(5.0))
-    .font(props.font.clone())
-    .text_size(em(props.font_size))
-    .line_height(em(row_h))
-    .text_color(props.term_theme.fg)
-    .flex()
-    .flex_col()
-    .children(props.lines.iter().enumerate().map(|(idx, line)| {
-        let selected = sel_range.is_some_and(|(lo, hi)| idx >= lo && idx <= hi);
-        let inner = render_styled_line(
-            line,
-            props.term_theme,
-            props.focused,
-            props.cursor_style,
-            props.cursor_blink,
-            row_h,
-        );
-        let cb = on_click.clone();
-        div()
-            .id(SharedString::from(format!("{}-ln-{idx}", props.scroll_id)))
-            .w_full()
-            .when(selected, |d| d.bg(sel_bg))
-            .when_some(cb, |d, handler| {
-                d.on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
-                    handler(idx, ev.modifiers.shift, win, cx);
+    let on_follow_scroll = props.on_follow_change.clone();
+    let on_follow_bar = props.on_follow_change;
+    let scroll_id = props.scroll_id;
+    let scroll_handle_for_wheel = props.scroll_handle.clone();
+
+    crate::ui::motion::smooth_scroll_container(div().id(scroll_id), scroll_id, props.scroll_handle)
+        .on_scroll(move |ev: &ScrollEvent, win, cx| {
+            let outcome = crate::ui::motion::handle_smooth_scroll_event(
+                scroll_id,
+                &scroll_handle_for_wheel,
+                ev,
+                win,
+                cx,
+            );
+            if let Some(cb) = on_follow_scroll.as_ref() {
+                let follow = if outcome.dy > 0.5 && outcome.max_y > 10.0 {
+                    false
+                } else {
+                    outcome.max_y <= 4.0 || (outcome.max_y + outcome.target_y) <= 48.0
+                };
+                cb(follow, win, cx);
+            }
+        })
+        .on_scrollbar_change(move |handle, win, cx| {
+            if let Some(cb) = on_follow_bar.as_ref() {
+                let max_off: f32 = handle.max_offset().y.into();
+                let cur_off: f32 = handle.offset().y.into();
+                let follow = max_off <= 4.0 || (max_off + cur_off) <= 48.0;
+                cb(follow, win, cx);
+            }
+        })
+        .size_full()
+        .px(em(9.0))
+        .py(em(5.0))
+        .font(props.font.clone())
+        .text_size(em(props.font_size))
+        .line_height(em(row_h))
+        .text_color(props.term_theme.fg)
+        .flex()
+        .flex_col()
+        .children(props.lines.iter().enumerate().map(|(idx, line)| {
+            let selected = sel_range.is_some_and(|(lo, hi)| idx >= lo && idx <= hi);
+            let inner = render_styled_line(
+                line,
+                props.term_theme,
+                props.focused,
+                props.cursor_style,
+                props.cursor_blink,
+                row_h,
+            );
+            let cb = on_click.clone();
+            div()
+                .id(SharedString::from(format!("{}-ln-{idx}", props.scroll_id)))
+                .w_full()
+                .when(selected, |d| d.bg(sel_bg))
+                .when_some(cb, |d, handler| {
+                    d.on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
+                        handler(idx, ev.modifiers.shift, win, cx);
+                    })
                 })
-            })
-            .child(inner)
-    }))
-    .into_any_element()
+                .child(inner)
+        }))
+        .into_any_element()
 }
 
 fn render_styled_line(

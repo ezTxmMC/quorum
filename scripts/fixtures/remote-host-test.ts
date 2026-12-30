@@ -237,6 +237,29 @@ async function main(): Promise<void> {
     assert.equal(switchedState.selectedSessionId, 's2');
     assert.equal(switchedState.selectedDetail.queued.length, 1);
 
+    // 2b. Re-calling configure with identical settings (e.g. store:adopt after pairing)
+    // must keep existing clients connected without restarting the server.
+    host.configure({ enabled: true, port, trustedDevices: trusted });
+    const pongPromise = nextMessage(ws1, (m) => m.type === 'pong');
+    ws1.send(JSON.stringify({ type: 'ping' }));
+    const pongMsg = await pongPromise;
+    assert.equal(pongMsg.type, 'pong');
+
+    // 2c. Pushing a snapshot while a selected deferred session is still hydrating must not
+    // overwrite the client's selectedSessionId back to sessions[0].
+    host.pushState({
+      ...sampleSnapshot,
+      details: { s1: sampleSnapshot.details.s1 },
+    });
+    const deferredState = (await nextMessage(ws1, (m) => m.type === 'state')).state as {
+      selectedSessionId: string;
+      selectedDetail: unknown;
+    };
+    assert.equal(deferredState.selectedSessionId, 's2');
+    assert.equal(deferredState.selectedDetail, null);
+    host.pushState(sampleSnapshot);
+    await nextMessage(ws1, (m) => m.type === 'state');
+
     // 3. Command forwarding from mobile to Desktop (including parity commands).
     ws1.send(
       JSON.stringify({

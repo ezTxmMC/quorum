@@ -6,5 +6,6 @@ pub mod markdown;
 pub mod motion;
 pub mod picker;
 pub mod primitives;
+pub mod scrollbar;
 pub mod selectable_text;
 pub mod text_input;

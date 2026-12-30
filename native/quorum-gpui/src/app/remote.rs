@@ -59,11 +59,18 @@ impl QuorumApp {
                         });
                 if !current_exists {
                     let fallback = server_selected
+                        .clone()
                         .or_else(|| state["sessions"][0]["id"].as_str().map(ToOwned::to_owned));
                     if let Some(id) = fallback {
                         self.remote_ui.client_session_id = Some(id.clone());
-                        self.remote_client.send_select_session(&id);
+                        if server_selected.as_deref() != Some(id.as_str()) {
+                            self.remote_client.send_select_session(&id);
+                        }
                     }
+                } else if let Some(cur) = self.remote_ui.client_session_id.clone()
+                    && server_selected.as_deref() != Some(cur.as_str())
+                {
+                    self.remote_client.send_select_session(&cur);
                 }
                 let next_count = state
                     .get("selectedDetail")

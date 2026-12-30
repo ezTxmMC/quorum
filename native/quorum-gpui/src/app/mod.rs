@@ -378,6 +378,7 @@ impl QuorumApp {
         crate::ui::motion::set_smooth_scroll_enabled(
             persisted.settings.appearance.smooth_scroll.unwrap_or(true),
         );
+        crate::ui::scrollbar::sync_theme(&theme);
         let initial_accent_hex = persisted.settings.accent.clone();
         let lang = Lang::from_code(&persisted.settings.language);
         let sidebar_width = persisted
@@ -1544,6 +1545,7 @@ impl QuorumApp {
         crate::ui::motion::set_smooth_scroll_enabled(
             persisted.settings.appearance.smooth_scroll.unwrap_or(true),
         );
+        crate::ui::scrollbar::sync_theme(&self.theme);
         let accent_hex = persisted.settings.accent.clone();
         self.lang = Lang::from_code(&persisted.settings.language);
         self.sidebar_width = persisted
@@ -2485,6 +2487,7 @@ impl Render for QuorumApp {
                             app.pending_chat_scroll_bottom = 0;
                             return false;
                         }
+                        crate::ui::motion::cancel_smooth_scroll("chat-messages-scroll");
                         app.chat_scroll.scroll_to_bottom();
                         if app.pending_chat_scroll_bottom > 0 {
                             cx.notify();
@@ -2525,11 +2528,19 @@ impl Render for QuorumApp {
             Route::Tools => render_tools_view(self, cx),
         };
 
+        let effective_ui_font = if cfg!(target_os = "linux") {
+            static INSTALLED_FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            let installed = INSTALLED_FONTS.get_or_init(|| cx.text_system().all_font_names());
+            crate::theme::pick_installed_linux_ui_font(theme.ui_font, installed)
+        } else {
+            theme.ui_font
+        };
+
         let content = div()
             .relative()
             .size_full()
             .text_color(theme.text)
-            .font_family(theme.ui_font)
+            .font_family(effective_ui_font)
             .when(self.sidebar_resizing || self.dock_resizing, |d| {
                 d.cursor_col_resize()
             })

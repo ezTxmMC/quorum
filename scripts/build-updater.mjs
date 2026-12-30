@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-// Das Update-Fenster wird nur für den AppImage-Austausch gebraucht; Windows und macOS aktualisieren über ihren Installer.
-if (process.platform !== 'linux') {
+// Das Update-Fenster ersetzt AppImages unter Linux und .app-Bundles unter macOS direkt im Hintergrund.
+if (process.platform !== 'linux' && process.platform !== 'darwin') {
   process.exit(0);
 }
 

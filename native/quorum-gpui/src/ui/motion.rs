@@ -13,10 +13,15 @@ use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const SMOOTH_SCROLL_RATE: f32 = 18.0;
-const SMOOTH_SCROLL_SNAP_PX: f32 = 0.35;
-const SMOOTH_SCROLL_WHEEL_BOOST: f32 = 1.15;
-const MAX_SMOOTH_SCROLL_HANDLES: usize = 128;
+const SMOOTH_SCROLL_RATE: f32 = 15.5;
+const SMOOTH_SCROLL_SNAP_PX: f32 = 0.25;
+const SMOOTH_SCROLL_WHEEL_BOOST: f32 = 1.25;
+const SMOOTH_SCROLL_FIRST_STEP_DT: f32 = 1.0 / 60.0;
+const SMOOTH_SCROLL_LINE_PX: f32 = 20.0;
+const SMOOTH_SCROLL_EDGE_EPS: f32 = 0.5;
+const SMOOTH_SCROLL_EXTERNAL_JUMP_EPS: f32 = 2.0;
+const MAX_SMOOTH_SCROLL_HANDLES: usize = 512;
+const EVICT_SMOOTH_SCROLL_BATCH: usize = 128;
 
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 static SMOOTH_SCROLL_ENABLED: AtomicBool = AtomicBool::new(true);
@@ -37,16 +42,51 @@ pub fn smooth_scroll_enabled() -> bool {
     SMOOTH_SCROLL_ENABLED.load(Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollOutcome {
+    pub dy: f32,
+    pub target_y: f32,
+    pub max_y: f32,
+}
+
 struct SmoothScrollEntry {
     handle: ScrollHandle,
     target_y: f32,
+    last_applied_y: f32,
     active: bool,
+    frame_scheduled: bool,
     last_tick: Instant,
+    last_used_seq: u64,
+    pre_scroll_offset: Option<(f32, f32)>,
 }
 
 thread_local! {
+    static SMOOTH_SCROLL_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static SMOOTH_SCROLL_REGISTRY: RefCell<HashMap<String, SmoothScrollEntry>> =
         RefCell::new(HashMap::new());
+}
+
+fn next_scroll_seq() -> u64 {
+    SMOOTH_SCROLL_SEQ.with(|c| {
+        let next = c.get().wrapping_add(1);
+        c.set(next);
+        next
+    })
+}
+
+fn evict_oldest_scroll_handles(map: &mut HashMap<String, SmoothScrollEntry>) {
+    if map.len() < MAX_SMOOTH_SCROLL_HANDLES {
+        return;
+    }
+    let mut inactive: Vec<(String, u64)> = map
+        .iter()
+        .filter(|(_, v)| !v.active && !v.frame_scheduled)
+        .map(|(k, v)| (k.clone(), v.last_used_seq))
+        .collect();
+    inactive.sort_by_key(|(_, seq)| *seq);
+    for (key, _) in inactive.into_iter().take(EVICT_SMOOTH_SCROLL_BATCH) {
+        map.remove(&key);
+    }
 }
 
 pub fn step_smooth_scroll(current: f32, target: f32, dt_secs: f32) -> (f32, bool) {
@@ -57,7 +97,7 @@ pub fn step_smooth_scroll(current: f32, target: f32, dt_secs: f32) -> (f32, bool
     if diff.abs() < SMOOTH_SCROLL_SNAP_PX {
         return (target, false);
     }
-    let dt = dt_secs.clamp(0.001, 0.05);
+    let dt = dt_secs.clamp(0.001, 0.033);
     let alpha = 1.0 - (-dt * SMOOTH_SCROLL_RATE).exp();
     let next = current + diff * alpha;
     if (target - next).abs() < SMOOTH_SCROLL_SNAP_PX {
@@ -67,30 +107,123 @@ pub fn step_smooth_scroll(current: f32, target: f32, dt_secs: f32) -> (f32, bool
     }
 }
 
+pub fn next_smooth_scroll_target(
+    cur_y: f32,
+    prev_target_y: f32,
+    was_active: bool,
+    dy: f32,
+    max_y: f32,
+) -> f32 {
+    let clamped_max = max_y.max(0.0);
+    // Reset momentum base immediately when reversing direction so the wheel never fights itself.
+    let opposing = was_active && (prev_target_y - cur_y) * dy < 0.0;
+    let base = if was_active && !opposing {
+        prev_target_y
+    } else {
+        cur_y
+    };
+    (base + dy * SMOOTH_SCROLL_WHEEL_BOOST).clamp(-clamped_max, 0.0)
+}
+
+pub fn can_axis_scroll_in_direction(
+    cur_offset: f32,
+    active_target: Option<f32>,
+    delta: f32,
+    max_offset: f32,
+) -> bool {
+    if !delta.is_finite()
+        || delta.abs() < 0.01
+        || !max_offset.is_finite()
+        || max_offset <= SMOOTH_SCROLL_EDGE_EPS
+    {
+        return false;
+    }
+    if delta > 0.0 {
+        let cur_has_room = cur_offset < -SMOOTH_SCROLL_EDGE_EPS;
+        let target_has_room = active_target.is_some_and(|t| t < -SMOOTH_SCROLL_EDGE_EPS);
+        return cur_has_room || target_has_room;
+    }
+    let limit = -(max_offset - SMOOTH_SCROLL_EDGE_EPS);
+    let cur_has_room = cur_offset > limit;
+    let target_has_room = active_target.is_some_and(|t| t > limit);
+    cur_has_room || target_has_room
+}
+
 pub fn smooth_scroll_handle(key: &str) -> ScrollHandle {
+    let seq = next_scroll_seq();
     SMOOTH_SCROLL_REGISTRY.with(|cell| {
         let mut map = cell.borrow_mut();
-        if let Some(entry) = map.get(key) {
+        if let Some(entry) = map.get_mut(key) {
+            entry.last_used_seq = seq;
             return entry.handle.clone();
         }
-        if map.len() >= MAX_SMOOTH_SCROLL_HANDLES {
-            map.retain(|_, v| v.active);
-            if map.len() >= MAX_SMOOTH_SCROLL_HANDLES {
-                map.clear();
-            }
-        }
+        evict_oldest_scroll_handles(&mut map);
         let handle = ScrollHandle::new();
         map.insert(
             key.to_owned(),
             SmoothScrollEntry {
                 handle: handle.clone(),
                 target_y: 0.0,
+                last_applied_y: 0.0,
                 active: false,
+                frame_scheduled: false,
                 last_tick: Instant::now(),
+                last_used_seq: seq,
+                pre_scroll_offset: None,
             },
         );
         handle
     })
+}
+
+/// Captures the exact clamped scroll offset during `DispatchPhase::Capture` before GPUI's
+/// built-in bubble-phase scroll listener mutates it unclamped or with mismatched line height.
+pub fn record_pre_scroll_offset(key: &str, handle: &ScrollHandle) {
+    let max_off = handle.max_offset();
+    let max_x = f32::from(max_off.x).max(0.0);
+    let max_y = f32::from(max_off.y).max(0.0);
+    let cur = handle.offset();
+    let clamped_x = f32::from(cur.x).clamp(-max_x, 0.0);
+    let clamped_y = f32::from(cur.y).clamp(-max_y, 0.0);
+    let seq = next_scroll_seq();
+
+    SMOOTH_SCROLL_REGISTRY.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let entry = map
+            .entry(key.to_owned())
+            .or_insert_with(|| SmoothScrollEntry {
+                handle: handle.clone(),
+                target_y: clamped_y,
+                last_applied_y: clamped_y,
+                active: false,
+                frame_scheduled: false,
+                last_tick: Instant::now(),
+                last_used_seq: seq,
+                pre_scroll_offset: None,
+            });
+        entry.handle = handle.clone();
+        entry.last_used_seq = seq;
+        entry.pre_scroll_offset = Some((clamped_x, clamped_y));
+    });
+}
+
+fn take_pre_scroll_offset(key: &str, handle: &ScrollHandle) -> (f32, f32) {
+    let recorded = SMOOTH_SCROLL_REGISTRY.with(|cell| {
+        cell.borrow_mut()
+            .get_mut(key)
+            .and_then(|entry| entry.pre_scroll_offset.take())
+    });
+    if let Some(pos) = recorded {
+        return pos;
+    }
+    let max_off = handle.max_offset();
+    let max_x = f32::from(max_off.x).max(0.0);
+    let max_y = f32::from(max_off.y).max(0.0);
+    let cur = handle.offset();
+    (
+        f32::from(cur.x).clamp(-max_x, 0.0),
+        f32::from(cur.y).clamp(-max_y, 0.0),
+    )
 }
 
 pub fn cancel_smooth_scroll(key: &str) {
@@ -109,23 +242,89 @@ pub fn cancel_all_smooth_scrolls() {
     });
 }
 
+/// Smoothly glides a vertical scroll container to `target_y` (e.g. jump-to-bottom),
+/// or snaps directly when smooth scrolling or motion is disabled.
+pub fn smooth_scroll_to_y(key: &str, handle: &ScrollHandle, target_y: f32, window: &mut Window) {
+    let max_y = f32::from(handle.max_offset().y).max(0.0);
+    let cur = handle.offset();
+    let cur_y = f32::from(cur.y).clamp(-max_y, 0.0);
+    let clamped_target = target_y.clamp(-max_y, 0.0);
+
+    if !smooth_scroll_enabled()
+        || reduce_motion_enabled()
+        || (clamped_target - cur_y).abs() < SMOOTH_SCROLL_SNAP_PX
+    {
+        cancel_smooth_scroll(key);
+        handle.set_offset(point(cur.x, px(clamped_target)));
+        window.refresh();
+        return;
+    }
+
+    let seq = next_scroll_seq();
+    let (first_y, should_schedule) = SMOOTH_SCROLL_REGISTRY.with(|cell| {
+        let mut map = cell.borrow_mut();
+        evict_oldest_scroll_handles(&mut map);
+        let entry = map
+            .entry(key.to_owned())
+            .or_insert_with(|| SmoothScrollEntry {
+                handle: handle.clone(),
+                target_y: cur_y,
+                last_applied_y: cur_y,
+                active: false,
+                frame_scheduled: false,
+                last_tick: Instant::now(),
+                last_used_seq: seq,
+                pre_scroll_offset: None,
+            });
+        entry.handle = handle.clone();
+        entry.last_used_seq = seq;
+        let (first_y, keep_going) =
+            step_smooth_scroll(cur_y, clamped_target, SMOOTH_SCROLL_FIRST_STEP_DT);
+        entry.target_y = clamped_target;
+        entry.last_applied_y = first_y;
+        entry.last_tick = Instant::now();
+        entry.active = keep_going;
+        let should_schedule = keep_going && !entry.frame_scheduled;
+        if should_schedule {
+            entry.frame_scheduled = true;
+        }
+        (first_y, should_schedule)
+    });
+
+    handle.set_offset(point(cur.x, px(first_y)));
+    window.refresh();
+    if should_schedule {
+        schedule_smooth_scroll_frame(key.to_owned(), handle.clone(), window);
+    }
+}
+
 fn schedule_smooth_scroll_frame(key: String, handle: ScrollHandle, window: &Window) {
     window.on_next_frame(move |window, _cx| {
         let step_result = SMOOTH_SCROLL_REGISTRY.with(|cell| {
             let mut map = cell.borrow_mut();
             let entry = map.get_mut(&key)?;
+            entry.frame_scheduled = false;
             if !entry.active {
                 return None;
             }
             let max_y = f32::from(handle.max_offset().y).max(0.0);
             let cur_offset = handle.offset();
-            let cur_y = f32::from(cur_offset.y);
+            let cur_y = f32::from(cur_offset.y).clamp(-max_y, 0.0);
+            // Yield immediately if an external scroll (e.g. scroll_to_bottom or thumb drag) moved the handle.
+            if (cur_y - entry.last_applied_y).abs() > SMOOTH_SCROLL_EXTERNAL_JUMP_EPS {
+                entry.active = false;
+                return None;
+            }
             entry.target_y = entry.target_y.clamp(-max_y, 0.0);
             let dt = entry.last_tick.elapsed().as_secs_f32();
             entry.last_tick = Instant::now();
             let (next_y, keep_going) = step_smooth_scroll(cur_y, entry.target_y, dt);
             handle.set_offset(point(cur_offset.x, px(next_y)));
+            entry.last_applied_y = next_y;
             entry.active = keep_going;
+            if keep_going {
+                entry.frame_scheduled = true;
+            }
             Some(keep_going)
         });
 
@@ -138,84 +337,245 @@ fn schedule_smooth_scroll_frame(key: String, handle: ScrollHandle, window: &Wind
     });
 }
 
+fn scroll_line_pixels(window: &Window) -> gpui::Pixels {
+    let scale = (f32::from(window.rem_size()) / BASE_REM_PX).clamp(0.75, 3.0);
+    px(SMOOTH_SCROLL_LINE_PX * scale)
+}
+
 /// Applies VSync-locked smooth scrolling for discrete mouse wheel ticks while keeping
-/// precision trackpad gestures 1:1 responsive, and stops scroll propagation to surfaces behind.
+/// precision trackpad gestures 1:1 responsive and strictly clamped.
+/// When `chain_scroll` is true (nested boxes), unconsumable edge/non-overflow scroll events
+/// restore the container's offset and bubble cleanly to the enclosing scroll section.
+pub fn handle_smooth_scroll_event_ex(
+    key: &str,
+    handle: &ScrollHandle,
+    ev: &ScrollEvent,
+    chain_scroll: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> ScrollOutcome {
+    let delta = ev.delta.pixel_delta(scroll_line_pixels(window));
+    let raw_dy = f32::from(delta.y);
+    let dy = if raw_dy.is_finite() { raw_dy } else { 0.0 };
+    let raw_dx = f32::from(delta.x);
+    let dx = if raw_dx.is_finite() { raw_dx } else { 0.0 };
+
+    let max_off = handle.max_offset();
+    let max_y = f32::from(max_off.y).max(0.0);
+    let max_x = f32::from(max_off.x).max(0.0);
+    let (pre_x, pre_y) = take_pre_scroll_offset(key, handle);
+
+    let active_target = SMOOTH_SCROLL_REGISTRY.with(|cell| {
+        cell.borrow()
+            .get(key)
+            .filter(|e| e.active)
+            .map(|e| e.target_y)
+    });
+
+    let can_y = can_axis_scroll_in_direction(pre_y, active_target, dy, max_y);
+    let can_x = can_axis_scroll_in_direction(pre_x, None, dx, max_x);
+
+    if chain_scroll && !can_y && !can_x {
+        handle.set_offset(point(px(pre_x), px(pre_y)));
+        cancel_smooth_scroll(key);
+        return ScrollOutcome {
+            dy,
+            target_y: pre_y,
+            max_y,
+        };
+    }
+
+    cx.stop_propagation();
+
+    let next_x = if max_x > SMOOTH_SCROLL_EDGE_EPS && dx.abs() >= 0.01 {
+        (pre_x + dx).clamp(-max_x, 0.0)
+    } else {
+        pre_x.clamp(-max_x, 0.0)
+    };
+
+    if max_y <= SMOOTH_SCROLL_EDGE_EPS || dy.abs() < 0.01 {
+        let clamped_y = pre_y.clamp(-max_y, 0.0);
+        handle.set_offset(point(px(next_x), px(clamped_y)));
+        cancel_smooth_scroll(key);
+        if (next_x - pre_x).abs() > 0.01 {
+            crate::ui::scrollbar::notify_scrolled(key, window, cx);
+            window.refresh();
+        }
+        return ScrollOutcome {
+            dy,
+            target_y: clamped_y,
+            max_y,
+        };
+    }
+
+    if !smooth_scroll_enabled() || ev.delta.precise() {
+        let next_y = (pre_y + dy).clamp(-max_y, 0.0);
+        handle.set_offset(point(px(next_x), px(next_y)));
+        cancel_smooth_scroll(key);
+        if (next_y - pre_y).abs() > 0.01 || (next_x - pre_x).abs() > 0.01 {
+            crate::ui::scrollbar::notify_scrolled(key, window, cx);
+            window.refresh();
+        }
+        return ScrollOutcome {
+            dy,
+            target_y: next_y,
+            max_y,
+        };
+    }
+
+    let seq = next_scroll_seq();
+    let (first_y, next_target, should_schedule) = SMOOTH_SCROLL_REGISTRY.with(|cell| {
+        let mut map = cell.borrow_mut();
+        evict_oldest_scroll_handles(&mut map);
+        let entry = map
+            .entry(key.to_owned())
+            .or_insert_with(|| SmoothScrollEntry {
+                handle: handle.clone(),
+                target_y: pre_y,
+                last_applied_y: pre_y,
+                active: false,
+                frame_scheduled: false,
+                last_tick: Instant::now(),
+                last_used_seq: seq,
+                pre_scroll_offset: None,
+            });
+        entry.handle = handle.clone();
+        entry.last_used_seq = seq;
+
+        let next_target = next_smooth_scroll_target(pre_y, entry.target_y, entry.active, dy, max_y);
+        let (first_y, keep_going) =
+            step_smooth_scroll(pre_y, next_target, SMOOTH_SCROLL_FIRST_STEP_DT);
+        entry.target_y = next_target;
+        entry.last_applied_y = first_y;
+        entry.last_tick = Instant::now();
+        entry.active = keep_going;
+        let should_schedule = keep_going && !entry.frame_scheduled;
+        if should_schedule {
+            entry.frame_scheduled = true;
+        }
+        (first_y, next_target, should_schedule)
+    });
+
+    handle.set_offset(point(px(next_x), px(first_y)));
+    if (next_target - pre_y).abs() > 0.01 || (next_x - pre_x).abs() > 0.01 {
+        crate::ui::scrollbar::notify_scrolled(key, window, cx);
+    }
+    window.refresh();
+    if should_schedule {
+        schedule_smooth_scroll_frame(key.to_owned(), handle.clone(), window);
+    }
+
+    ScrollOutcome {
+        dy,
+        target_y: next_target,
+        max_y,
+    }
+}
+
 pub fn handle_smooth_scroll_event(
     key: &str,
     handle: &ScrollHandle,
     ev: &ScrollEvent,
     window: &mut Window,
     cx: &mut App,
-) -> f32 {
-    cx.stop_propagation();
-    let dy: f32 = ev.delta.pixel_delta(window.line_height()).y.into();
-    if !smooth_scroll_enabled() || ev.delta.precise() || !dy.is_finite() || dy.abs() < 0.01 {
-        cancel_smooth_scroll(key);
-        return dy;
-    }
-
-    let max_y = f32::from(handle.max_offset().y).max(0.0);
-    let cur_offset = handle.offset();
-    if max_y <= 0.5 {
-        handle.set_offset(point(cur_offset.x, px(0.0)));
-        cancel_smooth_scroll(key);
-        return 0.0;
-    }
-
-    let raw_after_y = f32::from(cur_offset.y);
-    let prev_y = (raw_after_y - dy).clamp(-max_y, 0.0);
-    handle.set_offset(point(cur_offset.x, px(prev_y)));
-
-    let should_schedule = SMOOTH_SCROLL_REGISTRY.with(|cell| {
-        let mut map = cell.borrow_mut();
-        let entry = map
-            .entry(key.to_owned())
-            .or_insert_with(|| SmoothScrollEntry {
-                handle: handle.clone(),
-                target_y: prev_y,
-                active: false,
-                last_tick: Instant::now(),
-            });
-        entry.handle = handle.clone();
-        let base = if entry.active { entry.target_y } else { prev_y };
-        let next_target = (base + dy * SMOOTH_SCROLL_WHEEL_BOOST).clamp(-max_y, 0.0);
-        entry.target_y = next_target;
-        entry.last_tick = Instant::now();
-        if (next_target - prev_y).abs() < SMOOTH_SCROLL_SNAP_PX {
-            entry.active = false;
-            return false;
-        }
-        let was_active = entry.active;
-        entry.active = true;
-        !was_active
-    });
-
-    if should_schedule {
-        schedule_smooth_scroll_frame(key.to_owned(), handle.clone(), window);
-    }
-    dy
+) -> ScrollOutcome {
+    handle_smooth_scroll_event_ex(key, handle, ev, false, window, cx)
 }
 
-pub fn attach_smooth_scroll_y<E: StatefulInteractiveElement + Styled>(
-    el: E,
+pub fn smooth_scroll_container(
+    el: gpui::Stateful<gpui::Div>,
     key: impl Into<String>,
     handle: &ScrollHandle,
-) -> E {
+) -> crate::ui::scrollbar::SmoothScrollView {
     let key = key.into();
-    let handle_clone = handle.clone();
-    el.track_scroll(handle)
+    let wrapped = el
+        .track_scroll(handle)
         .overflow_y_scroll()
-        .occlude()
-        .on_scroll(move |ev, win, cx| {
-            handle_smooth_scroll_event(&key, &handle_clone, ev, win, cx);
-        })
+        .restrict_scroll_to_axis()
+        .occlude();
+    crate::ui::scrollbar::SmoothScrollView::new(wrapped, key, handle.clone())
 }
 
-pub fn smooth_scroll_y(id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+pub fn attach_smooth_scroll_y(
+    el: gpui::Stateful<gpui::Div>,
+    key: impl Into<String>,
+    handle: &ScrollHandle,
+) -> crate::ui::scrollbar::SmoothScrollView {
+    let key = key.into();
+    let handle_clone = handle.clone();
+    let key_for_scroll = key.clone();
+    smooth_scroll_container(el, key, handle).on_scroll(move |ev, win, cx| {
+        handle_smooth_scroll_event(&key_for_scroll, &handle_clone, ev, win, cx);
+    })
+}
+
+/// Nested vertical scroll container (thinking/tool outputs, inner lists, multiline inputs)
+/// that chains scrolling to its enclosing pane once it has no overflow or hits top/bottom.
+pub fn attach_smooth_scroll_y_nested(
+    el: gpui::Stateful<gpui::Div>,
+    key: impl Into<String>,
+    handle: &ScrollHandle,
+) -> crate::ui::scrollbar::SmoothScrollView {
+    let key = key.into();
+    let handle_clone = handle.clone();
+    let key_for_scroll = key.clone();
+    let wrapped = el
+        .track_scroll(handle)
+        .overflow_y_scroll()
+        .restrict_scroll_to_axis();
+    crate::ui::scrollbar::SmoothScrollView::new(wrapped, key, handle.clone()).on_scroll(
+        move |ev, win, cx| {
+            handle_smooth_scroll_event_ex(&key_for_scroll, &handle_clone, ev, true, win, cx);
+        },
+    )
+}
+
+pub fn smooth_scroll_y(id: impl Into<SharedString>) -> crate::ui::scrollbar::SmoothScrollView {
     let id_shared: SharedString = id.into();
     let key = id_shared.to_string();
     let handle = smooth_scroll_handle(&key);
     attach_smooth_scroll_y(div().id(id_shared), key, &handle)
+}
+
+pub fn smooth_scroll_y_nested(
+    id: impl Into<SharedString>,
+) -> crate::ui::scrollbar::SmoothScrollView {
+    let id_shared: SharedString = id.into();
+    let key = id_shared.to_string();
+    let handle = smooth_scroll_handle(&key);
+    attach_smooth_scroll_y_nested(div().id(id_shared), key, &handle)
+}
+
+/// Horizontal-only scrollable surface (code blocks, wide tables) with auto-hide overlay
+/// scrollbar that leaves vertical scroll bubbling cleanly to its parent container.
+pub fn smooth_scroll_x(id: impl Into<SharedString>) -> crate::ui::scrollbar::SmoothScrollView {
+    let id_shared: SharedString = id.into();
+    let key = id_shared.to_string();
+    let handle = smooth_scroll_handle(&key);
+    let handle_for_scroll = handle.clone();
+    let key_for_scroll = key.clone();
+    let inner = div()
+        .id(id_shared)
+        .track_scroll(&handle)
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .on_scroll(move |ev, win, cx| {
+            let delta = ev.delta.pixel_delta(scroll_line_pixels(win));
+            let raw_dx = f32::from(delta.x);
+            let dx = if raw_dx.is_finite() { raw_dx } else { 0.0 };
+            let max_x = f32::from(handle_for_scroll.max_offset().x).max(0.0);
+            let (pre_x, _) = take_pre_scroll_offset(&key_for_scroll, &handle_for_scroll);
+            if !can_axis_scroll_in_direction(pre_x, None, dx, max_x) {
+                handle_for_scroll.set_offset(point(px(pre_x), px(0.0)));
+                return;
+            }
+            let next_x = (pre_x + dx).clamp(-max_x, 0.0);
+            handle_for_scroll.set_offset(point(px(next_x), px(0.0)));
+            crate::ui::scrollbar::notify_scrolled(&key_for_scroll, win, cx);
+            win.refresh();
+            cx.stop_propagation();
+        });
+    crate::ui::scrollbar::SmoothScrollView::new(inner, key, handle)
 }
 
 // Calibrated to match Quorum's Lumen motion curves (--ease-out & --ease-spring).
@@ -261,10 +621,10 @@ pub fn pop_in<E: Styled + IntoElement + 'static>(
     element
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+            Animation::new(Duration::from_millis(190)).with_easing(ease_out_quint()),
             |el, t| {
                 let clamped = t.clamp(0.0, 1.0);
-                el.opacity(clamped).mt(em(6.0 * (1.0 - clamped)))
+                el.opacity(clamped).mt(em(7.0 * (1.0 - clamped)))
             },
         )
         .into_any_element()
@@ -281,20 +641,120 @@ pub fn pop_anchored<E: Styled + IntoElement + 'static>(
     element
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+            Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
             |el, t| el.opacity(t.clamp(0.0, 1.0)),
         )
         .into_any_element()
 }
 
-pub fn chevron_indicator(open: bool, color: Hsla) -> gpui::AnyElement {
-    let icon = icon_svg("chevron-down", 12.0, color);
-    if open {
-        return icon
-            .with_transformation(Transformation::rotate(percentage(0.5)))
-            .into_any_element();
+/// Spring-rotated downward chevron (0° closed ↔ 180° open) for expandable headers and pickers.
+pub fn chevron_spring(
+    id: impl Into<ElementId>,
+    open: bool,
+    size: f32,
+    color: Hsla,
+) -> gpui::AnyElement {
+    let icon = icon_svg("chevron-down", size, color);
+    if reduce_motion_enabled() {
+        if open {
+            return icon
+                .with_transformation(Transformation::rotate(percentage(0.5)))
+                .into_any_element();
+        }
+        return icon.into_any_element();
     }
-    icon.into_any_element()
+    icon.with_spring(id, spring_phase(SPRING_SNAPPY, open), |svg, phase| {
+        let turns = 0.5 * phase.0.clamp(-0.08, 1.08);
+        svg.with_transformation(Transformation::rotate(percentage(turns)))
+    })
+    .into_any_element()
+}
+
+/// Spring-rotated disclosure chevron (0° right ↔ 90° down) for tree groups, details, and cards.
+pub fn disclosure_chevron(
+    id: impl Into<ElementId>,
+    open: bool,
+    size: f32,
+    color: Hsla,
+) -> gpui::AnyElement {
+    let icon = icon_svg("chevron-right", size, color);
+    if reduce_motion_enabled() {
+        if open {
+            return icon
+                .with_transformation(Transformation::rotate(percentage(0.25)))
+                .into_any_element();
+        }
+        return icon.into_any_element();
+    }
+    icon.with_spring(id, spring_phase(SPRING_SNAPPY, open), |svg, phase| {
+        let turns = 0.25 * phase.0.clamp(-0.08, 1.08);
+        svg.with_transformation(Transformation::rotate(percentage(turns)))
+    })
+    .into_any_element()
+}
+
+/// Smooth unfolding transition for collapsible bodies (thinking, tools, details, sidebar groups).
+pub fn disclosure_enter<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.into_any_element();
+    }
+    div()
+        .w_full()
+        .overflow_hidden()
+        .child(element)
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(190)).with_easing(ease_out_quint()),
+            |el, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                el.opacity(clamped).mt(em(-5.0 * (1.0 - clamped)))
+            },
+        )
+        .into_any_element()
+}
+
+/// Soft slide-and-fade entrance for banners, toolbars, tab strips, and attachment rows.
+pub fn banner_enter<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+            |el, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                el.opacity(clamped).mt(em(6.0 * (1.0 - clamped)))
+            },
+        )
+        .into_any_element()
+}
+
+/// Velvety cross-fade + gentle lift when switching active chats or empty welcome states.
+pub fn chat_switch_enter<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> AnyElement {
+    if reduce_motion_enabled() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(175)).with_easing(ease_out_quint()),
+            |el, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                el.opacity(0.15 + 0.85 * clamped)
+                    .pt(em(6.0 * (1.0 - clamped)))
+            },
+        )
+        .into_any_element()
 }
 
 pub fn backdrop_in<E: Styled + InteractiveElement + IntoElement + 'static>(
@@ -310,7 +770,7 @@ pub fn backdrop_in<E: Styled + InteractiveElement + IntoElement + 'static>(
     occluded
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+            Animation::new(Duration::from_millis(175)).with_easing(ease_out_quint()),
             |el, t| el.opacity(t.clamp(0.0, 1.0)),
         )
         .into_any_element()
@@ -327,18 +787,18 @@ pub fn route_enter<E: Styled + IntoElement + 'static>(
     element
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
             move |el, t| {
                 let clamped = t.clamp(0.0, 1.0);
                 let rem = 1.0 - clamped;
                 let el = el.opacity(clamped);
                 if direction > 0 {
-                    return el.pl(em(16.0 * rem));
+                    return el.pl(em(12.0 * rem));
                 }
                 if direction < 0 {
-                    return el.pr(em(16.0 * rem));
+                    return el.pr(em(12.0 * rem));
                 }
-                el.pt(em(8.0 * rem))
+                el.pt(em(7.0 * rem))
             },
         )
         .into_any_element()
@@ -750,6 +1210,87 @@ mod tests {
             assert!(steps < 60, "smooth scroll did not settle within 1 second");
         }
         assert_eq!(cur, target);
+    }
+
+    #[test]
+    fn smooth_scroll_target_accumulates_same_direction_and_reverses_immediately() {
+        // Same direction accumulates cleanly up to the clamped bottom.
+        let down1 = next_smooth_scroll_target(-100.0, -200.0, true, -60.0, 500.0);
+        assert!((down1 - (-275.0)).abs() < 0.01);
+
+        // Reversing direction while gliding downward must reset momentum to cur_y instead of fighting.
+        let rev_up = next_smooth_scroll_target(-150.0, -450.0, true, 60.0, 500.0);
+        assert!(
+            rev_up > -150.0,
+            "expected upward target above cur_y, got {rev_up}"
+        );
+        assert!((rev_up - (-75.0)).abs() < 0.01);
+
+        // Clamping prevents phantom overscroll past top or bottom.
+        assert_eq!(
+            next_smooth_scroll_target(-10.0, -10.0, false, 80.0, 500.0),
+            0.0
+        );
+        assert_eq!(
+            next_smooth_scroll_target(-480.0, -480.0, false, -80.0, 500.0),
+            -500.0
+        );
+    }
+
+    #[test]
+    fn nested_scroll_chaining_yields_at_boundaries_and_without_overflow() {
+        // Non-scrollable box never traps scroll events.
+        assert!(!can_axis_scroll_in_direction(0.0, None, -60.0, 0.0));
+        assert!(!can_axis_scroll_in_direction(0.0, None, 60.0, 0.2));
+
+        // At top edge: scrolling up chains to parent, scrolling down consumes locally.
+        assert!(!can_axis_scroll_in_direction(0.0, None, 60.0, 300.0));
+        assert!(can_axis_scroll_in_direction(0.0, None, -60.0, 300.0));
+
+        // At bottom edge: scrolling down chains to parent, scrolling up consumes locally.
+        assert!(!can_axis_scroll_in_direction(-300.0, None, -60.0, 300.0));
+        assert!(can_axis_scroll_in_direction(-300.0, None, 60.0, 300.0));
+
+        // In the middle: both directions consume locally.
+        assert!(can_axis_scroll_in_direction(-120.0, None, 60.0, 300.0));
+        assert!(can_axis_scroll_in_direction(-120.0, None, -60.0, 300.0));
+    }
+
+    #[test]
+    fn lru_scroll_handle_eviction_preserves_recent_and_active_handles() {
+        let mut map = HashMap::new();
+        for idx in 0..MAX_SMOOTH_SCROLL_HANDLES {
+            map.insert(
+                format!("old-{idx}"),
+                SmoothScrollEntry {
+                    handle: ScrollHandle::new(),
+                    target_y: 0.0,
+                    last_applied_y: 0.0,
+                    active: idx == 0,
+                    frame_scheduled: false,
+                    last_tick: Instant::now(),
+                    last_used_seq: idx as u64,
+                    pre_scroll_offset: None,
+                },
+            );
+        }
+        evict_oldest_scroll_handles(&mut map);
+        assert!(
+            map.contains_key("old-0"),
+            "active handle must survive eviction"
+        );
+        assert!(
+            map.contains_key(&format!("old-{}", MAX_SMOOTH_SCROLL_HANDLES - 1)),
+            "most recently used handle must survive eviction"
+        );
+        assert!(
+            !map.contains_key("old-1"),
+            "oldest inactive handle should be evicted"
+        );
+        assert_eq!(
+            map.len(),
+            MAX_SMOOTH_SCROLL_HANDLES - EVICT_SMOOTH_SCROLL_BATCH
+        );
     }
 
     #[test]

@@ -218,8 +218,9 @@ impl QuorumApp {
             });
         }
 
-        let has_remote_clients =
-            self.store.remote_host.listening && !self.store.remote_host.clients.is_empty();
+        let has_remote_clients = (self.store.remote_host.listening
+            || self.store.remote_host.relay_connected)
+            && !self.store.remote_host.clients.is_empty();
         let remote_changed = self.store.remote_rev != self.last_remote_pushed_rev;
         let remote_push_due = (remote_changed
             && self.last_remote_push_at.elapsed() >= Duration::from_millis(350))
@@ -476,6 +477,7 @@ impl QuorumApp {
                 }
                 if touched_active && self.chat_follow_bottom {
                     self.pending_chat_scroll_bottom = self.pending_chat_scroll_bottom.max(1);
+                    crate::ui::motion::cancel_smooth_scroll("chat-messages-scroll");
                     self.chat_scroll.scroll_to_bottom();
                 }
                 true
@@ -504,6 +506,7 @@ impl QuorumApp {
                 }
                 if is_active && self.chat_follow_bottom {
                     self.pending_chat_scroll_bottom = self.pending_chat_scroll_bottom.max(1);
+                    crate::ui::motion::cancel_smooth_scroll("chat-messages-scroll");
                     self.chat_scroll.scroll_to_bottom();
                 }
                 true

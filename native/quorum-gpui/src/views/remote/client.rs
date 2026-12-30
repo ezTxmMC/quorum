@@ -328,7 +328,7 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
     let theme = &app.theme;
     match &app.remote_ui.client_status {
         RemoteClientStatus::Disconnected => div().into_any_element(),
-        RemoteClientStatus::Connecting { label } => div()
+        RemoteClientStatus::Connecting { label, detail } => div()
             .w_full()
             .p(em(12.0))
             .rounded(theme.radius)
@@ -338,11 +338,14 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
             .flex()
             .items_center()
             .justify_between()
+            .gap(em(10.0))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(em(8.0))
+                    .flex_1()
+                    .min_w_0()
                     .child(spinning_icon(
                         "rc-connecting-spin",
                         "loader-circle",
@@ -351,9 +354,24 @@ fn render_client_status_banner(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> 
                     ))
                     .child(
                         div()
-                            .text_size(em(12.5))
-                            .text_color(theme.accent)
-                            .child(SharedString::from(format!("Verbinde mit {label} …"))),
+                            .flex()
+                            .flex_col()
+                            .gap(em(2.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(em(12.5))
+                                    .text_color(theme.accent)
+                                    .child(SharedString::from(format!("Verbinde mit {label} …"))),
+                            )
+                            .when_some(detail.clone(), |col, reason| {
+                                col.child(
+                                    div()
+                                        .text_size(em(11.0))
+                                        .text_color(theme.muted)
+                                        .child(SharedString::from(reason)),
+                                )
+                            }),
                     ),
             )
             .child(

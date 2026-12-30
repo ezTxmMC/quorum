@@ -13,7 +13,7 @@ use crate::ui::brand::{provider_color, provider_icon_name};
 use crate::ui::icons::icon;
 use crate::ui::markdown::cached_image_exists;
 use crate::ui::motion::{
-    SPRING_SNAPPY, backdrop_in, chevron_indicator, pop_in, run_beam, spinning_icon, spring_phase,
+    SPRING_SNAPPY, backdrop_in, chevron_spring, pop_in, run_beam, spinning_icon, spring_phase,
 };
 use crate::ui::primitives::{
     anchored_above_popover, badge, btn, btn_danger, btn_ghost, btn_primary, composer_shell,
@@ -651,8 +651,10 @@ fn render_threed_composer(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                                 .truncate()
                                                 .child(SharedString::from(model_label)),
                                         )
-                                        .child(chevron_indicator(
+                                        .child(chevron_spring(
+                                            "3d-model-chev",
                                             app.model_picker_open,
+                                            12.0,
                                             theme.subtle,
                                         )),
                                 )

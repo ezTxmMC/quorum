@@ -633,7 +633,7 @@ pub(super) fn render_chat_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     theme,
                     "set-chat-import",
                     "Externe CLI-Verläufe automatisch importieren",
-                    "Synchronisiert lokale Claude-, Codex- und Kimi-Sitzungen.",
+                    "Synchronisiert lokale Claude-, Codex-, Antigravity- und Kimi-Sitzungen.",
                     auto_import,
                     false,
                     cx.listener(|this, _ev, _win, cx| {

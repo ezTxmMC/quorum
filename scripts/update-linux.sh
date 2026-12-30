@@ -20,6 +20,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_DIR="${QUORUM_DIR:-$HOME/.local/share/quorum}"
 TARGET="$INSTALL_DIR/Quorum.AppImage"
 BIN_LINK="$HOME/.local/bin/quorum"
+CLI_BIN_LINK="$HOME/.local/bin/quorum-cli"
 LEGACY_DIR="$HOME/.local/share/ai-hub"
 OLD_BIN_LINK="$HOME/.local/bin/ai-hub"                       # Vorgängername – wird mit aufgeräumt
 DESKTOP_FILE="$HOME/.local/share/applications/de.eztxm.quorum.desktop"
@@ -121,6 +122,7 @@ cp -f -- "$SOURCE" "$NEW_PATH"
 chmod +x "$NEW_PATH"
 TARGET="$NEW_PATH"
 ln -sf -- "$TARGET" "$BIN_LINK"
+ln -sf -- "$TARGET" "$CLI_BIN_LINK"
 rm -f -- "$OLD_BIN_LINK" "$OLD_DESKTOP_FILE" "$HOME/.local/share/applications/quorum.desktop"
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]

@@ -12,7 +12,7 @@ use crate::state::usage::{
 use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::{provider_color, provider_dot};
 use crate::ui::icons::icon;
-use crate::ui::motion::{bar_grow, chevron_indicator, spinning_icon, tab_enter};
+use crate::ui::motion::{bar_grow, chevron_spring, spinning_icon, tab_enter};
 use crate::ui::primitives::{
     SegmentedOption, animated_progress_bar, btn, h_divider, icon_btn, section_card,
     segmented_slider, simple_tooltip,
@@ -701,7 +701,7 @@ fn render_cli_limits_card(
                     .when(show_raw, |col| {
                         col.child(tab_enter(
                             SharedString::from(format!("cli-raw-box-{provider}")),
-                            crate::ui::motion::smooth_scroll_y(SharedString::from(format!(
+                            crate::ui::motion::smooth_scroll_y_nested(SharedString::from(format!(
                                 "cli-raw-scroll-{provider}"
                             )))
                             .w_full()
@@ -1021,7 +1021,12 @@ fn render_hub_usage_table_card(
                         .flex()
                         .items_center()
                         .gap(em(8.0))
-                        .child(chevron_indicator(open, theme.muted))
+                        .child(chevron_spring(
+                            "usage-details-chev",
+                            open,
+                            12.0,
+                            theme.muted,
+                        ))
                         .child(
                             div()
                                 .text_size(em(12.5))

@@ -3,8 +3,10 @@ use quorum_core::archive::data_directory;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     fs,
-    io::ErrorKind,
+    io::{self, ErrorKind},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     path::PathBuf,
     sync::{
         Arc,
@@ -14,8 +16,24 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tungstenite::{Message, connect};
+use tungstenite::{
+    HandshakeError, Message, WebSocket, client::IntoClientRequest, client_tls_with_config,
+    protocol::WebSocketConfig, stream::MaybeTlsStream,
+};
 use uuid::Uuid;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
+const LIVENESS_TIMEOUT: Duration = Duration::from_secs(75);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(15);
+const STABLE_SESSION_THRESHOLD: Duration = Duration::from_secs(10);
+const MAX_BACKOFF_SECS: u64 = 15;
+const MAX_WS_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_WS_REDIRECTS: u8 = 3;
+
+type ClientWebSocket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -44,6 +62,7 @@ pub enum RemoteClientStatus {
     Disconnected,
     Connecting {
         label: String,
+        detail: Option<String>,
     },
     PendingConfirm {
         confirm_code: String,
@@ -145,6 +164,7 @@ impl RemoteClientController {
 
         events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Connecting {
             label: mode_label(&request.mode),
+            detail: None,
         }));
 
         let shared_gen = Arc::clone(&self.generation);
@@ -262,16 +282,21 @@ fn run_ws_worker(args: WsWorkerArgs) {
             SessionEnd::DisconnectedByUser | SessionEnd::AuthDenied => return,
             SessionEnd::Dropped {
                 was_authenticated,
+                stable,
                 reason,
             } => {
                 if was_authenticated {
                     had_connected = true;
-                    backoff_secs = 1;
                     // Clear one-time pairing credentials now that a trusted token is active.
                     if host.token.is_some() {
                         pairing_code = None;
                         pairing_password = None;
                     }
+                }
+                // Only reset retry backoff if the session remained healthy long enough to avoid
+                // tight 1-second reconnect loops when a post-auth error drops immediately.
+                if stable {
+                    backoff_secs = 1;
                 }
                 if !had_connected {
                     if shared_gen.load(Ordering::SeqCst) == generation {
@@ -287,6 +312,7 @@ fn run_ws_worker(args: WsWorkerArgs) {
                 let label = format!("{} (Retry in {backoff_secs}s)", mode_label(&host.mode));
                 events_tx.send(RemoteClientEvent::Status(RemoteClientStatus::Connecting {
                     label,
+                    detail: Some(reason),
                 }));
                 let wait_until = Instant::now() + Duration::from_secs(backoff_secs);
                 while Instant::now() < wait_until {
@@ -295,7 +321,7 @@ fn run_ws_worker(args: WsWorkerArgs) {
                     }
                     thread::sleep(Duration::from_millis(200));
                 }
-                backoff_secs = (backoff_secs * 2).min(15);
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
             }
         }
     }
@@ -306,6 +332,7 @@ enum SessionEnd {
     AuthDenied,
     Dropped {
         was_authenticated: bool,
+        stable: bool,
         reason: String,
     },
 }
@@ -320,6 +347,167 @@ struct WsSessionCtx<'a> {
     events_tx: &'a EventSender<RemoteClientEvent>,
 }
 
+fn remote_ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_WS_FRAME_BYTES))
+}
+
+fn connect_tcp_with_timeout(addrs: &[SocketAddr], url: &str) -> Result<TcpStream, String> {
+    let mut last_err: Option<io::Error> = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    match last_err {
+        Some(err) => Err(format!("Verbindung zu {url} fehlgeschlagen: {err}")),
+        None => Err(format!("Keine erreichbare Adresse für {url} gefunden.")),
+    }
+}
+
+fn configure_nonblocking_socket(socket: &mut ClientWebSocket) {
+    let tcp = match socket.get_mut() {
+        MaybeTlsStream::Plain(tcp) => tcp,
+        MaybeTlsStream::Rustls(tls) => tls.get_mut(),
+        _ => return,
+    };
+    // Nonblocking I/O yields WouldBlock consistently on Linux, macOS and Windows, which both
+    // rustls::complete_io and tungstenite::read handle natively (unlike SO_RCVTIMEO TimedOut).
+    let _ = tcp.set_read_timeout(None);
+    let _ = tcp.set_write_timeout(None);
+    let _ = tcp.set_nodelay(true);
+    let _ = tcp.set_nonblocking(true);
+}
+
+fn connect_websocket(url: &str) -> Result<ClientWebSocket, String> {
+    let mut current_url = url.to_owned();
+    let config = remote_ws_config();
+
+    for attempt in 0..=MAX_WS_REDIRECTS {
+        let request = current_url
+            .as_str()
+            .into_client_request()
+            .map_err(|e| format!("Ungültige WebSocket-URL: {e}"))?;
+        let uri = request.uri();
+        let is_tls = uri
+            .scheme_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("wss"));
+        let raw_host = uri
+            .host()
+            .ok_or_else(|| format!("Kein Hostname in {current_url}."))?;
+        let host = raw_host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(raw_host);
+        let port = uri.port_u16().unwrap_or(if is_tls { 443 } else { 80 });
+        let addrs: Vec<SocketAddr> = (host, port)
+            .to_socket_addrs()
+            .map_err(|e| format!("Host {host} nicht auflösbar: {e}"))?
+            .collect();
+        let stream = connect_tcp_with_timeout(&addrs, &current_url)?;
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+
+        match client_tls_with_config(request, stream, Some(config), None) {
+            Ok((mut socket, _)) => {
+                configure_nonblocking_socket(&mut socket);
+                return Ok(socket);
+            }
+            Err(HandshakeError::Failure(tungstenite::Error::Http(res)))
+                if res.status().is_redirection() && attempt < MAX_WS_REDIRECTS =>
+            {
+                let Some(loc) = res
+                    .headers()
+                    .get("Location")
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err(format!("Redirect ohne Ziel von {current_url}."));
+                };
+                current_url = loc.to_owned();
+            }
+            Err(HandshakeError::Failure(err)) => {
+                return Err(format!("Verbindung zu {current_url} fehlgeschlagen: {err}"));
+            }
+            Err(HandshakeError::Interrupted(_)) => {
+                return Err(format!("Handshake mit {current_url} unterbrochen."));
+            }
+        }
+    }
+    Err(format!("Zu viele Weiterleitungen für {url}."))
+}
+
+fn is_transient_io(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+    )
+}
+
+fn drive_writes(
+    socket: &mut ClientWebSocket,
+    pending_writes: &mut VecDeque<Message>,
+    needs_flush: &mut bool,
+) -> Result<bool, String> {
+    let mut progressed = false;
+    if *needs_flush {
+        match socket.flush() {
+            Ok(()) => {
+                *needs_flush = false;
+                progressed = true;
+            }
+            Err(tungstenite::Error::Io(err)) if is_transient_io(&err) => {
+                return Ok(progressed);
+            }
+            Err(err) => return Err(format!("Senden fehlgeschlagen: {err}")),
+        }
+    }
+
+    while let Some(msg) = pending_writes.pop_front() {
+        match socket.write(msg) {
+            Ok(()) => {
+                *needs_flush = true;
+                progressed = true;
+            }
+            Err(tungstenite::Error::WriteBufferFull(unsent)) => {
+                pending_writes.push_front(unsent);
+                *needs_flush = true;
+                return Ok(progressed);
+            }
+            Err(tungstenite::Error::Io(err)) if is_transient_io(&err) => {
+                // Frame bytes are already queued in tungstenite's out_buffer; retry flush later.
+                *needs_flush = true;
+                return Ok(progressed);
+            }
+            Err(err) => return Err(format!("Senden fehlgeschlagen: {err}")),
+        }
+    }
+
+    if *needs_flush {
+        match socket.flush() {
+            Ok(()) => {
+                *needs_flush = false;
+                progressed = true;
+            }
+            Err(tungstenite::Error::Io(err)) if is_transient_io(&err) => {}
+            Err(err) => return Err(format!("Senden fehlgeschlagen: {err}")),
+        }
+    }
+
+    Ok(progressed)
+}
+
+fn session_dropped(authenticated_at: Option<Instant>, reason: String) -> SessionEnd {
+    SessionEnd::Dropped {
+        was_authenticated: authenticated_at.is_some(),
+        stable: authenticated_at.is_some_and(|t| t.elapsed() >= STABLE_SESSION_THRESHOLD),
+        reason,
+    }
+}
+
 fn run_ws_session(ctx: &WsSessionCtx<'_>, host: &mut SavedRemoteHost) -> SessionEnd {
     let WsSessionCtx {
         shared_gen,
@@ -330,20 +518,14 @@ fn run_ws_session(ctx: &WsSessionCtx<'_>, host: &mut SavedRemoteHost) -> Session
         out_rx,
         events_tx,
     } = *ctx;
-    let Ok((mut socket, _)) = connect(url) else {
-        return SessionEnd::Dropped {
-            was_authenticated: false,
-            reason: format!("Verbindung zu {url} fehlgeschlagen."),
-        };
-    };
 
-    if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
-        let _ = tcp.set_read_timeout(Some(Duration::from_millis(40)));
-    } else if let tungstenite::stream::MaybeTlsStream::Rustls(tls) = socket.get_mut() {
-        let _ = tls
-            .get_mut()
-            .set_read_timeout(Some(Duration::from_millis(40)));
-    }
+    // Discard stale commands queued before a reconnect so they cannot arrive ahead of `hello`.
+    while out_rx.try_recv().is_ok() {}
+
+    let mut socket = match connect_websocket(url) {
+        Ok(ws) => ws,
+        Err(reason) => return session_dropped(None, reason),
+    };
 
     let is_relay = matches!(host.mode, RemoteClientMode::Relay { .. });
     let hello_code = match &host.mode {
@@ -358,105 +540,153 @@ fn run_ws_session(ctx: &WsSessionCtx<'_>, host: &mut SavedRemoteHost) -> Session
         "password": pairing_password,
     });
 
+    let mut pending_writes: VecDeque<Message> = VecDeque::new();
+    let mut needs_flush = false;
     if let RemoteClientMode::Relay { code, .. } = &host.mode {
         let join = json!({
             "type": "client_join",
             "code": code,
             "device_name": host.device_name,
         });
-        let _ = socket.send(Message::Text(join.to_string().into()));
+        pending_writes.push_back(Message::Text(join.to_string().into()));
     } else {
-        let _ = socket.send(Message::Text(hello.to_string().into()));
+        pending_writes.push_back(Message::Text(hello.to_string().into()));
     }
 
     let mut last_ping = Instant::now();
-    let mut was_authenticated = false;
+    let mut last_inbound = Instant::now();
+    let mut authenticated_at: Option<Instant> = None;
 
     while shared_gen.load(Ordering::SeqCst) == generation {
-        while let Ok(wire) = out_rx.try_recv() {
-            if socket.send(Message::Text(wire.to_string().into())).is_err() {
-                return SessionEnd::Dropped {
-                    was_authenticated,
-                    reason: "Senden fehlgeschlagen.".to_owned(),
-                };
+        if authenticated_at.is_some() {
+            while let Ok(wire) = out_rx.try_recv() {
+                pending_writes.push_back(Message::Text(wire.to_string().into()));
+            }
+            if last_ping.elapsed() >= KEEPALIVE_INTERVAL {
+                last_ping = Instant::now();
+                if is_relay {
+                    let relay_ping = json!({ "type": "ping" });
+                    let host_ping = json!({ "type": "relay_send", "payload": { "type": "ping" } });
+                    pending_writes.push_back(Message::Text(relay_ping.to_string().into()));
+                    pending_writes.push_back(Message::Text(host_ping.to_string().into()));
+                } else {
+                    let ping = json!({ "type": "ping" });
+                    pending_writes.push_back(Message::Text(ping.to_string().into()));
+                }
+            }
+            if last_inbound.elapsed() >= LIVENESS_TIMEOUT {
+                let _ = socket.close(None);
+                return session_dropped(
+                    authenticated_at,
+                    "Verbindung unterbrochen (keine Antwort vom Host).".to_owned(),
+                );
             }
         }
 
-        if last_ping.elapsed() >= Duration::from_secs(20) {
-            last_ping = Instant::now();
-            let ping = if is_relay {
-                json!({ "type": "relay_send", "payload": { "type": "ping" } })
-            } else {
-                json!({ "type": "ping" })
-            };
-            let _ = socket.send(Message::Text(ping.to_string().into()));
-        }
+        let wrote = match drive_writes(&mut socket, &mut pending_writes, &mut needs_flush) {
+            Ok(progressed) => progressed,
+            Err(reason) => return session_dropped(authenticated_at, reason),
+        };
 
-        match socket.read() {
-            Ok(Message::Text(text)) => {
-                let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-                let msg_type = parsed["type"].as_str().unwrap_or_default();
-                if is_relay {
-                    match msg_type {
-                        "client_joined" => {
-                            let wire = json!({ "type": "relay_send", "payload": hello.clone() });
-                            let _ = socket.send(Message::Text(wire.to_string().into()));
-                        }
-                        "relay_error" => {
-                            let message = parsed["message"]
-                                .as_str()
-                                .unwrap_or("Relay-Fehler.")
-                                .to_owned();
-                            return SessionEnd::Dropped {
-                                was_authenticated,
-                                reason: message,
-                            };
-                        }
-                        "relay_host_left" => {
-                            return SessionEnd::Dropped {
-                                was_authenticated,
-                                reason: "Desktop-Host hat den Relay verlassen.".to_owned(),
-                            };
-                        }
-                        "relay_message" => {
-                            if let Some(inner) = parsed.get("payload") {
-                                if inner["type"].as_str() == Some("auth_ok") {
-                                    was_authenticated = true;
-                                }
-                                if handle_host_payload(inner, host, true, events_tx) {
-                                    return SessionEnd::AuthDenied;
+        let mut read_any = false;
+        loop {
+            if shared_gen.load(Ordering::SeqCst) != generation {
+                break;
+            }
+            match socket.read() {
+                Ok(Message::Text(text)) => {
+                    read_any = true;
+                    last_inbound = Instant::now();
+                    let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    let msg_type = parsed["type"].as_str().unwrap_or_default();
+                    if is_relay {
+                        match msg_type {
+                            "client_joined" => {
+                                let wire =
+                                    json!({ "type": "relay_send", "payload": hello.clone() });
+                                pending_writes.push_back(Message::Text(wire.to_string().into()));
+                                if let Err(reason) =
+                                    drive_writes(&mut socket, &mut pending_writes, &mut needs_flush)
+                                {
+                                    return session_dropped(authenticated_at, reason);
                                 }
                             }
+                            "relay_error" => {
+                                let message = parsed["message"]
+                                    .as_str()
+                                    .unwrap_or("Relay-Fehler.")
+                                    .to_owned();
+                                return session_dropped(authenticated_at, message);
+                            }
+                            "relay_host_left" => {
+                                return session_dropped(
+                                    authenticated_at,
+                                    "Desktop-Host hat den Relay verlassen.".to_owned(),
+                                );
+                            }
+                            "relay_message" => {
+                                if let Some(inner) = parsed.get("payload") {
+                                    if inner["type"].as_str() == Some("auth_ok") {
+                                        authenticated_at.get_or_insert_with(Instant::now);
+                                        last_ping = Instant::now();
+                                    }
+                                    if handle_host_payload(inner, host, true, events_tx) {
+                                        return SessionEnd::AuthDenied;
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
-                        _ => {}
+                        continue;
                     }
-                    continue;
+                    if parsed["type"].as_str() == Some("auth_ok") {
+                        authenticated_at.get_or_insert_with(Instant::now);
+                        last_ping = Instant::now();
+                    }
+                    if handle_host_payload(&parsed, host, false, events_tx) {
+                        return SessionEnd::AuthDenied;
+                    }
                 }
-                if parsed["type"].as_str() == Some("auth_ok") {
-                    was_authenticated = true;
+                Ok(Message::Ping(_)) => {
+                    read_any = true;
+                    last_inbound = Instant::now();
+                    // Flush tungstenite's automatically queued Pong immediately.
+                    needs_flush = true;
+                    if let Err(reason) =
+                        drive_writes(&mut socket, &mut pending_writes, &mut needs_flush)
+                    {
+                        return session_dropped(authenticated_at, reason);
+                    }
                 }
-                if handle_host_payload(&parsed, host, false, events_tx) {
-                    return SessionEnd::AuthDenied;
+                Ok(Message::Pong(_) | Message::Binary(_) | Message::Frame(_)) => {
+                    read_any = true;
+                    last_inbound = Instant::now();
+                }
+                Ok(Message::Close(frame)) => {
+                    let detail = frame
+                        .as_ref()
+                        .map(|f| f.reason.as_str().trim())
+                        .filter(|s| !s.is_empty());
+                    let reason = match detail {
+                        Some(msg) => format!("Verbindung wurde geschlossen ({msg})."),
+                        None => "Verbindung wurde geschlossen.".to_owned(),
+                    };
+                    return session_dropped(authenticated_at, reason);
+                }
+                Err(tungstenite::Error::Io(io_err)) if is_transient_io(&io_err) => break,
+                Err(error) => {
+                    return session_dropped(
+                        authenticated_at,
+                        format!("Verbindung getrennt: {error}"),
+                    );
                 }
             }
-            Ok(Message::Close(_)) => {
-                return SessionEnd::Dropped {
-                    was_authenticated,
-                    reason: "Verbindung wurde geschlossen.".to_owned(),
-                };
-            }
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(io_err))
-                if io_err.kind() == ErrorKind::WouldBlock
-                    || io_err.kind() == ErrorKind::TimedOut => {}
-            Err(error) => {
-                return SessionEnd::Dropped {
-                    was_authenticated,
-                    reason: format!("Verbindung getrennt: {error}"),
-                };
-            }
+        }
+
+        if !wrote && !read_any {
+            thread::sleep(IDLE_POLL_INTERVAL);
         }
     }
     let _ = socket.close(None);
@@ -612,6 +842,32 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::queue::event_channel;
+    use std::net::TcpListener;
+    use std::task::{Context, Poll, Waker};
+    use tungstenite::accept_with_config;
+
+    fn drain_events_until(
+        rx: &crate::state::queue::EventReceiver<RemoteClientEvent>,
+        timeout: Duration,
+        mut pred: impl FnMut(&[RemoteClientEvent]) -> bool,
+    ) -> Vec<RemoteClientEvent> {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut all = Vec::new();
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let mut fut = Box::pin(rx.recv_batch());
+            if let Poll::Ready(Some(batch)) = fut.as_mut().poll(&mut cx) {
+                all.extend(batch);
+                if pred(&all) {
+                    break;
+                }
+            } else {
+                thread::sleep(Duration::from_millis(15));
+            }
+        }
+        all
+    }
 
     #[test]
     fn formats_direct_ws_url_for_ipv4_and_ipv6() {
@@ -636,5 +892,228 @@ mod tests {
             "ws://localhost:3847/"
         );
         assert!(format_direct_ws_url("   ", 3847).is_err());
+    }
+
+    #[test]
+    fn stays_connected_across_large_state_ping_and_commands() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_done = Arc::new(AtomicU64::new(0));
+        let server_flag = Arc::clone(&server_done);
+
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let mut ws = accept_with_config(tcp, Some(remote_ws_config())).unwrap();
+            let hello = ws.read().unwrap();
+            assert!(matches!(hello, Message::Text(_)));
+
+            ws.send(Message::Text(
+                json!({
+                    "type": "auth_ok",
+                    "token": "0123456789abcdef0123456789abcdef",
+                    "deviceId": "dev-1",
+                    "hostName": "BigHost",
+                })
+                .to_string()
+                .into(),
+            ))
+            .unwrap();
+
+            // Send an 18 MiB state frame (exceeds tungstenite's default 16 MiB frame cap).
+            let large_blob = "x".repeat(18 * 1024 * 1024);
+            ws.send(Message::Text(
+                json!({
+                    "type": "state",
+                    "state": {
+                        "hostName": "BigHost",
+                        "selectedSessionId": "s1",
+                        "sessions": [{ "id": "s1", "title": "Huge" }],
+                        "selectedDetail": { "id": "s1", "blob": large_blob },
+                    }
+                })
+                .to_string()
+                .into(),
+            ))
+            .unwrap();
+
+            // Send a protocol Ping and wait for both Pong and select_session from client.
+            ws.send(Message::Ping(b"hb".to_vec().into())).unwrap();
+            let mut got_pong = false;
+            let mut got_select = false;
+            while !(got_pong && got_select) {
+                match ws.read().unwrap() {
+                    Message::Pong(data) if data.as_ref() == b"hb" => got_pong = true,
+                    Message::Text(txt) => {
+                        let v: Value = serde_json::from_str(&txt).unwrap();
+                        if v["type"] == "select_session" && v["sessionId"] == "s2" {
+                            got_select = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            server_flag.store(1, Ordering::SeqCst);
+            let _ = ws.close(None);
+        });
+
+        let (tx, rx) = event_channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let shared_gen = Arc::new(AtomicU64::new(1));
+        let host = SavedRemoteHost {
+            id: "test-host".to_owned(),
+            label: "BigHost".to_owned(),
+            mode: RemoteClientMode::Direct {
+                host: "127.0.0.1".to_owned(),
+                port,
+            },
+            device_name: "TestDesktop".to_owned(),
+            token: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            host_name: Some("BigHost".to_owned()),
+            last_connected_at: None,
+        };
+        let worker_gen = Arc::clone(&shared_gen);
+        let url = format!("ws://127.0.0.1:{port}/");
+        let worker = thread::spawn(move || {
+            run_ws_worker(WsWorkerArgs {
+                shared_gen: worker_gen,
+                generation: 1,
+                url,
+                host,
+                pairing_code: None,
+                pairing_password: None,
+                out_rx,
+                events_tx: tx,
+            });
+        });
+
+        let events = drain_events_until(&rx, Duration::from_secs(5), |evs| {
+            evs.iter().any(|e| matches!(e, RemoteClientEvent::State(_)))
+        });
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                RemoteClientEvent::Status(RemoteClientStatus::Connected { .. })
+            )),
+            "expected Connected status"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                RemoteClientEvent::Status(RemoteClientStatus::Connecting { .. })
+            )),
+            "must not drop into retry loop on 18 MiB frame"
+        );
+
+        out_tx
+            .send(json!({ "type": "select_session", "sessionId": "s2" }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server_done.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(server_done.load(Ordering::SeqCst), 1);
+
+        shared_gen.fetch_add(1, Ordering::SeqCst);
+        let _ = worker.join();
+        let _ = server.join();
+    }
+
+    #[test]
+    fn rapid_post_auth_drop_escalates_backoff_and_surfaces_reason() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (tcp, _) = listener.accept().unwrap();
+                let mut ws = accept_with_config(tcp, Some(remote_ws_config())).unwrap();
+                let _ = ws.read().unwrap();
+                ws.send(Message::Text(
+                    json!({
+                        "type": "auth_ok",
+                        "token": "0123456789abcdef0123456789abcdef",
+                        "deviceId": "dev-2",
+                        "hostName": "FlakyHost",
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .unwrap();
+                let _ = ws.close(Some(tungstenite::protocol::CloseFrame {
+                    code: tungstenite::protocol::frame::coding::CloseCode::Normal,
+                    reason: "host restarted".into(),
+                }));
+            }
+        });
+
+        let (tx, rx) = event_channel();
+        let (_out_tx, out_rx) = mpsc::channel();
+        let shared_gen = Arc::new(AtomicU64::new(1));
+        let host = SavedRemoteHost {
+            id: "flaky-host".to_owned(),
+            label: "FlakyHost".to_owned(),
+            mode: RemoteClientMode::Direct {
+                host: "127.0.0.1".to_owned(),
+                port,
+            },
+            device_name: "TestDesktop".to_owned(),
+            token: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            host_name: Some("FlakyHost".to_owned()),
+            last_connected_at: None,
+        };
+        let worker_gen = Arc::clone(&shared_gen);
+        let url = format!("ws://127.0.0.1:{port}/");
+        let worker = thread::spawn(move || {
+            run_ws_worker(WsWorkerArgs {
+                shared_gen: worker_gen,
+                generation: 1,
+                url,
+                host,
+                pairing_code: None,
+                pairing_password: None,
+                out_rx,
+                events_tx: tx,
+            });
+        });
+
+        let events = drain_events_until(&rx, Duration::from_secs(5), |evs| {
+            evs.iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        RemoteClientEvent::Status(RemoteClientStatus::Connecting { .. })
+                    )
+                })
+                .count()
+                >= 2
+        });
+        shared_gen.fetch_add(1, Ordering::SeqCst);
+        let _ = worker.join();
+        let _ = server.join();
+
+        let retries: Vec<(&str, Option<&str>)> = events
+            .iter()
+            .filter_map(|e| match e {
+                RemoteClientEvent::Status(RemoteClientStatus::Connecting { label, detail }) => {
+                    Some((label.as_str(), detail.as_deref()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            retries.len() >= 2,
+            "expected 2 retry events, got {retries:?}"
+        );
+        assert!(retries[0].0.contains("Retry in 1s"), "got {:?}", retries[0]);
+        assert!(
+            retries[0].1.is_some_and(|d| d.contains("host restarted")),
+            "expected close reason in detail, got {:?}",
+            retries[0]
+        );
+        assert!(
+            retries[1].0.contains("Retry in 2s"),
+            "rapid post-auth drop must escalate backoff instead of looping at 1s: {:?}",
+            retries[1]
+        );
     }
 }

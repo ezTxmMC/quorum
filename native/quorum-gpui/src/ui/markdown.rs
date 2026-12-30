@@ -10,7 +10,10 @@ use crate::ui::file_links::{
     parse_file_uri, parse_link_target, resolve_file_path,
 };
 use crate::ui::icons::icon;
-use crate::ui::motion::{pulsing_text, smooth_scroll_y, spinning_icon};
+use crate::ui::motion::{
+    disclosure_chevron, disclosure_enter, pulsing_text, smooth_scroll_x, smooth_scroll_y_nested,
+    spinning_icon,
+};
 use crate::ui::primitives::{badge, build_tooltip_view};
 use crate::ui::selectable_text::wrap_selectable_text;
 use gpui::{
@@ -1638,11 +1641,8 @@ fn render_code_block(
         .child({
             let code_size = (theme.chat_font_size - 1.5).max(10.5);
             let code_lh = code_size * (19.0 / 12.5);
-            div()
-                .id(SharedString::from(format!("code-scroll-{block_uid}-{idx}")))
+            smooth_scroll_x(SharedString::from(format!("code-scroll-{block_uid}-{idx}")))
                 .w_full()
-                .overflow_x_scroll()
-                .restrict_scroll_to_axis()
                 .px(em(13.0))
                 .py(em(11.0))
                 .font_family(theme.code_font)
@@ -1751,11 +1751,8 @@ fn render_table(
         .max(rows.iter().map(Vec::len).max().unwrap_or(0))
         .max(1);
     let col_align = |c: usize| alignments.get(c).copied().unwrap_or(TableAlign::Left);
-    div()
-        .id(SharedString::from(format!("tbl-{block_uid}-{idx}")))
+    smooth_scroll_x(SharedString::from(format!("tbl-{block_uid}-{idx}")))
         .w_full()
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
         .rounded(theme.radius_sm)
         .border_1()
         .border_color(theme.border)
@@ -1963,12 +1960,9 @@ fn render_details(
                     toggle_details_open(&click_key);
                     window.refresh();
                 })
-                .child(icon(
-                    if open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
+                .child(disclosure_chevron(
+                    SharedString::from(format!("det-chev-{block_uid}-{idx}")),
+                    open,
                     13.0,
                     if open { theme.accent } else { theme.muted },
                 ))
@@ -1988,7 +1982,8 @@ fn render_details(
                 ),
         )
         .when(open && !body.is_empty(), |col| {
-            col.child(
+            col.child(disclosure_enter(
+                SharedString::from(format!("det-body-{block_uid}-{idx}")),
                 div()
                     .w_full()
                     .px(em(14.0))
@@ -2007,7 +2002,7 @@ fn render_details(
                         body,
                         None,
                     )),
-            )
+            ))
         })
         .into_any_element()
 }
@@ -2688,30 +2683,30 @@ pub fn render_block(
                                     .child(SharedString::from(format!("({char_count})"))),
                             )
                         })
-                        .child(icon(
-                            if is_open {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
+                        .child(disclosure_chevron(
+                            SharedString::from(format!("think-chev-{block_key}")),
+                            is_open,
                             12.0,
                             theme.subtle,
                         )),
                 )
                 .when(is_open && !text.is_empty(), |d| {
-                    d.child(
-                        smooth_scroll_y(SharedString::from(format!("think-body-{block_key}")))
-                            .w_full()
-                            .max_h(em(200.0))
-                            .px(em(12.0))
-                            .py(em(9.0))
-                            .border_t_1()
-                            .border_color(with_alpha(theme.border, 0.7))
-                            .text_size(em(12.5))
-                            .line_height(em(19.0))
-                            .text_color(theme.muted)
-                            .child(SharedString::from(text.clone())),
-                    )
+                    d.child(disclosure_enter(
+                        SharedString::from(format!("think-open-{block_key}")),
+                        smooth_scroll_y_nested(SharedString::from(format!(
+                            "think-body-{block_key}"
+                        )))
+                        .w_full()
+                        .max_h(em(200.0))
+                        .px(em(12.0))
+                        .py(em(9.0))
+                        .border_t_1()
+                        .border_color(with_alpha(theme.border, 0.7))
+                        .text_size(em(12.5))
+                        .line_height(em(19.0))
+                        .text_color(theme.muted)
+                        .child(SharedString::from(text.clone())),
+                    ))
                 })
                 .into_any_element()
         }
@@ -2814,12 +2809,9 @@ pub fn render_block(
                             )
                         })
                         .when(has_details, |row| {
-                            row.child(icon(
-                                if expanded {
-                                    "chevron-down"
-                                } else {
-                                    "chevron-right"
-                                },
+                            row.child(disclosure_chevron(
+                                SharedString::from(format!("tool-chev-{block_key}")),
+                                expanded,
                                 11.5,
                                 theme.subtle,
                             ))
@@ -2829,47 +2821,50 @@ pub fn render_block(
                     let input_pretty = (!input.is_null())
                         .then(|| serde_json::to_string_pretty(input).unwrap_or_default())
                         .filter(|s| !s.is_empty());
-                    col.child(
-                        smooth_scroll_y(SharedString::from(format!("tool-detail-{block_key}")))
-                            .w_full()
-                            .max_h(em(240.0))
-                            .border_t_1()
-                            .border_color(with_alpha(theme.border, 0.7))
-                            .bg(with_alpha(theme.base, 0.35))
-                            .p(em(10.0))
-                            .flex()
-                            .flex_col()
-                            .gap(em(8.0))
-                            .when_some(input_pretty, |d, inp| {
+                    col.child(disclosure_enter(
+                        SharedString::from(format!("tool-open-{block_key}")),
+                        smooth_scroll_y_nested(SharedString::from(format!(
+                            "tool-detail-{block_key}"
+                        )))
+                        .w_full()
+                        .max_h(em(240.0))
+                        .border_t_1()
+                        .border_color(with_alpha(theme.border, 0.7))
+                        .bg(with_alpha(theme.base, 0.35))
+                        .p(em(10.0))
+                        .flex()
+                        .flex_col()
+                        .gap(em(8.0))
+                        .when_some(input_pretty, |d, inp| {
+                            d.child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(em(11.0))
+                                    .line_height(em(16.5))
+                                    .text_color(theme.muted)
+                                    .child(SharedString::from(inp)),
+                            )
+                        })
+                        .when_some(
+                            output
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .map(ToOwned::to_owned),
+                            |d, out| {
                                 d.child(
                                     div()
+                                        .pt(em(6.0))
+                                        .border_t_1()
+                                        .border_color(with_alpha(theme.border, 0.5))
                                         .font_family("JetBrains Mono")
                                         .text_size(em(11.0))
                                         .line_height(em(16.5))
-                                        .text_color(theme.muted)
-                                        .child(SharedString::from(inp)),
+                                        .text_color(if failed { theme.bad } else { theme.text })
+                                        .child(SharedString::from(out)),
                                 )
-                            })
-                            .when_some(
-                                output
-                                    .as_deref()
-                                    .filter(|s| !s.is_empty())
-                                    .map(ToOwned::to_owned),
-                                |d, out| {
-                                    d.child(
-                                        div()
-                                            .pt(em(6.0))
-                                            .border_t_1()
-                                            .border_color(with_alpha(theme.border, 0.5))
-                                            .font_family("JetBrains Mono")
-                                            .text_size(em(11.0))
-                                            .line_height(em(16.5))
-                                            .text_color(if failed { theme.bad } else { theme.text })
-                                            .child(SharedString::from(out)),
-                                    )
-                                },
-                            ),
-                    )
+                            },
+                        ),
+                    ))
                 })
                 .into_any_element()
         }

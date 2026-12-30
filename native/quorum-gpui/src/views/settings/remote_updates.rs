@@ -793,7 +793,7 @@ fn render_update_status_card(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                     upd.notes.as_deref().filter(|n| !n.trim().is_empty()),
                     |col, notes| {
                         col.child(
-                            crate::ui::motion::smooth_scroll_y("upd-notes-scroll")
+                            crate::ui::motion::smooth_scroll_y_nested("upd-notes-scroll")
                                 .max_h(em(220.0))
                                 .p(em(10.0))
                                 .rounded(theme.radius_sm)

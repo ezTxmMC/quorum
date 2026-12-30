@@ -310,6 +310,7 @@ jobs:
           key: desktop-gpui-${{ matrix.name }}-v2
           workspaces: |
             native -> target
+            native/updater -> target
 
       - name: Install Dependencies
         run: npm ci

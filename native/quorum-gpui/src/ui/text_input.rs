@@ -919,13 +919,19 @@ impl Render for TextInput {
             .text_size(self.font_size)
             .line_height(em(20.0));
 
-        if self.multiline {
-            let key = format!("text-input-{:?}", cx.entity_id());
-            container =
-                crate::ui::motion::attach_smooth_scroll_y(container, key, &self.scroll_handle);
-        } else {
-            container = container.overflow_hidden();
-        }
+        let entity_key = format!("text-input-{:?}", cx.entity_id());
+        let finish_container = |c: gpui::Stateful<gpui::Div>| -> gpui::AnyElement {
+            if self.multiline {
+                crate::ui::motion::attach_smooth_scroll_y_nested(
+                    c,
+                    entity_key.clone(),
+                    &self.scroll_handle,
+                )
+                .into_any_element()
+            } else {
+                c.overflow_hidden().into_any_element()
+            }
+        };
 
         if !self.borderless {
             let border = if focused { theme.accent } else { theme.border };
@@ -945,29 +951,31 @@ impl Render for TextInput {
                 cx.entity_id().as_u64(),
                 self.caret_epoch
             ));
-            return container.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .text_color(theme.subtle)
-                    .when(active_blink, |d| {
-                        d.child(
-                            div()
-                                .mr(em(1.0))
-                                .child(blinking_caret(caret_id, theme.accent)),
-                        )
-                    })
-                    .when(focused && !active_blink, |d| {
-                        d.child(
-                            div()
-                                .mr(em(1.0))
-                                .w(em(1.5))
-                                .h(em(16.0))
-                                .rounded(px(1.0))
-                                .bg(with_alpha(theme.accent, 0.45)),
-                        )
-                    })
-                    .child(self.placeholder.clone()),
+            return finish_container(
+                container.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .text_color(theme.subtle)
+                        .when(active_blink, |d| {
+                            d.child(
+                                div()
+                                    .mr(em(1.0))
+                                    .child(blinking_caret(caret_id, theme.accent)),
+                            )
+                        })
+                        .when(focused && !active_blink, |d| {
+                            d.child(
+                                div()
+                                    .mr(em(1.0))
+                                    .w(em(1.5))
+                                    .h(em(16.0))
+                                    .rounded(px(1.0))
+                                    .bg(with_alpha(theme.accent, 0.45)),
+                            )
+                        })
+                        .child(self.placeholder.clone()),
+                ),
             );
         }
 
@@ -1044,13 +1052,15 @@ impl Render for TextInput {
                 .into_any_element()
         };
 
-        container.child(
-            div()
-                .relative()
-                .w_full()
-                .text_color(theme.text)
-                .child(styled)
-                .child(overlay_wrapper),
+        finish_container(
+            container.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .text_color(theme.text)
+                    .child(styled)
+                    .child(overlay_wrapper),
+            ),
         )
     }
 }

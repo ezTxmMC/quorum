@@ -377,6 +377,43 @@ pub fn resolve_ui_font(value: Option<&str>) -> &'static str {
         .map_or(".SystemUIFont", |(_, family)| *family)
 }
 
+const LINUX_UI_FONT_FALLBACKS: [&str; 9] = [
+    "IBM Plex Sans",
+    "Noto Sans",
+    "Inter",
+    "Roboto",
+    "Fira Sans",
+    "Ubuntu",
+    "DejaVu Sans",
+    "Cantarell",
+    "Liberation Sans",
+];
+
+/// Resolves an installed multi-weight sans-serif font on Linux when `.SystemUIFont` (mapped to
+/// `IBM Plex Sans` by `gpui_platform_linux`) or a chosen family is missing, preventing GPUI's
+/// fallback stack from stripping `FontWeight::BOLD` / `EXTRA_BOLD` down to `NORMAL`.
+pub fn pick_installed_linux_ui_font(
+    requested: &'static str,
+    installed_fonts: &[String],
+) -> &'static str {
+    if requested != ".SystemUIFont"
+        && installed_fonts
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(requested))
+    {
+        return requested;
+    }
+    for candidate in LINUX_UI_FONT_FALLBACKS {
+        if installed_fonts
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(candidate))
+        {
+            return candidate;
+        }
+    }
+    requested
+}
+
 pub fn resolve_code_font(value: Option<&str>) -> &'static str {
     let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
         return default_code_font();
@@ -1035,5 +1072,20 @@ mod tests {
         let roundtrip: crate::state::models::Settings =
             serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
         assert_eq!(roundtrip.appearance, parsed.appearance);
+    }
+
+    #[test]
+    fn picks_installed_linux_ui_font_when_system_default_is_absent() {
+        let installed = vec!["Adwaita Sans".to_owned(), "Noto Sans".to_owned()];
+        assert_eq!(
+            pick_installed_linux_ui_font(".SystemUIFont", &installed),
+            "Noto Sans"
+        );
+        assert_eq!(
+            pick_installed_linux_ui_font("Inter", &installed),
+            "Noto Sans"
+        );
+        let with_inter = vec!["Inter".to_owned(), "Noto Sans".to_owned()];
+        assert_eq!(pick_installed_linux_ui_font("Inter", &with_inter), "Inter");
     }
 }

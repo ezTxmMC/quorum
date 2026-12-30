@@ -15,11 +15,18 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Mutex, mpsc},
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::{
+    accept_async_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
+
+const MAX_RELAY_WS_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RELAY_WS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 type Sender = mpsc::UnboundedSender<String>;
 
 struct HostEntry {
+    host_id: u64,
     host_name: String,
     sender: Sender,
     clients: HashMap<String, Sender>,
@@ -81,7 +88,7 @@ enum Outbound<'a> {
 
 enum Role {
     Unbound,
-    Host { code: String },
+    Host { code: String, host_id: u64 },
     Client { code: String, client_id: String },
 }
 
@@ -142,7 +149,11 @@ pub async fn start_relay(bind_addr: SocketAddr) -> io::Result<RelayHandle> {
 }
 
 async fn handle_connection(stream: TcpStream, state: Arc<Mutex<RelayState>>) {
-    let Ok(ws) = accept_async(stream).await else {
+    let _ = stream.set_nodelay(true);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_RELAY_WS_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_RELAY_WS_FRAME_BYTES));
+    let Ok(ws) = accept_async_with_config(stream, Some(config)).await else {
         return;
     };
     let (mut ws_sink, mut ws_stream) = ws.split();
@@ -219,6 +230,7 @@ async fn process_inbound(
                 return true;
             }
             let mut guard = state.lock().await;
+            let host_id = guard.next_id.fetch_add(1, Ordering::Relaxed) + 1;
             if let Some(previous) = guard.hosts.remove(&normalized) {
                 for client in previous.clients.values() {
                     send_json(client, &Outbound::RelayHostLeft);
@@ -227,6 +239,7 @@ async fn process_inbound(
             guard.hosts.insert(
                 normalized.clone(),
                 HostEntry {
+                    host_id,
                     host_name,
                     sender: tx.clone(),
                     clients: HashMap::new(),
@@ -234,6 +247,7 @@ async fn process_inbound(
             );
             *role = Role::Host {
                 code: normalized.clone(),
+                host_id,
             };
             send_json(tx, &Outbound::HostRegistered { code: &normalized });
             true
@@ -278,8 +292,8 @@ async fn process_inbound(
         Inbound::RelaySend { client_id, payload } => {
             let guard = state.lock().await;
             match role {
-                Role::Host { code } => {
-                    let Some(host) = guard.hosts.get(code) else {
+                Role::Host { code, host_id } => {
+                    let Some(host) = guard.hosts.get(code).filter(|h| h.host_id == *host_id) else {
                         return false;
                     };
                     if let Some(target_id) = client_id.as_deref() {
@@ -337,7 +351,16 @@ async fn cleanup_role(role: Role, state: &Arc<Mutex<RelayState>>) {
     let mut guard = state.lock().await;
     match role {
         Role::Unbound => {}
-        Role::Host { code } => {
+        Role::Host { code, host_id } => {
+            // Only remove the active host slot if this closing socket still owns it so a stale
+            // host disconnect can never evict a freshly re-registered host under the same code.
+            let owns_slot = guard
+                .hosts
+                .get(&code)
+                .is_some_and(|entry| entry.host_id == host_id);
+            if !owns_slot {
+                return;
+            }
             let Some(host) = guard.hosts.remove(&code) else {
                 return;
             };
@@ -440,6 +463,72 @@ mod tests {
         let reply = read_json(&mut client_rx).await;
         assert_eq!(reply["type"], "relay_message");
         assert_eq!(reply["payload"]["type"], "auth_ok");
+
+        handle.stop();
+    }
+
+    #[tokio::test]
+    async fn stale_host_disconnect_does_not_evict_reconnected_host() {
+        let handle = start_relay("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let url = format!("ws://{}/ws", handle.addr);
+
+        let (host1_ws, _) = connect_async(&url).await.unwrap();
+        let (mut host1_tx, mut host1_rx) = host1_ws.split();
+        host1_tx
+            .send(Message::Text(
+                json!({"type": "host_register", "code": "RECN-1234", "host_name": "HostV1"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(read_json(&mut host1_rx).await["type"], "host_registered");
+
+        // Reconnected host takes over the same code before the stale host socket closes.
+        let (host2_ws, _) = connect_async(&url).await.unwrap();
+        let (mut host2_tx, mut host2_rx) = host2_ws.split();
+        host2_tx
+            .send(Message::Text(
+                json!({"type": "host_register", "code": "RECN-1234", "host_name": "HostV2"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(read_json(&mut host2_rx).await["type"], "host_registered");
+
+        let (client_ws, _) = connect_async(&url).await.unwrap();
+        let (mut client_tx, mut client_rx) = client_ws.split();
+        client_tx
+            .send(Message::Text(
+                json!({"type": "client_join", "code": "RECN-1234", "device_name": "Desktop"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let joined = read_json(&mut client_rx).await;
+        assert_eq!(joined["type"], "client_joined");
+        assert_eq!(joined["host_name"], "HostV2");
+        let _ = read_json(&mut host2_rx).await;
+
+        // Closing the stale HostV1 socket must not remove HostV2 or kick the client.
+        let _ = host1_tx.close().await;
+        drop(host1_tx);
+        drop(host1_rx);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        client_tx
+            .send(Message::Text(
+                json!({"type": "relay_send", "payload": {"type": "ping"}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let forwarded = read_json(&mut host2_rx).await;
+        assert_eq!(forwarded["type"], "relay_message");
+        assert_eq!(forwarded["payload"]["type"], "ping");
 
         handle.stop();
     }

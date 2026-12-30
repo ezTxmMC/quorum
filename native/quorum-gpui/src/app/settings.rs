@@ -255,6 +255,7 @@ impl QuorumApp {
                 .smooth_scroll
                 .unwrap_or(true),
         );
+        crate::ui::scrollbar::sync_theme(&self.theme);
         self.propagate_theme_to_inputs(cx);
         self.broadcast_popout_terminal_style();
         cx.notify();

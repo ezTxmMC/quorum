@@ -9,8 +9,8 @@ use crate::theme::{Theme, em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::motion::{
-    SPRING_SMOOTH, backdrop_in, pop_in, pulsing_dot, smooth_scroll_y, spinning_icon,
-    spring_scalar_snapped,
+    SPRING_SMOOTH, backdrop_in, disclosure_chevron, disclosure_enter, pop_in, pulsing_dot,
+    smooth_scroll_y, spinning_icon, spring_scalar_snapped, tab_enter,
 };
 use crate::ui::primitives::{
     btn, btn_ghost, btn_primary, h_divider, icon_btn, icon_btn_danger, icon_for_btn,
@@ -265,11 +265,21 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
             .into_any_element();
     }
 
-    let content = match app.store.route {
-        Route::Conversation => render_conversation_sidebar(app, cx),
-        Route::ThreeD => render_threed_sidebar(app, cx),
-        _ => render_chat_sidebar(app, cx),
+    let (route_tag, content) = match app.store.route {
+        Route::Conversation => ("conv", render_conversation_sidebar(app, cx)),
+        Route::ThreeD => ("3d", render_threed_sidebar(app, cx)),
+        _ => ("chat", render_chat_sidebar(app, cx)),
     };
+    let content = tab_enter(
+        SharedString::from(format!("sb-route-{route_tag}")),
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(content),
+    );
 
     let theme = &app.theme;
     let total_w = app.sidebar_width + 8.0;
@@ -536,12 +546,9 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                             .flex()
                                             .items_center()
                                             .gap(em(4.0))
-                                            .child(icon(
-                                                if pinned_collapsed {
-                                                    "chevron-right"
-                                                } else {
-                                                    "chevron-down"
-                                                },
+                                            .child(disclosure_chevron(
+                                                "sb-chev-pinned",
+                                                !pinned_collapsed,
                                                 11.0,
                                                 theme.subtle,
                                             ))
@@ -563,7 +570,8 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                             )
                             .when(!pinned_collapsed || !needle.is_empty(), |list| {
                                 let can_reorder = proj.pinned.len() >= 2;
-                                list.child(
+                                list.child(disclosure_enter(
+                                    "sb-list-pinned",
                                     div()
                                         .w_full()
                                         .flex()
@@ -580,7 +588,7 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                 )
                                             })
                                         })),
-                                )
+                                ))
                             }),
                     )
                 })
@@ -603,12 +611,9 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.toggle_group_collapse("__main_section__", cx);
                                 }))
-                                .child(icon(
-                                    if main_section_collapsed {
-                                        "chevron-right"
-                                    } else {
-                                        "chevron-down"
-                                    },
+                                .child(disclosure_chevron(
+                                    "sb-chev-main",
+                                    !main_section_collapsed,
                                     11.0,
                                     theme.subtle,
                                 ))
@@ -806,12 +811,11 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                                         this.toggle_group_collapse(&toggle_key, cx);
                                                     },
                                                 ))
-                                                .child(icon(
-                                                    if collapsed {
-                                                        "chevron-right"
-                                                    } else {
-                                                        "chevron-down"
-                                                    },
+                                                .child(disclosure_chevron(
+                                                    SharedString::from(format!(
+                                                        "sb-chev-grp-{group_key}"
+                                                    )),
+                                                    !collapsed,
                                                     12.0,
                                                     theme.subtle,
                                                 ))
@@ -988,25 +992,31 @@ fn render_chat_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                                 } else {
                                     items.as_slice()
                                 };
-                                list.child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(em(1.0))
-                                        .when(group_by != "none", |inner| {
-                                            inner
-                                                .ml(em(12.0))
-                                                .pl(em(4.0))
-                                                .border_l_1()
-                                                .border_color(theme.border)
+                                let inner = div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(em(1.0))
+                                    .when(group_by != "none", |inner| {
+                                        inner
+                                            .ml(em(12.0))
+                                            .pl(em(4.0))
+                                            .border_l_1()
+                                            .border_color(theme.border)
+                                    })
+                                    .children(render_indices.iter().filter_map(|&idx| {
+                                        app.store.data.sessions.get(idx).map(|s| {
+                                            render_chat_row(app, s, group_by, needle, false, cx)
                                         })
-                                        .children(render_indices.iter().filter_map(|&idx| {
-                                            app.store.data.sessions.get(idx).map(|s| {
-                                                render_chat_row(app, s, group_by, needle, false, cx)
-                                            })
-                                        })),
-                                )
+                                    }));
+                                list.child(if !collapsed {
+                                    disclosure_enter(
+                                        SharedString::from(format!("sb-grp-body-{group_key}")),
+                                        inner,
+                                    )
+                                } else {
+                                    inner.into_any_element()
+                                })
                             })
                     }))
                 }),

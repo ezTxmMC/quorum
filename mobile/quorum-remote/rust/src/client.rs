@@ -20,7 +20,13 @@ use tokio::{
     sync::{RwLock, broadcast, mpsc},
     task::JoinHandle,
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
+
+const MAX_MOBILE_WS_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const MAX_MOBILE_WS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 struct InnerState {
     status: ConnectionStatus,
@@ -425,7 +431,14 @@ impl RemoteEngine {
         hello_code: Option<String>,
         hello_password: Option<String>,
     ) -> LoopOutcome {
-        let connected = tokio::time::timeout(Duration::from_secs(12), connect_async(url)).await;
+        let ws_config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MOBILE_WS_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_MOBILE_WS_FRAME_BYTES));
+        let connected = tokio::time::timeout(
+            Duration::from_secs(12),
+            connect_async_with_config(url, Some(ws_config), true),
+        )
+        .await;
         let ws = match connected {
             Ok(Ok((stream, _))) => stream,
             Ok(Err(error)) => {

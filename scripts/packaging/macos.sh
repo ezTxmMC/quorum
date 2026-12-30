@@ -23,7 +23,7 @@ fi
 CLI_BIN="${CLI_BIN:-native/bin/quorum-cli}"
 
 for req in "$GPUI_BIN" "$CLI_BIN" dist-service/quorum-service.mjs dist-electron/chat-worker.js \
-  native/bin/quorum-chat-host native/bin/quorum-3d-engine build/icon.icns; do
+  native/bin/quorum-chat-host native/bin/quorum-3d-engine native/bin/quorum-updater build/icon.icns; do
   if [[ ! -f "$req" ]]; then
     echo "Missing required build artifact: $req" >&2
     exit 1
@@ -49,8 +49,8 @@ cp build/icon.icns "$RES_DIR/icon.icns"
 printf '{"name":"quorum","version":"%s"}\n' "$VERSION_CLEAN" > "$RES_DIR/package.json"
 cp dist-service/quorum-service.mjs "$RES_DIR/dist-service/"
 cp dist-electron/chat-worker.js "$RES_DIR/dist-electron/"
-cp native/bin/quorum-chat-host native/bin/quorum-3d-engine "$RES_DIR/native/bin/"
-chmod 0755 "$RES_DIR/native/bin/quorum-chat-host" "$RES_DIR/native/bin/quorum-3d-engine"
+cp native/bin/quorum-chat-host native/bin/quorum-3d-engine native/bin/quorum-updater "$RES_DIR/native/bin/"
+chmod 0755 "$RES_DIR/native/bin/quorum-chat-host" "$RES_DIR/native/bin/quorum-3d-engine" "$RES_DIR/native/bin/quorum-updater"
 cp python/*.py python/requirements.txt "$RES_DIR/python/"
 
 # Bundle Node 24 runtime so Finder-launched .app never depends on shell PATH.

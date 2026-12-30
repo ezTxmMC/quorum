@@ -235,7 +235,7 @@ pub fn render_models_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEl
                                     )
                                     .when(app.models_ui.py_logs_open, |col| {
                                         col.child(
-                                            crate::ui::motion::smooth_scroll_y("py-logs-box")
+                                            crate::ui::motion::smooth_scroll_y_nested("py-logs-box")
                                                 .w_full()
                                                 .max_h(em(180.0))
                                                 .p(em(8.0))
@@ -726,7 +726,7 @@ fn render_repo_inspector(app: &QuorumApp, info: &Value, cx: &mut Context<QuorumA
                 ),
         )
         .child(
-            crate::ui::motion::smooth_scroll_y("hf-insp-file-list")
+            crate::ui::motion::smooth_scroll_y_nested("hf-insp-file-list")
                 .max_h(em(220.0))
                 .flex()
                 .flex_col()
