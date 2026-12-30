@@ -1,4 +1,5 @@
 import type { ChatJob } from './chat-host/types';
+import type { CodeArtToolRecord, DockerProgress, DockerStatus } from './agent-security';
 import type { HostInstallPlan } from './cli-packages';
 import type { SandboxProgress, SandboxProvider, SandboxResult, SandboxStatus } from './sandbox';
 import type { AnimationPreview, ToolId, ToolStatus } from './threed';
@@ -95,6 +96,13 @@ export function createHub(transport: DesktopTransport) {
     sandboxRemove: (provider: SandboxProvider): Promise<SandboxResult> => invoke('sandbox:remove', provider),
     sandboxTerminal: (id: string, provider: SandboxProvider, cols: number, rows: number): Promise<{ mode: 'pty' | 'pipe' | 'missing' }> => invoke('sandbox:terminal', id, provider, cols, rows),
     onSandboxProgress: (callback: (progress: SandboxProgress) => void) => sub('sandbox:progress', callback),
+    dockerStatus: (image?: string): Promise<DockerStatus> => invoke('docker:status', image),
+    dockerBuildImage: (image?: string): Promise<SandboxResult> => invoke('docker:build-image', image),
+    dockerInstallProvider: (provider: SandboxProvider, image?: string): Promise<SandboxResult> => invoke('docker:install', provider, image),
+    dockerTerminal: (id: string, provider: ProviderId, cols: number, rows: number, cwd?: string): Promise<{ mode: 'pty' | 'pipe' | 'missing' }> => invoke('docker:terminal', id, provider, cols, rows, cwd),
+    onDockerProgress: (callback: (progress: DockerProgress) => void) => sub('docker:progress', callback),
+    codeArtTools: (cwd: string): Promise<CodeArtToolRecord[]> => invoke('codeart:tools', cwd),
+    codeArtDeleteTool: (cwd: string, name: string): Promise<boolean> => invoke('codeart:delete-tool', cwd, name),
     termShells: (): Promise<{ id: string; name: string; path: string }[]> => invoke('term:shells'),
     termWrite: (id: string, d: string): Promise<void> => invoke('term:write', id, d),
     termResize: (id: string, c: number, r: number): Promise<void> => invoke('term:resize', id, c, r),

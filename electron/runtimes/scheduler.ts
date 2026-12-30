@@ -5,12 +5,12 @@ export type { ModelStats, LoadedInfo } from '../../shared/contracts/models';
 // Die Runtime wird aus den Kompatibilitätsregeln (shared/compat.ts) gewählt, sofern das Modell sie nicht festlegt.
 import { freemem } from 'node:os';
 import type { Backend, ModelDescriptor, ModelRecord, RuntimeId } from '../../shared/models';
-import { compatibleRuntimes } from '../../shared/compat';
+import { compatibleRuntimes } from '../../shared/compat.ts';
 import type { LoadedHandle, Memory } from './adapter';
-import { isOomError, startLlama, estimateGguf } from './llamacpp';
-import { loadPy, estimatePy } from './pyworker';
-import { ggufVersion } from '../models/inspect';
-import { snapshot } from './resources';
+import { isOomError, startLlama, estimateGguf } from './llamacpp.ts';
+import { loadPy, estimatePy } from './pyworker.ts';
+import { ggufVersion } from '../models/inspect.ts';
+import { snapshot } from './resources.ts';
 
 export interface Lease<T extends LoadedHandle = LoadedHandle> {
   model: T;

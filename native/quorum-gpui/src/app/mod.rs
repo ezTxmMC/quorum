@@ -314,6 +314,7 @@ pub struct QuorumApp {
     pub ollama_pulls: HashMap<String, Value>,
     pub cli_install_progress: HashMap<String, Value>,
     pub sandbox_progress: HashMap<String, Value>,
+    pub docker_progress: HashMap<String, Value>,
     pub model_downloads: HashMap<String, Value>,
     pub py_logs: Vec<String>,
     pub threed_tool_progress: HashMap<String, Value>,
@@ -1083,6 +1084,70 @@ impl QuorumApp {
             input.set_text(initial_quick_hotkey, cx);
             input
         });
+        let initial_docker_image = store
+            .data
+            .settings
+            .agent_security
+            .docker
+            .image
+            .clone()
+            .unwrap_or_else(|| "quorum-agent:latest".to_owned());
+        let docker_image_input = cx.new(|cx| {
+            let weak_di = weak.clone();
+            let mut input =
+                TextInput::new(cx, theme, "quorum-agent:latest").on_change(move |text, _w, cx| {
+                    let next = (!text.trim().is_empty()).then(|| text.trim().to_owned());
+                    let _ = weak_di.update(cx, |app, cx| {
+                        app.store.data.settings.agent_security.docker.image = next;
+                        app.store.mark_settings_dirty();
+                        app.sync_settings_to_backend(cx);
+                    });
+                });
+            input.set_text(initial_docker_image, cx);
+            input
+        });
+        let initial_docker_memory = store
+            .data
+            .settings
+            .agent_security
+            .docker
+            .memory_limit
+            .clone()
+            .unwrap_or_default();
+        let docker_memory_input = cx.new(|cx| {
+            let weak_dm = weak.clone();
+            let mut input = TextInput::new(cx, theme, "z. B. 4g").on_change(move |text, _w, cx| {
+                let next = (!text.trim().is_empty()).then(|| text.trim().to_owned());
+                let _ = weak_dm.update(cx, |app, cx| {
+                    app.store.data.settings.agent_security.docker.memory_limit = next;
+                    app.store.mark_settings_dirty();
+                    app.sync_settings_to_backend(cx);
+                });
+            });
+            input.set_text(initial_docker_memory, cx);
+            input
+        });
+        let initial_docker_cpu = store
+            .data
+            .settings
+            .agent_security
+            .docker
+            .cpu_limit
+            .clone()
+            .unwrap_or_default();
+        let docker_cpu_input = cx.new(|cx| {
+            let weak_dc = weak.clone();
+            let mut input = TextInput::new(cx, theme, "z. B. 2").on_change(move |text, _w, cx| {
+                let next = (!text.trim().is_empty()).then(|| text.trim().to_owned());
+                let _ = weak_dc.update(cx, |app, cx| {
+                    app.store.data.settings.agent_security.docker.cpu_limit = next;
+                    app.store.mark_settings_dirty();
+                    app.sync_settings_to_backend(cx);
+                });
+            });
+            input.set_text(initial_docker_cpu, cx);
+            input
+        });
         let provider_ui = ProviderManageUi {
             quick_hotkey_input,
             model_search: cx.new(|cx| {
@@ -1117,6 +1182,10 @@ impl QuorumApp {
             local_resources: None,
             local_runtime_info: None,
             sandbox_statuses: HashMap::new(),
+            docker_status: None,
+            docker_image_input,
+            docker_memory_input,
+            docker_cpu_input,
             host_install_plans: HashMap::new(),
             hw_accel_restart_needed: false,
             host_password_visible: false,
@@ -1375,6 +1444,7 @@ impl QuorumApp {
             ollama_pulls: HashMap::new(),
             cli_install_progress: HashMap::new(),
             sandbox_progress: HashMap::new(),
+            docker_progress: HashMap::new(),
             model_downloads: HashMap::new(),
             py_logs: Vec::new(),
             threed_tool_progress: HashMap::new(),
@@ -1758,6 +1828,9 @@ impl QuorumApp {
             "settings:general" => self.open_settings(SettingsTab::General, cx),
             "settings:appearance" => self.open_settings(SettingsTab::Appearance, cx),
             "settings:providers" => self.open_settings(SettingsTab::Providers, cx),
+            "settings:security" | "settings:docker" | "settings:codeart" => {
+                self.open_settings(SettingsTab::Security, cx);
+            }
             "settings:terminal" => self.open_settings(SettingsTab::Terminal, cx),
             "settings:remote" => self.open_settings(SettingsTab::Remote, cx),
             "settings:usage" => self.open_settings(SettingsTab::Usage, cx),

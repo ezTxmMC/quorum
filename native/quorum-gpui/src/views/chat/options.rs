@@ -61,6 +61,44 @@ pub(super) fn render_options_panel(
     let oss = sess.options.oss.unwrap_or(false);
     let sandbox_term = sess.options.sandbox_terminal.unwrap_or(false);
     let ephemeral = sess.options.ephemeral.unwrap_or(false);
+    let global_access = app
+        .store
+        .data
+        .settings
+        .agent_security
+        .default_access_mode
+        .as_deref()
+        .unwrap_or("user-restricted");
+    let chat_access_override = sess.options.access_mode.clone();
+    let effective_access = chat_access_override.as_deref().unwrap_or(global_access);
+    let docker_forced = matches!(effective_access, "container-only" | "container-host-info");
+    let global_docker = app
+        .store
+        .data
+        .settings
+        .agent_security
+        .docker
+        .providers
+        .get(&prov)
+        .copied()
+        .unwrap_or_else(|| {
+            app.store
+                .data
+                .settings
+                .agent_security
+                .docker
+                .enabled
+                .unwrap_or(false)
+        });
+    let dockerized_on = docker_forced || sess.options.dockerized.unwrap_or(global_docker);
+    let codeart_on = sess.options.code_art.unwrap_or_else(|| {
+        app.store
+            .data
+            .settings
+            .experimental
+            .code_art
+            .unwrap_or(false)
+    });
 
     type AppToggleFn = Box<dyn Fn(&mut QuorumApp, &mut Context<QuorumApp>)>;
     let toggle_row = |id: &'static str, label: &'static str, on: bool, on_toggle: AppToggleFn| {
@@ -753,6 +791,101 @@ pub(super) fn render_options_panel(
                         )
                     })
                 })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(em(7.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(section_eyebrow(theme, "SICHERHEIT, DOCKER & CODEART"))
+                                .child(
+                                    btn_ghost(theme)
+                                        .id("opt-open-sec-settings")
+                                        .px(em(6.0))
+                                        .py(em(2.0))
+                                        .text_size(em(10.5))
+                                        .text_color(theme.accent)
+                                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                                            this.open_settings(SettingsTab::Security, cx);
+                                        }))
+                                        .child("Einstellungen"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(em(4.0))
+                                .children(
+                                    [
+                                        (None, "Standard"),
+                                        (Some("container-only"), "Nur Container"),
+                                        (Some("container-host-info"), "Container + PC-Info"),
+                                        (Some("user-restricted"), "User-Schutz"),
+                                        (Some("unlimited"), "Unlimited"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(val, lbl)| {
+                                        let active = chat_access_override.as_deref() == val;
+                                        let id_slug = val.unwrap_or("default");
+                                        let next_val = val.map(ToOwned::to_owned);
+                                        btn(theme)
+                                            .id(SharedString::from(format!("opt-acc-{id_slug}")))
+                                            .px(em(7.5))
+                                            .py(em(3.5))
+                                            .text_size(em(11.0))
+                                            .bg(if active {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.surface
+                                            })
+                                            .border_color(if active {
+                                                theme.accent
+                                            } else {
+                                                theme.border
+                                            })
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                let v = next_val.clone();
+                                                this.store.update_active_options(|o| {
+                                                    o.access_mode = v;
+                                                });
+                                                cx.notify();
+                                            }))
+                                            .child(lbl)
+                                    }),
+                                ),
+                        )
+                        .child(toggle_row(
+                            "opt-dockerized",
+                            if docker_forced {
+                                "Im Docker-Container (durch Modus erzwungen)"
+                            } else {
+                                "Im Docker-Container ausführen (Dockerize)"
+                            },
+                            dockerized_on,
+                            Box::new(move |this, _cx| {
+                                if !docker_forced {
+                                    this.store.update_active_options(|o| {
+                                        o.dockerized = Some(!dockerized_on);
+                                    });
+                                }
+                            }),
+                        ))
+                        .child(toggle_row(
+                            "opt-codeart",
+                            "Experimental: CodeArt (eigene Tools statt MCP)",
+                            codeart_on,
+                            Box::new(move |this, _cx| {
+                                this.store.update_active_options(|o| {
+                                    o.code_art = Some(!codeart_on);
+                                });
+                            }),
+                        )),
+                )
                 .child(
                     div().flex().items_center().gap(em(8.0)).child(
                         btn(theme)

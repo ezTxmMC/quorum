@@ -429,6 +429,10 @@ pub struct Settings {
     #[serde(default, deserialize_with = "deserialize_string_map_skip_nulls")]
     pub sandboxed: HashMap<String, String>,
     #[serde(default)]
+    pub agent_security: AgentSecuritySettings,
+    #[serde(default)]
+    pub experimental: ExperimentalSettings,
+    #[serde(default)]
     pub threed: Option<ThreeDSettings>,
     #[serde(default)]
     pub quick_hotkey: Option<String>,
@@ -501,6 +505,8 @@ impl Default for Settings {
             llama_binary: None,
             local_runtime: None,
             sandboxed: HashMap::new(),
+            agent_security: AgentSecuritySettings::default(),
+            experimental: ExperimentalSettings::default(),
             threed: None,
             quick_hotkey: Some("CommandOrControl+Shift+Space".to_owned()),
             ui_zoom: None,
@@ -543,6 +549,55 @@ fn default_provider() -> String {
 }
 fn default_channel() -> String {
     "release".to_owned()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerAgentSettings {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub memory_limit: Option<String>,
+    #[serde(default)]
+    pub cpu_limit: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub pids_limit: Option<u64>,
+    #[serde(default)]
+    pub network: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub providers: HashMap<String, bool>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSecuritySettings {
+    #[serde(default)]
+    pub default_access_mode: Option<String>,
+    #[serde(default)]
+    pub docker: DockerAgentSettings,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExperimentalSettings {
+    #[serde(default)]
+    pub code_art: Option<bool>,
+    #[serde(default)]
+    pub code_art_runtime: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub code_art_max_steps: Option<u64>,
+    #[serde(default)]
+    pub code_art_persist_tools: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_js_u64")]
+    pub code_art_timeout_ms: Option<u64>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -699,6 +754,12 @@ pub struct ProviderOptions {
     pub sandbox_terminal: Option<bool>,
     #[serde(default)]
     pub live_input: Option<bool>,
+    #[serde(default)]
+    pub access_mode: Option<String>,
+    #[serde(default)]
+    pub dockerized: Option<bool>,
+    #[serde(default)]
+    pub code_art: Option<bool>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }

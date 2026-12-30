@@ -354,6 +354,19 @@ pub fn build_palette_items_for_query(app: &QuorumApp, raw_query: &str) -> Vec<Pa
             action: PaletteAction::OpenSettings(SettingsTab::Providers),
         },
         PaletteItem {
+            id: "cmd-settings-security".into(),
+            label: tr(lang, "Sicherheit, Docker & CodeArt").into(),
+            subtitle: tr(
+                lang,
+                "KI-Agenten dockerizen, 4 Zugriffsmodi und Experimental CodeArt konfigurieren",
+            )
+            .into(),
+            icon_name: "shield",
+            provider_dot_id: None,
+            shortcut: None,
+            action: PaletteAction::OpenSettings(SettingsTab::Security),
+        },
+        PaletteItem {
             id: "cmd-settings-usage".into(),
             label: tr(lang, "Nutzung & Limits öffnen").into(),
             subtitle: tr(lang, "Token-Statistiken und Kontingent-Limits").into(),

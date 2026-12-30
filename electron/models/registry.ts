@@ -3,8 +3,8 @@
 import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { join } from 'node:path';
 import type { ModelRecord } from '../../shared/models';
-import { dataDir } from '../store';
-import { defaultTextCapabilities } from './inspect';
+import { dataDir } from '../store.ts';
+import { defaultTextCapabilities } from './inspect.ts';
 
 const file = () => join(dataDir(), 'models.json');
 

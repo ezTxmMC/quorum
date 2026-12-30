@@ -19,6 +19,12 @@ export interface CliArgs {
   provider?: string;
   model?: string;
   permission?: string;
+  /** Zugriffsmodus: container-only | container-host-info | user-restricted | unlimited */
+  accessMode?: string;
+  /** Agent im Docker-Container starten (--docker). */
+  docker?: boolean;
+  /** Experimental: CodeArt (selbst-gecodete Tools statt Tools/MCP). */
+  codeArt?: boolean;
   theme?: 'dark' | 'light';
   continueLast: boolean;
   json: boolean;
@@ -37,11 +43,12 @@ export function resolvePath(p: string, cwd: string): string {
   return resolve(cwd, p);
 }
 
-const VALUE_FLAGS: Record<string, 'folder' | 'provider' | 'model' | 'permission'> = {
+const VALUE_FLAGS: Record<string, 'folder' | 'provider' | 'model' | 'permission' | 'accessMode'> = {
   '-C': 'folder', '--cwd': 'folder', '--folder': 'folder',
   '-P': 'provider', '--provider': 'provider',
   '-m': 'model', '--model': 'model',
   '--permission': 'permission',
+  '--access-mode': 'accessMode',
 };
 
 /** Schalter, die Chromium/Electron selbst auswerten – sie sind kein Fehler. */
@@ -74,6 +81,8 @@ export function parseArgs(argv: string[], cwd: string): CliArgs {
       case '-n': case '--new-window': a.newWindow = true; break;
       case '-r': case '--reuse-window': a.reuseWindow = true; break;
       case '--json': a.json = true; break;
+      case '--docker': a.docker = true; break;
+      case '--codeart': case '--code-art': a.codeArt = true; break;
       case '-c': case '--continue': a.continueLast = true; break;
       case '-p': case '--print': { const v = value(); if (v !== undefined) a.print = v; break; }
       case '--theme': { const v = value(); if (v === 'dark' || v === 'light') a.theme = v; break; }
@@ -115,6 +124,9 @@ Options:
   -P, --provider <id>          claude | codex | antigravity | kimi | opencode | acp | ollama | local | api
   -m, --model <id>             Model id
       --permission <mode>      Provider permission mode (see the in-app mode names)
+      --docker                 Run the AI agent inside an isolated Docker container
+      --access-mode <mode>     container-only | container-host-info | user-restricted | unlimited
+      --codeart                Experimental: replace built-in tools/MCP with AI self-coded tools
       --theme <dark|light>     TUI color theme override
   -c, --continue               TUI: continue the latest chat of the folder
   -n, --new-window             Open a new window even if Quorum is already running

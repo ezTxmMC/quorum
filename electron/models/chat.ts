@@ -5,10 +5,10 @@ export type { LocalImageResult } from '../../shared/contracts/models';
 import type { ChatMessage, ModelRecord } from '../../shared/models';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { imagesDir } from '../images';
-import { isChat, isImage, type ImageParams } from '../runtimes/adapter';
-import { scheduler } from '../runtimes/scheduler';
-import { getModel } from './registry';
+import { imagesDir } from '../images.ts';
+import { isChat, isImage, type ImageParams } from '../runtimes/adapter.ts';
+import { scheduler } from '../runtimes/scheduler.ts';
+import { getModel } from './registry.ts';
 
 const running = new Map<string, AbortController>();
 

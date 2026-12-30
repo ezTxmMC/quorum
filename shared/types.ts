@@ -46,6 +46,12 @@ export interface ProviderOptions {
   imageGen?: string;
   /** Claude Code: Eingabe per stream-json, damit Nachrichten auch während eines Laufs zugestellt werden können (Standard: an). */
   liveInput?: boolean;
+  /** Zugriffsmodus-Überschreibung für diesen Chat (container-only | container-host-info | user-restricted | unlimited). */
+  accessMode?: import('./agent-security').AgentAccessMode;
+  /** Agent für diesen Chat im Docker-Container ausführen (true/false; undefined = globale/Anbieter-Einstellung). */
+  dockerized?: boolean;
+  /** Experimental: Statt fester Tools / MCP codet die KI ihre Tools selbst (CodeArt). */
+  codeArt?: boolean;
 }
 
 export interface ResumeInfo {
@@ -402,6 +408,10 @@ export interface Settings {
   binaries: Partial<Record<ProviderId, string>>;
   /** Anbieter, die über ihre isolierte Sandbox-Variante laufen: Pfad der CLI im Sandbox-Home. */
   sandboxed?: Partial<Record<ProviderId, string>>;
+  /** Agenten-Sicherheit: 4 Zugriffsmodi & Dockerisierung der KI-Agenten. */
+  agentSecurity?: import('./agent-security').AgentSecuritySettings;
+  /** Experimentelle Funktionen (z. B. CodeArt – selbst-gecodete Tools statt MCP/Tools). */
+  experimental?: import('./agent-security').ExperimentalSettings;
   providerDefaults: Record<ProviderId, ProviderOptions>;
   updateChannel: UpdateChannel;
   autoCheckUpdate: boolean;

@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
 import { extname } from 'node:path';
-import { kimiAlias } from '../../shared/kimi-models';
+import { kimiAlias } from '../../shared/kimi-models.ts';
 import type { HubEvent, RunRequest } from '../../shared/types';
-import { permissionOutcome } from './acp';
-import { kimiAcpMode, kimiAllowsPermissionPrompts, type KimiAcpMode } from './kimi';
-import { sandboxLaunch } from './sandbox';
+import { permissionOutcome } from './acp.ts';
+import { stopDockerContainer } from './docker.ts';
+import { kimiAcpMode, kimiAllowsPermissionPrompts, type KimiAcpMode } from './kimi.ts';
+import { sandboxLaunch, type LaunchOptions } from './sandbox.ts';
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -206,6 +207,7 @@ export async function runKimiAcp(
   req: RunRequest,
   emit: (event: HubEvent) => void,
   bin: string,
+  security?: Pick<LaunchOptions, 'accessMode' | 'dockerized' | 'dockerSettings' | 'dataDir' | 'provider' | 'runId'>,
 ): Promise<KimiAcpRunResult> {
   const mode = kimiAcpMode(req.options);
   const allowPromptApprovals = kimiAllowsPermissionPrompts(mode);
@@ -218,6 +220,13 @@ export async function runKimiAcp(
     ...(effort ? { KIMI_MODEL_THINKING_EFFORT: effort } : {}),
   };
 
+  const cleanupCallbacks: (() => void)[] = [];
+  const runCleanups = () => {
+    for (const fn of cleanupCallbacks.splice(0)) {
+      try { fn(); } catch { /* ignore */ }
+    }
+  };
+  let containerRunId: string | undefined;
   let child: ChildProcess;
   try {
     const launch = sandboxLaunch(bin, ['acp'], {
@@ -225,7 +234,12 @@ export async function runKimiAcp(
       env: baseEnv,
       share: req.options.addDirs,
       expose: req.images,
+      ...(security ?? {}),
+      cleanupCallbacks,
     });
+    if (launch.containerName) {
+      containerRunId = security?.runId ?? req.runId;
+    }
     child = spawn(launch.cmd, launch.args, {
       cwd: launch.cwd,
       env: launch.env,
@@ -235,6 +249,7 @@ export async function runKimiAcp(
       detached: process.platform !== 'win32' && process.env.QUORUM_CHAT_WORKER !== '1',
     });
   } catch (error) {
+    runCleanups();
     const message = (error as Error).message;
     emit({ type: 'done', ok: false, error: `Kimi Code: ${message}` });
     return { ok: false, text: '' };
@@ -292,6 +307,10 @@ export async function runKimiAcp(
       }
       finished = true;
       liveKimi.delete(req.runId);
+      runCleanups();
+      if (containerRunId && (!ok || cancelled)) {
+        stopDockerContainer(containerRunId);
+      }
       for (const entry of pending.values()) {
         entry.rej(new Error('beendet'));
       }

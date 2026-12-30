@@ -41,6 +41,26 @@ pub(super) fn render_host_install_and_sandbox_section(
     let pid_sb_rm = pid.to_owned();
     let pid_sb_term = pid.to_owned();
     let pid_sb_toggle = pid.to_owned();
+    let docker_enabled = app
+        .store
+        .data
+        .settings
+        .agent_security
+        .docker
+        .providers
+        .get(pid)
+        .copied()
+        .unwrap_or_else(|| {
+            app.store
+                .data
+                .settings
+                .agent_security
+                .docker
+                .enabled
+                .unwrap_or(false)
+        });
+    let pid_docker_toggle = pid.to_owned();
+    let pid_docker_term = pid.to_owned();
 
     Some(
         div()
@@ -256,6 +276,37 @@ pub(super) fn render_host_install_and_sandbox_section(
                                     cx.notify();
                                 }),
                             ))
+                        })
+                        .child(inline_toggle(
+                            theme,
+                            "sb-docker-toggle",
+                            "In Docker-Container ausführen (Dockerize)",
+                            "Startet diesen KI-Agenten isoliert im Quorum-Docker-Container entsprechend dem gewählten Zugriffsmodus.",
+                            docker_enabled,
+                            false,
+                            cx.listener(move |this, _ev, _win, cx| {
+                                this.store
+                                    .data
+                                    .settings
+                                    .agent_security
+                                    .docker
+                                    .providers
+                                    .insert(pid_docker_toggle.clone(), !docker_enabled);
+                                this.store.mark_settings_dirty();
+                                this.sync_settings_to_backend(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .when(docker_enabled, |c| {
+                            c.child(
+                                btn(theme)
+                                    .id(SharedString::from(format!("sb-docker-term-{pid}")))
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.open_docker_terminal(&pid_docker_term, cx);
+                                    }))
+                                    .child(icon("terminal", 12.0, theme.accent))
+                                    .child("Docker-Terminal öffnen (Login / Shell)"),
+                            )
                         }),
                 )
             })

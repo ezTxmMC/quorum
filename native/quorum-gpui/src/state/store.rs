@@ -80,6 +80,7 @@ pub enum SettingsTab {
     Appearance,
     Chat,
     Providers,
+    Security,
     Terminal,
     Remote,
     Usage,

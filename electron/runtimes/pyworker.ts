@@ -6,7 +6,7 @@ import { existsSync, promises as fsp } from 'node:fs';
 import { join } from 'node:path';
 import type { ChatMessage, ModelRecord, RuntimeId } from '../../shared/models';
 import type { ChatHandle, ImageHandle, ImageParams, LoadedHandle, LoadOptions, Memory, RuntimeAdapter } from './adapter';
-import { venvPython } from './pyenv';
+import { venvPython } from './pyenv.ts';
 
 export interface WorkerEvent {
   event: 'text' | 'image' | 'status' | 'error' | 'done';

@@ -1,24 +1,36 @@
-import { chatMode, textOptions } from '../../shared/chat-modes';
-import { cancelAllApi, cancelApi, runApi } from './api';
-import { cancelAcp, cancelAllAcp, runAcp } from './acp';
+import { chatMode, textOptions } from '../../shared/chat-modes.ts';
+import {
+  resolveEffectiveExecutionPolicy,
+  securityPolicyPrompt,
+  type EffectiveExecutionPolicy,
+} from '../../shared/agent-security.ts';
+import { isSandboxProvider } from '../../shared/sandbox.ts';
+import { cancelAllApi, cancelApi, runApi } from './api.ts';
+import { cancelAcp, cancelAllAcp, runAcp } from './acp.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Attachment, HubEvent, ProviderId, RunRequest } from '../../shared/types';
-import { buildClaude, ClaudeParser } from './claude';
-import { buildCodex, CodexParser } from './codex';
-import { buildAntigravity, AntigravityParser } from './antigravity';
-import { buildKimi, KimiParser, kimiShouldUseAcp } from './kimi';
-import { cancelAllKimi, cancelKimi, runKimiAcp } from './kimi-acp';
-import { resolveAntigravityOptions, resolveBinary } from './detect';
-import { sandboxLaunch } from './sandbox';
-import { cancelAllOllama, cancelOllama, runOllama } from './ollama';
-import { buildOpenCode, OpenCodeParser } from './opencode';
-import { IMAGE_ENGINES } from '../../shared/catalog';
-import { ImageCollector, collectsImages, imagePrompt } from '../images';
-import { cancelLocalChat, runLocalChat } from '../models/chat';
-import { runOllamaImage } from './ollama';
+import type { Attachment, HubEvent, ProviderId, RunRequest, Settings } from '../../shared/types';
+import { buildClaude, ClaudeParser } from './claude.ts';
+import { buildCodex, CodexParser } from './codex.ts';
+import { buildAntigravity, AntigravityParser } from './antigravity.ts';
+import { cancelAllCodeArt, cancelCodeArt, runCodeArt } from './codeart.ts';
+import { dockerProviderBin, stopDockerContainer } from './docker.ts';
+import { buildKimi, KimiParser, kimiShouldUseAcp } from './kimi.ts';
+import { cancelAllKimi, cancelKimi, runKimiAcp } from './kimi-acp.ts';
+import { resolveAntigravityOptions, resolveBinary } from './detect.ts';
+import { sandboxLaunch, type LaunchOptions } from './sandbox.ts';
+import { cancelAllOllama, cancelOllama, runOllama, runOllamaImage } from './ollama.ts';
+import { buildOpenCode, OpenCodeParser } from './opencode.ts';
+import { IMAGE_ENGINES } from '../../shared/catalog.ts';
+import { ImageCollector, collectsImages, imagePrompt } from '../images.ts';
+import { cancelLocalChat, runLocalChat } from '../models/chat.ts';
+
+export interface RunSecurityContext {
+  settings?: Pick<Settings, 'agentSecurity' | 'experimental'>;
+  dataRoot?: string;
+}
 
 export interface LineParser {
   push(line: string): HubEvent[];
@@ -65,29 +77,112 @@ function build(req: RunRequest): Built {
 }
 
 const procs = new Map<string, ChildProcess>();
+const dockerRuns = new Map<string, string>();
+
+function launchSecurityFromPolicy(
+  policy: EffectiveExecutionPolicy,
+  req: RunRequest,
+  dataRoot?: string,
+  cleanupCallbacks?: (() => void)[],
+): Pick<LaunchOptions, 'accessMode' | 'dockerized' | 'dockerSettings' | 'dataDir' | 'provider' | 'runId' | 'cleanupCallbacks'> {
+  return {
+    accessMode: policy.accessMode,
+    dockerized: policy.dockerized,
+    dockerSettings: {
+      enabled: policy.dockerized,
+      image: policy.dockerImage,
+      memoryLimit: policy.dockerMemoryLimit,
+      cpuLimit: policy.dockerCpuLimit,
+      pidsLimit: policy.dockerPidsLimit,
+      network: policy.dockerNetwork,
+    },
+    dataDir: dataRoot,
+    provider: req.provider,
+    runId: req.runId,
+    cleanupCallbacks,
+  };
+}
+
+function withSecuritySystemPrompt(req: RunRequest, policy: EffectiveExecutionPolicy): RunRequest {
+  const note = securityPolicyPrompt(policy.accessMode, policy.dockerized);
+  const existing = req.options.systemPrompt?.trim() ?? '';
+  if (existing.includes('[Quorum Security Policy:')) {
+    return req;
+  }
+  return {
+    ...req,
+    options: {
+      ...req.options,
+      systemPrompt: existing ? `${existing}\n\n${note}` : note,
+    },
+  };
+}
 
 /** Startet eine CLI und streamt normalisierte Events. Resolved, wenn der Prozess endet. */
 export async function runCli(
   req: RunRequest,
   emit: (e: HubEvent) => void,
   binaries: Partial<Record<ProviderId, string>>,
+  security?: RunSecurityContext,
 ): Promise<{ ok: boolean; sessionId?: string; text: string }> {
-  if (chatMode(req.options) === 'text') req = { ...req, options: textOptions(req.provider, req.options), review: undefined };
-  if (req.imageGen) return runImage(req, emit, binaries);
+  const policy = resolveEffectiveExecutionPolicy(req.provider, security?.settings, req.options);
+
+  // Experimental CodeArt: ersetzt feste Tools/MCP durch selbst-gecodete Tools der KI (funktioniert mit ALLEN Anbietern).
+  if (policy.codeArt && !req.imageGen && chatMode(req.options) !== 'text') {
+    const modelTurnRunner = async (turnReq: RunRequest, turnEmit: (ev: HubEvent) => void) => {
+      let lastError: string | undefined;
+      const wrappedTurnEmit = (ev: HubEvent) => {
+        if (ev.type === 'done' && !ev.ok && ev.error) {
+          lastError = ev.error;
+        }
+        turnEmit(ev);
+      };
+      const res = await runCli(
+        { ...turnReq, options: { ...turnReq.options, codeArt: false, chatMode: 'text' } },
+        wrappedTurnEmit,
+        binaries,
+        { ...security, settings: { ...security?.settings, experimental: { ...security?.settings?.experimental, codeArt: false } } },
+      );
+      return { ...res, error: lastError };
+    };
+    return runCodeArt(req, emit, policy, modelTurnRunner, {
+      dataDir: security?.dataRoot,
+      cancelUnderlying: cancelRun,
+    });
+  }
+
+  const isTextOnly = chatMode(req.options) === 'text';
+  if (isTextOnly) req = { ...req, options: textOptions(req.provider, req.options), review: undefined };
+  if (req.imageGen) return runImage(req, emit, binaries, security);
   if (req.provider === 'api') return runApi(req, emit);
-  if (req.provider === 'acp') return runAcp(req, emit);
+  if (req.provider === 'acp') {
+    const acpSecurity = security ? launchSecurityFromPolicy(policy, req, security.dataRoot) : undefined;
+    return runAcp(isTextOnly ? req : withSecuritySystemPrompt(req, policy), emit, acpSecurity);
+  }
   if (req.provider === 'ollama') return runOllama(req, emit);
   if (req.provider === 'local') return runLocalText(req, emit);
   if (req.provider === 'antigravity' && req.options.model) {
     req = { ...req, options: resolveAntigravityOptions(req.options) };
   }
-  const bin = resolveBinary(req.provider, binaries);
+  const hasExplicitSecurity =
+    Boolean(security?.settings?.agentSecurity) ||
+    typeof req.options.accessMode === 'string' ||
+    typeof req.options.dockerized === 'boolean';
+  if (!isTextOnly && hasExplicitSecurity) {
+    req = withSecuritySystemPrompt(req, policy);
+  }
+  const dockerBin =
+    policy.dockerized && security?.dataRoot && isSandboxProvider(req.provider)
+      ? dockerProviderBin(security.dataRoot, req.provider)
+      : undefined;
+  const bin = dockerBin ?? resolveBinary(req.provider, binaries) ?? (policy.dockerized ? req.provider : undefined);
   if (!bin) {
     emit({ type: 'done', ok: false, error: `CLI für ${req.provider} nicht gefunden.` });
     return { ok: false, text: '' };
   }
   if (req.provider === 'kimi' && kimiShouldUseAcp(req.options)) {
-    const acpResult = await runKimiAcp(req, emit, bin);
+    const kimiSecurity = hasExplicitSecurity ? launchSecurityFromPolicy(policy, req, security?.dataRoot) : undefined;
+    const acpResult = await runKimiAcp(req, emit, bin, kimiSecurity);
     if (!acpResult.unsupported) {
       return { ok: acpResult.ok, sessionId: acpResult.sessionId, text: acpResult.text };
     }
@@ -95,7 +190,13 @@ export async function runCli(
   // Anhänge aus dem Speicher: Claude (Live-Modus) bekommt Bilder direkt als Base64 im Nachrichtenstrom – ohne Datei.
   // Alle anderen CLIs können nur Dateien lesen: dafür kurzlebige Temp-Dateien, die nach dem Lauf sofort wieder gelöscht werden.
   let tmpDir: string | undefined;
-  const cleanup = () => { if (tmpDir) { void fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {}); tmpDir = undefined; } };
+  const securityCleanups: (() => void)[] = [];
+  const cleanup = () => {
+    if (tmpDir) { void fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {}); tmpDir = undefined; }
+    for (const fn of securityCleanups.splice(0)) {
+      try { fn(); } catch { /* ignore */ }
+    }
+  };
   const atts = req.attachments ?? [];
   const inline = req.provider === 'claude' && !!req.live && req.options.liveInput !== false;
   if (atts.length && !inline) {
@@ -144,12 +245,19 @@ export async function runCli(
 
     let child: import('node:child_process').ChildProcessWithoutNullStreams;
     try {
+      const securityOpts = hasExplicitSecurity
+        ? launchSecurityFromPolicy(policy, req, security?.dataRoot, securityCleanups)
+        : {};
       const launch = sandboxLaunch(bin, built.args, {
         cwd: req.cwd,
         env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', TERM: 'dumb', ...(built.env ?? {}) },
         share: req.options.addDirs,
         expose: [...(req.images ?? []), ...(req.options.mcpConfig ? [req.options.mcpConfig] : [])],
+        ...securityOpts,
       });
+      if (launch.containerName) {
+        dockerRuns.set(req.runId, launch.containerName);
+      }
       child = spawn(launch.cmd, launch.args, {
         cwd: launch.cwd,
         env: launch.env,
@@ -160,6 +268,7 @@ export async function runCli(
       });
     } catch (e) {
       // Synchroner Spawn-Fehler (z. B. E2BIG): trotzdem „done“ melden, damit der Chat nicht hängt.
+      dockerRuns.delete(req.runId);
       wrapped({ type: 'done', ok: false, error: (e as Error).message });
       resolve({ ok: false, text: '' });
       return;
@@ -193,12 +302,14 @@ export async function runCli(
     child.stderr.on('data', (c: string) => { stderr += c; if (stderr.length > 20000) stderr = stderr.slice(-20000); });
     child.on('error', (err) => {
       procs.delete(req.runId);
+      dockerRuns.delete(req.runId);
       wrapped({ type: 'done', ok: false, error: err.message });
       resolve({ ok: false, sessionId, text });
     });
     child.on('close', (code, signal) => {
       procs.delete(req.runId);
       lives.delete(req.runId);
+      dockerRuns.delete(req.runId);
       try { if (buf.trim()) for (const e of built.parser.push(buf.trim())) wrapped(e); } catch { /* ignorieren */ }
       try { for (const e of built.parser.end()) wrapped(e); } catch { /* ignorieren */ }
       const ok = code === 0;
@@ -215,7 +326,12 @@ export async function runCli(
 }
 
 /** Bildmodus: Anfrage an die gewählte Bild-Engine – unabhängig vom Anbieter des Chats. */
-async function runImage(req: RunRequest, emit: (e: HubEvent) => void, binaries: Partial<Record<ProviderId, string>>): Promise<{ ok: boolean; sessionId?: string; text: string }> {
+async function runImage(
+  req: RunRequest,
+  emit: (e: HubEvent) => void,
+  binaries: Partial<Record<ProviderId, string>>,
+  security?: RunSecurityContext,
+): Promise<{ ok: boolean; sessionId?: string; text: string }> {
   const engine = req.imageGen!;
   if (engine.startsWith('ollama:')) return runOllamaImage({ ...req, options: { ...req.options, model: engine.slice('ollama:'.length) } }, emit);
   const eng = IMAGE_ENGINES.find((x) => x.id === engine);
@@ -230,7 +346,7 @@ async function runImage(req: RunRequest, emit: (e: HubEvent) => void, binaries: 
       runId: req.runId, provider: eng.provider, cwd, prompt: imagePrompt(engine, req.prompt, refs),
       options: eng.provider === 'codex' ? { ephemeral: true, sandbox: 'read-only' } : {},
       images: req.images, attachments: req.attachments,
-    }, filtered, binaries);
+    }, filtered, binaries, security);
   } finally {
     try { await fsp.rm(cwd, { recursive: true, force: true }); } catch { /* egal */ }
   }
@@ -242,7 +358,10 @@ function tail(s: string): string {
 }
 
 export function cancelRun(runId: string): void {
-  if (cancelApi(runId) || cancelAcp(runId) || cancelKimi(runId) || cancelOllama(runId) || cancelLocalChat(runId)) return;
+  if (cancelCodeArt(runId) || cancelApi(runId) || cancelAcp(runId) || cancelKimi(runId) || cancelOllama(runId) || cancelLocalChat(runId)) return;
+  if (dockerRuns.delete(runId)) {
+    stopDockerContainer(runId);
+  }
   const p = procs.get(runId);
   if (!p || p.pid === undefined) return;
   try {
@@ -263,10 +382,15 @@ export function cancelRun(runId: string): void {
 }
 
 export function cancelAll(): void {
+  cancelAllCodeArt();
   cancelAllApi();
   cancelAllAcp();
   cancelAllKimi();
   cancelAllOllama();
+  for (const id of [...dockerRuns.keys()]) {
+    dockerRuns.delete(id);
+    stopDockerContainer(id);
+  }
   for (const id of [...procs.keys()]) cancelRun(id);
 }
 

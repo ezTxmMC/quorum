@@ -1,16 +1,16 @@
-import { apiStatus } from './api';
-import { acpModels } from './acp';
+import { apiStatus } from './api.ts';
+import { acpModels } from './acp.ts';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { PROVIDERS, CLAUDE_MODELS, KIMI_MODELS, modelLabel, isChatModel } from '../../shared/catalog';
-import { ollamaStatus } from './ollama';
-import { parseAgyModels } from '../../shared/antigravity-models';
-import { parseKimiModels } from '../../shared/kimi-models';
-import { sandboxHome, sandboxLaunch } from './sandbox';
-import { listModels } from '../models/registry';
-import { resolveRuntime } from '../runtimes/scheduler';
+import { PROVIDERS, CLAUDE_MODELS, KIMI_MODELS, modelLabel, isChatModel } from '../../shared/catalog.ts';
+import { ollamaStatus } from './ollama.ts';
+import { parseAgyModels } from '../../shared/antigravity-models.ts';
+import { parseKimiModels } from '../../shared/kimi-models.ts';
+import { sandboxHome, sandboxLaunch } from './sandbox.ts';
+import { listModels } from '../models/registry.ts';
+import { resolveRuntime } from '../runtimes/scheduler.ts';
 import type { CliCommandResult, ModelInfo, ProviderId, ProviderStatus } from '../../shared/types';
 
 const EXTRA_DIRS = [join(homedir(), '.opencode', 'bin'), join(homedir(), '.local', 'bin'), join(homedir(), '.npm-global', 'bin'), '/usr/local/bin', '/opt/homebrew/bin', '/usr/bin', ...(process.env.APPDATA ? [join(process.env.APPDATA, 'npm')] : [])];

@@ -45,6 +45,10 @@ pub struct ProviderManageUi {
     pub local_resources: Option<Value>,
     pub local_runtime_info: Option<Value>,
     pub sandbox_statuses: HashMap<String, Value>,
+    pub docker_status: Option<Value>,
+    pub docker_image_input: Entity<TextInput>,
+    pub docker_memory_input: Entity<TextInput>,
+    pub docker_cpu_input: Entity<TextInput>,
     pub host_install_plans: HashMap<String, Value>,
     pub hw_accel_restart_needed: bool,
     pub host_password_visible: bool,
@@ -210,6 +214,10 @@ impl QuorumApp {
         if tab == SettingsTab::Providers {
             self.refresh_api_key_statuses(cx);
             self.refresh_sandbox_and_install_status(cx);
+            self.refresh_docker_status(cx);
+        }
+        if tab == SettingsTab::Security {
+            self.refresh_docker_status(cx);
         }
         if tab == SettingsTab::Terminal && self.store.terminal_shells.is_empty() {
             self.refresh_terminal_shells(cx);
@@ -1347,6 +1355,157 @@ impl QuorumApp {
             {
                 let _ = this.update(cx, |app, cx| {
                     app.set_toast_tone(format!("Sandbox-Terminal: {err}"), ToastTone::Bad, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn sync_settings_to_backend(&mut self, cx: &mut Context<Self>) {
+        let settings = self.store.data.settings.clone();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |_this, _cx| {
+            if let Ok(val) = serde_json::to_value(&settings) {
+                let _ = backend
+                    .call_async("store:adopt", &[json!({ "settings": val })])
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    pub fn refresh_docker_status(&mut self, cx: &mut Context<Self>) {
+        let image = self
+            .store
+            .data
+            .settings
+            .agent_security
+            .docker
+            .image
+            .clone()
+            .filter(|v| !v.trim().is_empty());
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let args = match image {
+                Some(img) => vec![Value::String(img)],
+                None => Vec::new(),
+            };
+            if let Ok(val) = backend.call_async("docker:status", &args).await {
+                let _ = this.update(cx, |app, cx| {
+                    app.provider_ui.docker_status = Some(val);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn build_docker_agent_image(&mut self, cx: &mut Context<Self>) {
+        let image = self
+            .store
+            .data
+            .settings
+            .agent_security
+            .docker
+            .image
+            .clone()
+            .filter(|v| !v.trim().is_empty());
+        self.docker_progress.insert(
+            "image".to_owned(),
+            json!({ "target": "image", "text": "Baue Docker-Image …" }),
+        );
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let args = match image {
+                Some(img) => vec![Value::String(img)],
+                None => Vec::new(),
+            };
+            let res = backend.call_async("docker:build-image", &args).await;
+            let _ = this.update(cx, |app, cx| {
+                app.docker_progress.remove("image");
+                match res {
+                    Ok(v) if v["ok"].as_bool().unwrap_or(false) => {
+                        app.set_toast_tone(
+                            "Quorum Agent Docker-Image erfolgreich gebaut.",
+                            ToastTone::Ok,
+                            cx,
+                        );
+                        app.refresh_docker_status(cx);
+                    }
+                    Ok(v) => {
+                        let err = v["error"]
+                            .as_str()
+                            .unwrap_or("Docker-Image konnte nicht gebaut werden");
+                        app.set_toast_tone(err.to_owned(), ToastTone::Bad, cx);
+                    }
+                    Err(err) => {
+                        app.set_toast_tone(format!("Docker-Build: {err}"), ToastTone::Bad, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn install_docker_provider(&mut self, pid: &str, cx: &mut Context<Self>) {
+        let id = pid.to_owned();
+        let image = self
+            .store
+            .data
+            .settings
+            .agent_security
+            .docker
+            .image
+            .clone()
+            .filter(|v| !v.trim().is_empty());
+        self.docker_progress.insert(
+            id.clone(),
+            json!({ "target": id, "text": "Installiere CLI im Docker-Home …" }),
+        );
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let mut args = vec![Value::String(id.clone())];
+            if let Some(img) = image {
+                args.push(Value::String(img));
+            }
+            let res = backend.call_async("docker:install", &args).await;
+            let _ = this.update(cx, |app, cx| {
+                app.docker_progress.remove(&id);
+                match res {
+                    Ok(v) if v["ok"].as_bool().unwrap_or(false) => {
+                        app.set_toast_tone(
+                            format!("{} im Docker-Home bereit.", provider_meta(&id).name),
+                            ToastTone::Ok,
+                            cx,
+                        );
+                    }
+                    Ok(v) => {
+                        let err = v["error"].as_str().unwrap_or("Installation fehlgeschlagen");
+                        app.set_toast_tone(err.to_owned(), ToastTone::Bad, cx);
+                    }
+                    Err(err) => {
+                        app.set_toast_tone(format!("Docker-Install: {err}"), ToastTone::Bad, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn open_docker_terminal(&mut self, pid: &str, cx: &mut Context<Self>) {
+        let id = pid.to_owned();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = backend
+                .call_async("docker:terminal", &[Value::String(id)])
+                .await
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.set_toast_tone(format!("Docker-Terminal: {err}"), ToastTone::Bad, cx);
                 });
             }
         })

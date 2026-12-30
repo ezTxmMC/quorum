@@ -9,10 +9,13 @@ import { ChatHostManager } from '../electron/chat-host/manager';
 import { dataDir, defaults, load, syncHardwareAcceleration } from '../electron/store';
 import { execCli, providerStatus, resolveAntigravityOptions, resolveBinary } from '../electron/providers/detect';
 import { adoptUserPath } from '../electron/user-path';
+import { deleteCodeArtTool, listCodeArtTools } from '../electron/providers/codeart';
+import { buildDockerImage, dockerCommand, dockerStatus, installDockerProvider } from '../electron/providers/docker';
 import { terminalCommand } from '../electron/providers/sandbox';
 import { installSandbox, removeSandbox, sandboxStatus } from '../electron/providers/sandbox-install';
 import { hostInstallPlan, installOnHost } from '../electron/providers/host-install';
-import { effectiveBinaries, type SandboxProvider } from '../shared/sandbox';
+import { resolveEffectiveExecutionPolicy } from '../shared/agent-security';
+import { effectiveBinaries, SANDBOX_PROVIDERS, type SandboxProvider } from '../shared/sandbox';
 import { configureApi, inspectApi } from '../electron/providers/api';
 import { discoverLocalServers } from '../electron/providers/discover';
 import { configureAcp } from '../electron/providers/acp';
@@ -497,22 +500,80 @@ const routes = {
   'term:kill': killTerminal,
   'term:resize': resizeTerminal,
   'term:create': (id: string, cwd: string, cols: number, rows: number, provider?: ProviderId, shell?: string) => {
-    const bin = provider && resolveBinary(provider, effectiveBinaries(data.settings));
+    const policy = provider ? resolveEffectiveExecutionPolicy(provider, data.settings) : undefined;
+    const bin = provider && (resolveBinary(provider, effectiveBinaries(data.settings)) ?? (policy?.dockerized ? provider : undefined));
     if (provider && !bin) return { mode: 'missing' };
-    return createTerminal(terminal, id, cwd, cols, rows, root, bin ? terminalCommand(bin, cwd) : undefined, shell);
+    const security = policy && provider
+      ? {
+          accessMode: policy.accessMode,
+          dockerized: policy.dockerized,
+          dockerSettings: data.settings.agentSecurity?.docker,
+          dataDir: root,
+          provider,
+        }
+      : undefined;
+    return createTerminal(terminal, id, cwd, cols, rows, root, bin ? terminalCommand(bin, cwd, security) : undefined, shell);
   },
   'cli:install-plan': (provider: ProviderId) => hostInstallPlan(provider, data.settings.binaries),
   'cli:install': (provider: ProviderId) =>
     installOnHost(provider, data.settings.binaries, (text) => event('cli:install-progress', { provider, text })),
-  'sandbox:status': (provider: SandboxProvider) => sandboxStatus(root, provider),
+  'sandbox:status': async (provider?: SandboxProvider) => {
+    if (provider) {
+      return sandboxStatus(root, provider);
+    }
+    const entries = await Promise.all(
+      SANDBOX_PROVIDERS.map(async (pid) => [pid, await sandboxStatus(root, pid)] as const),
+    );
+    return Object.fromEntries(entries);
+  },
   'sandbox:install': (provider: SandboxProvider) =>
     installSandbox(root, provider, data.settings.binaries, (text) => event('sandbox:progress', { provider, text })),
   'sandbox:remove': (provider: SandboxProvider) => removeSandbox(root, provider),
-  'sandbox:terminal': async (id: string, provider: SandboxProvider, cols: number, rows: number) => {
-    const status = await sandboxStatus(root, provider);
+  'sandbox:terminal': async (idOrProvider: string, provider?: SandboxProvider, cols = 100, rows = 30) => {
+    const isSingleArg = !provider && (SANDBOX_PROVIDERS as readonly string[]).includes(idOrProvider);
+    const targetProvider = (isSingleArg ? idOrProvider : provider) as SandboxProvider;
+    const termId = isSingleArg ? `sandbox-${targetProvider}-${Date.now()}` : idOrProvider;
+    const status = await sandboxStatus(root, targetProvider);
     if (!status.bin) return { mode: 'missing' };
-    return createTerminal(terminal, id, status.home, cols, rows, root, terminalCommand(status.bin, status.home));
+    return createTerminal(terminal, termId, status.home, cols, rows, root, terminalCommand(status.bin, status.home));
   },
+  'docker:status': (image?: string) => dockerStatus(image ?? data.settings.agentSecurity?.docker?.image),
+  'docker:build-image': (image?: string) =>
+    buildDockerImage(root, image ?? data.settings.agentSecurity?.docker?.image, (text) =>
+      event('docker:progress', { target: 'image', text }),
+    ),
+  'docker:install': (provider: SandboxProvider, image?: string) =>
+    installDockerProvider(
+      root,
+      provider,
+      image ?? data.settings.agentSecurity?.docker?.image,
+      resolveBinary(provider, data.settings.binaries),
+      (text) => event('docker:progress', { target: provider, text }),
+    ),
+  'docker:terminal': (
+    idOrProvider: string,
+    provider?: ProviderId,
+    cols = 100,
+    rows = 30,
+    cwd?: string,
+  ) => {
+    const isSingleArg = !provider;
+    const targetProvider = (isSingleArg ? idOrProvider : provider) as ProviderId;
+    const termId = isSingleArg ? `docker-${targetProvider}-${Date.now()}` : idOrProvider;
+    const policy = resolveEffectiveExecutionPolicy(targetProvider, data.settings);
+    const workdir = cwd && existsSync(cwd) ? cwd : data.settings.defaultCwd || root;
+    const launch = dockerCommand(['/bin/bash'], {
+      cwd: workdir,
+      tty: true,
+      accessMode: policy.accessMode,
+      dockerSettings: data.settings.agentSecurity?.docker,
+      dataDir: root,
+      provider: targetProvider,
+    });
+    return createTerminal(terminal, termId, workdir, cols, rows, root, { bin: launch.cmd, args: launch.args });
+  },
+  'codeart:tools': (cwd: string) => listCodeArtTools(cwd),
+  'codeart:delete-tool': (cwd: string, name: string) => deleteCodeArtTool(cwd, name),
   'cli:exec': (id: ProviderId, args: string[], cwd?: string) => {
     const bin = resolveBinary(id, effectiveBinaries(data.settings));
     if (!bin) {

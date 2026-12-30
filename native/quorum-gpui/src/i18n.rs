@@ -606,6 +606,42 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Meinungen einholen" => "Get model opinions",
         "Nach Meinungen anpassen" => "Refine from opinions",
         "Prompt" => "Prompt",
+        "Sicherheit & Docker" => "Security & Docker",
+        "Sicherheit, Docker & Experimental" => "Security, Docker & Experimental",
+        "Sicherheit, Docker & CodeArt" => "Security, Docker & CodeArt",
+        "KI-Agenten dockerizen, Zugriffsrechte in 4 Modi einschränken und experimentelle CodeArt-Tools aktivieren." => {
+            "Dockerize AI agents, restrict permissions across 4 access modes, and enable experimental CodeArt self-coded tools."
+        }
+        "KI-Agenten dockerizen, 4 Zugriffsmodi und Experimental CodeArt konfigurieren" => {
+            "Configure AI agent Dockerization, 4 access modes, and Experimental CodeArt"
+        }
+        "Zugriffsrechte-Modus (4 Modi)" => "Access Control Mode (4 Modes)",
+        "Standard-Sicherheitsstufe für alle KI-Agenten (kann pro Chat in den Chat-Optionen überschrieben werden)." => {
+            "Default security level for all AI agents (can be overridden per chat in Chat Options)."
+        }
+        "KI-Agenten Dockerizen" => "Dockerize AI Agents",
+        "Führt CLI-Agenten und CodeArt-Tools isoliert in Docker-Containern aus (mit no-new-privileges, --cap-drop=ALL und Non-Root-User)." => {
+            "Runs CLI agents and CodeArt tools inside isolated Docker containers (with no-new-privileges, --cap-drop=ALL, and non-root user)."
+        }
+        "Alle CLI-Agenten standardmäßig dockerizen" => "Dockerize all CLI agents by default",
+        "In den Modi „Nur Docker-Container“ und „Container + PC-Infos“ ist Docker automatisch aktiv." => {
+            "Docker is automatically enforced in Container Only and Container + Host Info modes."
+        }
+        "Experimental: CodeArt (Selbst-gecodete Tools)" => {
+            "Experimental: CodeArt (Self-Coded Tools)"
+        }
+        "Ersetzt vordefinierte Tools und MCP-Server: die KI programmiert ihre Werkzeuge in Code (Node.js, TypeScript, Python, Shell) selbst und führt sie im gewählten Sicherheits-/Docker-Modus aus." => {
+            "Replaces fixed tools and MCP servers: the AI codes its own tools (Node.js, TypeScript, Python, Shell) and runs them inside the selected security/Docker mode."
+        }
+        "CodeArt statt Tools & MCP verwenden" => "Use CodeArt instead of Tools & MCP",
+        "Funktioniert mit allen Anbietern (auch API, Ollama und lokalen Modellen). Wiederverwendbare Tools landen in .quorum/codeart-tools/." => {
+            "Works with all providers (including API, Ollama, and local models). Reusable tools are stored in .quorum/codeart-tools/."
+        }
+        "Im Docker-Container (durch Modus erzwungen)" => "In Docker container (enforced by mode)",
+        "Im Docker-Container ausführen (Dockerize)" => "Run in Docker container (Dockerize)",
+        "Experimental: CodeArt (eigene Tools statt MCP)" => {
+            "Experimental: CodeArt (self-coded tools instead of MCP)"
+        }
         _ => key,
     }
 }

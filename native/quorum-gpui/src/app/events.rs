@@ -862,6 +862,13 @@ impl QuorumApp {
                 }
                 false
             }
+            "docker:progress" => {
+                if let Some(target) = ev.payload["target"].as_str() {
+                    self.docker_progress.insert(target.to_owned(), ev.payload);
+                    return true;
+                }
+                false
+            }
             "models:download" | "models:progress" => {
                 if let Some(id) = ev.payload["id"]
                     .as_str()

@@ -1,11 +1,11 @@
-import { IMAGE_ENGINES } from '../shared/catalog';
+import { IMAGE_ENGINES } from '../shared/catalog.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { copyFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, join } from 'node:path';
 import type { HubEvent, ProviderId } from '../shared/types';
-import { dataDir } from './store';
+import { dataDir } from './store.ts';
 
 // Bildgenerierung: Codex (eingebautes image_gen = GPT Image über den ChatGPT-Plan) und Antigravity (Nano Banana) melden erzeugte
 // Bilder nicht im JSON-Strom, sondern legen sie in ihren eigenen Ordnern ab. Der Collector beobachtet diese Ordner während eines

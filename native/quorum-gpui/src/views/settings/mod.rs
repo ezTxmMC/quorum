@@ -5,6 +5,7 @@ mod provider_local_ollama;
 mod provider_sandbox;
 mod providers;
 mod remote_updates;
+mod security;
 mod terminal;
 
 use crate::app::QuorumApp;
@@ -24,6 +25,7 @@ use gpui::{
 };
 use providers::render_providers_tab;
 use remote_updates::{render_remote_settings_tab, render_updates_tab};
+use security::render_security_tab;
 use terminal::render_terminal_tab;
 
 struct SearchEntry {
@@ -99,6 +101,11 @@ const SETTINGS_INDEX: &[SearchEntry] = &[
         keywords: "cli claude codex antigravity kimi opencode ollama local llama api acp sandbox install custom models hide sortieren deaktivieren system prompt modell effort modus binary pfad argumente",
     },
     SearchEntry {
+        tab: SettingsTab::Security,
+        title: "Docker, Zugriffsmodi & Experimental CodeArt",
+        keywords: "docker container isolation zugriffsrechte zugriffsmodus container-only host info pc infos user-restricted docker socket sperre distro schutz unlimited root exploit codeart experimental selbst gecodete tools mcp",
+    },
+    SearchEntry {
         tab: SettingsTab::Terminal,
         title: "Terminal & Shell",
         keywords: "bash zsh fish shell pfad schriftgröße font nerd scrollback cursor theme",
@@ -126,6 +133,7 @@ fn settings_tab_label(tab: SettingsTab, lang: crate::i18n::Lang) -> &'static str
         SettingsTab::Appearance => tr(lang, "Aussehen"),
         SettingsTab::Chat => "Chat",
         SettingsTab::Providers => tr(lang, "Anbieter"),
+        SettingsTab::Security => tr(lang, "Sicherheit & Docker"),
         SettingsTab::Terminal => tr(lang, "Terminal"),
         SettingsTab::Remote => "Remote",
         SettingsTab::Usage => tr(lang, "Nutzung"),
@@ -150,6 +158,11 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
         (SettingsTab::Appearance, "palette", tr(lang, "Aussehen")),
         (SettingsTab::Chat, "message-circle", "Chat"),
         (SettingsTab::Providers, "plug", tr(lang, "Anbieter")),
+        (
+            SettingsTab::Security,
+            "shield",
+            tr(lang, "Sicherheit & Docker"),
+        ),
         (
             SettingsTab::Terminal,
             "square-terminal",
@@ -450,6 +463,7 @@ pub fn render_settings_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                             }
                                             SettingsTab::Chat => render_chat_tab(app, cx),
                                             SettingsTab::Providers => render_providers_tab(app, cx),
+                                            SettingsTab::Security => render_security_tab(app, cx),
                                             SettingsTab::Terminal => render_terminal_tab(app, cx),
                                             SettingsTab::Remote => {
                                                 render_remote_settings_tab(app, cx)

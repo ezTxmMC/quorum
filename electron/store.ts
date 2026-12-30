@@ -363,6 +363,23 @@ export function defaults(): Persisted {
       defaultProvider: 'claude',
       defaultCwd: homedir(),
       binaries: {},
+      agentSecurity: {
+        defaultAccessMode: 'user-restricted',
+        docker: {
+          enabled: false,
+          image: 'quorum-agent:latest',
+          pidsLimit: 256,
+          network: 'bridge',
+          providers: {},
+        },
+      },
+      experimental: {
+        codeArt: false,
+        codeArtRuntime: 'auto',
+        codeArtMaxSteps: 12,
+        codeArtPersistTools: true,
+        codeArtTimeoutMs: 60_000,
+      },
       providerDefaults: { claude: { ...DEFAULT_OPTIONS.claude }, codex: { ...DEFAULT_OPTIONS.codex }, antigravity: { ...DEFAULT_OPTIONS.antigravity }, kimi: { ...DEFAULT_OPTIONS.kimi }, opencode: {}, ollama: {}, local: {}, api: {}, acp: { ...DEFAULT_OPTIONS.acp } },
       updateChannel: 'release',
       autoCheckUpdate: true,

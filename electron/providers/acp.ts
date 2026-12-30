@@ -2,9 +2,10 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { ACP_PRESETS, type AcpAgent } from '../../shared/acp';
+import { ACP_PRESETS, type AcpAgent } from '../../shared/acp.ts';
 import type { HubEvent, ModelInfo, RunRequest } from '../../shared/types';
-import { isWindowsShim, shimLaunch } from './win-shim';
+import { stopDockerContainer } from './docker.ts';
+import { sandboxLaunch, type LaunchOptions } from './sandbox.ts';
 
 // ACP-Client (Protokollversion 1): startet einen Agenten als Kindprozess und spricht JSON-RPC 2.0 zeilenweise über stdio.
 // Ausgabe der Session-Updates wird auf HubEvents abgebildet. Dateisystem- und Terminal-Methoden des Clients werden nicht angeboten,
@@ -69,21 +70,45 @@ const textOfContent = (c: unknown): string => {
   return arr.map((x: Json) => (x?.type === 'content' ? x.content?.text : x?.type === 'text' ? x.text : x?.type === 'diff' ? `${x.path ?? ''}` : '') ?? '').filter(Boolean).join('\n');
 };
 
-export async function runAcp(req: RunRequest, emit: (e: HubEvent) => void): Promise<{ ok: boolean; sessionId?: string; text: string }> {
+export async function runAcp(
+  req: RunRequest,
+  emit: (e: HubEvent) => void,
+  security?: Pick<LaunchOptions, 'accessMode' | 'dockerized' | 'dockerSettings' | 'dataDir' | 'provider' | 'runId'>,
+): Promise<{ ok: boolean; sessionId?: string; text: string }> {
   const agent = acpAgents().find((a) => a.id === req.options.model);
   if (!agent) { emit({ type: 'done', ok: false, error: 'Kein ACP-Agent gewählt (Modell = Agent).' }); return { ok: false, text: '' }; }
-  const bin = findOnPath(agent.command);
+  const bin = findOnPath(agent.command) ?? (security?.dockerized ? agent.command : undefined);
   if (!bin) { emit({ type: 'done', ok: false, error: `${agent.name}: Programm „${agent.command}“ nicht gefunden.` }); return { ok: false, text: '' }; }
   const allow = !!req.options.fullAccess || req.options.permission === 'allow';
 
   return new Promise((resolve) => {
-    // npm legt CLIs auf Windows als .cmd ab; die startet Node nicht direkt (EINVAL), deshalb über das dahinterliegende Skript.
-    const launch = isWindowsShim(bin) ? shimLaunch(bin, agent.args) : { cmd: bin, args: agent.args, verbatim: false };
-    const start = () => spawn(launch.cmd, launch.args, { cwd: req.cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' }, windowsVerbatimArguments: !!launch.verbatim, detached: process.platform !== 'win32' && process.env.QUORUM_CHAT_WORKER !== '1' });
-    let child: ReturnType<typeof start>;
+    const cleanupCallbacks: (() => void)[] = [];
+    const runCleanups = () => {
+      for (const fn of cleanupCallbacks.splice(0)) {
+        try { fn(); } catch { /* ignore */ }
+      }
+    };
+    let containerRunId: string | undefined;
+    let child: ChildProcess;
     try {
-      child = start();
+      const launch = sandboxLaunch(bin, agent.args, {
+        cwd: req.cwd,
+        env: { ...process.env, NO_COLOR: '1' },
+        ...(security ?? {}),
+        cleanupCallbacks,
+      });
+      if (launch.containerName) {
+        containerRunId = security?.runId ?? req.runId;
+      }
+      child = spawn(launch.cmd, launch.args, {
+        cwd: launch.cwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: launch.env,
+        windowsVerbatimArguments: !!launch.verbatim,
+        detached: process.platform !== 'win32' && process.env.QUORUM_CHAT_WORKER !== '1',
+      });
     } catch (error) {
+      runCleanups();
       emit({ type: 'done', ok: false, error: `${agent.name}: ${(error as Error).message}` });
       resolve({ ok: false, text: '' });
       return;
@@ -97,12 +122,16 @@ export async function runAcp(req: RunRequest, emit: (e: HubEvent) => void): Prom
     let stderr = '';
     const tools = new Map<string, boolean>();
 
-    const send = (o: Json) => { if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n'); };
+    const send = (o: Json) => { if (child.stdin?.writable) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n'); };
     const request = (method: string, params: Json) => new Promise<Json>((res, rej) => { const id = nextId++; pending.set(id, { res, rej }); send({ id, method, params }); });
     const finish = (ok: boolean, error?: string) => {
       if (finished) return;
       finished = true;
       live.delete(req.runId);
+      runCleanups();
+      if (containerRunId && !ok) {
+        stopDockerContainer(containerRunId);
+      }
       for (const p of pending.values()) p.rej(new Error('beendet'));
       pending.clear();
       emit({ type: 'done', ok, code: ok ? 0 : 1, error });
@@ -119,9 +148,9 @@ export async function runAcp(req: RunRequest, emit: (e: HubEvent) => void): Prom
       },
     });
 
-    child.stdin.on('error', () => { /* Agent hat sich beendet */ });
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (c: string) => { stderr = (stderr + c).slice(-4000); });
+    child.stdin?.on('error', () => { /* Agent hat sich beendet */ });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (c: string) => { stderr = (stderr + c).slice(-4000); });
     child.on('error', (e) => finish(false, e.message));
     child.on('close', (code) => finish(false, `${agent.name} beendet (Code ${code})${stderr.trim() ? ': ' + stderr.trim().split('\n').slice(-3).join(' | ') : ''}`));
 
@@ -146,8 +175,8 @@ export async function runAcp(req: RunRequest, emit: (e: HubEvent) => void): Prom
     };
 
     let buf = '';
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
       buf += chunk;
       let i: number;
       while ((i = buf.indexOf('\n')) >= 0) {

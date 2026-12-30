@@ -1,14 +1,15 @@
 // Quorum im Terminal: `quorum --tui [Ordner]` (Vollbild-TUI mit Animationen) und `quorum -p "…"` (Einmal-Antwort).
 import { randomUUID } from 'node:crypto';
 import pkg from '../package.json';
+import { isAgentAccessMode } from '../shared/agent-security';
 import { PROVIDERS, modePatch, modesFor, type ModeId } from '../shared/catalog';
 import { effectiveBinaries } from '../shared/sandbox';
-import type { HubEvent, ProviderId, ProviderOptions, RunRequest } from '../shared/types';
+import type { HubEvent, ProviderId, ProviderOptions, RunRequest, Settings } from '../shared/types';
 import { configureAcp } from '../electron/providers/acp';
 import { configureApi } from '../electron/providers/api';
 import { setOllamaSettings } from '../electron/providers/ollama';
 import { cancelAll, runCli } from '../electron/providers/runner';
-import { load } from '../electron/store';
+import { dataDir, load } from '../electron/store';
 import { HELP, parseArgs, type CliArgs } from './args';
 import { goalCommand } from './goal';
 import { planCommand } from './plans';
@@ -20,7 +21,7 @@ const isProvider = (v: string | undefined): v is ProviderId => Boolean(v) && (ID
 
 function optionsFor(
   provider: ProviderId,
-  args: Pick<CliArgs, 'model' | 'permission'>,
+  args: Pick<CliArgs, 'model' | 'permission' | 'accessMode' | 'docker' | 'codeArt'>,
   defaults: ProviderOptions,
   unattended: boolean,
 ): ProviderOptions {
@@ -30,6 +31,16 @@ function optionsFor(
   };
   if (args.model) {
     opts.model = args.model;
+  }
+  if (args.docker) {
+    opts.dockerized = true;
+  }
+  if (args.accessMode && isAgentAccessMode(args.accessMode)) {
+    opts.accessMode = args.accessMode;
+  }
+  if (args.codeArt) {
+    opts.codeArt = true;
+    opts.chatMode = 'coding';
   }
   const mode = args.permission;
   if (mode && (modesFor(provider) as string[]).includes(mode)) {
@@ -53,6 +64,7 @@ async function runTurn(
   req: RunRequest,
   binaries: Partial<Record<ProviderId, string>>,
   onEvent: (e: HubEvent) => void,
+  settings?: Settings,
 ): Promise<Turn> {
   let sessionId: string | undefined;
   let text = '';
@@ -75,6 +87,7 @@ async function runTurn(
       onEvent(e);
     },
     binaries,
+    settings ? { settings, dataRoot: dataDir() } : undefined,
   );
   return { ok, text, sessionId };
 }
@@ -142,7 +155,7 @@ async function printMode(a: CliArgs): Promise<number> {
     } else if (e.type === 'done' && !e.ok && e.error) {
       process.stderr.write(`quorum: ${e.error}\n`);
     }
-  });
+  }, data.settings);
   if (!a.json && !res.text.endsWith('\n')) {
     process.stdout.write('\n');
   }

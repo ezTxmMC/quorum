@@ -1,7 +1,10 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { isWindowsShim, shimLaunch } from './win-shim';
+import type { AgentAccessMode, DockerAgentSettings } from '../../shared/agent-security.ts';
+import type { ProviderId } from '../../shared/types';
+import { dockerCommand } from './docker.ts';
+import { isWindowsShim, shimLaunch } from './win-shim.ts';
 
 export const SANDBOX_DIR = 'sandboxes';
 
@@ -9,7 +12,9 @@ export const SANDBOX_DIR = 'sandboxes';
 const HOME_PATTERN = /^(.*[\\/]sandboxes[\\/][a-z]+[\\/]home)(?:[\\/]|$)/;
 const PASSED_ENV = /^(LANG|LANGUAGE|LC_[A-Z_]+|TERM|COLORTERM|TZ|NO_COLOR|FORCE_COLOR|PYTHONIOENCODING|PYTHONUTF8|KIMI_MODEL_THINKING_EFFORT|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy)$/;
 const SYSTEM_DIRS = ['/bin', '/sbin', '/lib', '/lib32', '/lib64', '/etc', '/nix'];
+const DISTRO_RO_DIRS = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/etc', '/opt', '/boot', '/nix', '/var'];
 const SYSTEM_PATH = '/usr/local/sbin:/usr/local/bin:/usr/bin:/bin';
+const BLOCKED_SOCKET_ENV = new Set(['DOCKER_HOST', 'DOCKER_CONTEXT', 'CONTAINER_HOST', 'PODMAN_HOST']);
 
 export interface LaunchOptions {
   /** Arbeitsordner; in der Sandbox der einzige beschreibbare Ort neben dem Sandbox-Home. */
@@ -21,6 +26,20 @@ export interface LaunchOptions {
   expose?: string[];
   /** Interaktives Terminal: eigene Sitzung beibehalten und Farben erlauben. */
   tty?: boolean;
+  /** Aktiver Zugriffsmodus (container-only | container-host-info | user-restricted | unlimited). */
+  accessMode?: AgentAccessMode;
+  /** Agent im Docker-Container ausführen. */
+  dockerized?: boolean;
+  /** Docker-Konfiguration aus den Einstellungen. */
+  dockerSettings?: DockerAgentSettings;
+  /** Quorum-Datenverzeichnis (für isolierte Docker-Homes). */
+  dataDir?: string;
+  /** Provider-ID (für isolierte Docker-Homes). */
+  provider?: ProviderId;
+  /** Run-ID (für Container-Tracking und sauberen Abbruch). */
+  runId?: string;
+  /** Optionale Cleanup-Liste (z. B. für temporäre Host-Info-Snapshots). */
+  cleanupCallbacks?: (() => void)[];
 }
 
 export interface Launch {
@@ -30,6 +49,8 @@ export interface Launch {
   cwd?: string;
   /** Windows: Argumente unverändert an cmd.exe durchreichen (`windowsVerbatimArguments`). */
   verbatim?: boolean;
+  /** Optionaler Docker-Container-Name für gezieltes Stoppen. */
+  containerName?: string;
 }
 
 export function sandboxHome(bin: string): string | undefined {
@@ -47,6 +68,152 @@ export function sandboxPath(home: string): string {
 function findBwrap(): string | undefined {
   const dirs = [...(process.env.PATH ?? '').split(delimiter), '/usr/bin', '/bin', '/usr/local/bin'];
   return dirs.filter(Boolean).map((dir) => join(dir, 'bwrap')).find((candidate) => existsSync(candidate));
+}
+
+function findSetpriv(): string | undefined {
+  if (process.platform !== 'linux') return undefined;
+  const dirs = [...(process.env.PATH ?? '').split(delimiter), '/usr/bin', '/bin', '/usr/local/bin'];
+  return dirs.filter(Boolean).map((dir) => join(dir, 'setpriv')).find((candidate) => existsSync(candidate));
+}
+
+function stripBlockedSocketEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined && !BLOCKED_SOCKET_ENV.has(key.toUpperCase())) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * Modus `user-restricted` direkt auf dem Host (ohne Docker):
+ * - Distro-Schutz: Systemverzeichnisse (`/usr`, `/etc`, `/boot`, `/var`, `/lib*`, `/bin`, `/sbin`) schreibgeschützt via bwrap.
+ * - Docker-Socket-Sperre: `/run` und `/var/run` werden als leeres tmpfs überlagert (nur DNS-Ziel von `/etc/resolv.conf` ro) und Rootless-Sockets maskiert.
+ * - Root-Exploit-Schutz: `--cap-drop ALL` (impliziert `PR_SET_NO_NEW_PRIVS`) bzw. `setpriv --no-new-privs`.
+ */
+export function userRestrictedHostCommand(argv: string[], options: LaunchOptions = {}): Launch {
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...stripBlockedSocketEnv(options.env ?? process.env),
+    QUORUM_ACCESS_MODE: 'user-restricted',
+    QUORUM_DOCKER_SOCKET_BLOCKED: '1',
+    QUORUM_DISTRO_PROTECTED: '1',
+    QUORUM_ROOT_EXPLOIT_GUARD: '1',
+    SUDO_ASKPASS: '/bin/false',
+  };
+  const bwrap = process.platform === 'linux' ? findBwrap() : undefined;
+  if (bwrap) {
+    const userHome = real(homedir());
+    const cwd = options.cwd && existsSync(options.cwd) ? real(options.cwd) : userHome;
+    const args: string[] = ['--die-with-parent', '--cap-drop', 'ALL'];
+    if (!options.tty) {
+      args.push('--new-session');
+    }
+    for (const dir of DISTRO_RO_DIRS) {
+      args.push('--ro-bind-try', dir, dir);
+    }
+    args.push('--proc', '/proc', '--dev', '/dev', '--bind-try', '/tmp', '/tmp', '--tmpfs', '/run');
+    // /var/run als leeres tmpfs überlagern (sofern kein Symlink auf /run) -> Docker-/Podman-/Containerd-Sockets existieren darin nicht.
+    if (existsSync('/var/run') && !lstatSync('/var/run').isSymbolicLink()) {
+      args.push('--tmpfs', '/var/run');
+    }
+    const resolv = real('/etc/resolv.conf');
+    if (!inside(resolv, '/etc') && existsSync(resolv)) {
+      args.push('--ro-bind', resolv, resolv);
+    }
+    // User-Runtime-Verzeichnis ($XDG_RUNTIME_DIR, z. B. /run/user/1000) einblenden, damit Keyring/D-Bus/OAuth-Logins
+    // (z. B. Antigravity, Claude, Codex, Kimi) funktionieren – Rootless-Docker-/Podman-Sockets darin aber gezielt sperren!
+    const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+    const runtimeDirRaw = baseEnv.XDG_RUNTIME_DIR || (uid !== undefined ? `/run/user/${uid}` : undefined);
+    if (runtimeDirRaw && existsSync(runtimeDirRaw)) {
+      const runtimeDir = real(runtimeDirRaw);
+      args.push('--bind', runtimeDir, runtimeDir);
+      for (const relRuntimeSock of [
+        'docker.sock',
+        'podman/podman.sock',
+        'containerd/containerd.sock',
+      ]) {
+        const sock = join(runtimeDir, relRuntimeSock);
+        if (existsSync(sock)) {
+          args.push('--ro-bind', '/dev/null', sock);
+        }
+      }
+    }
+    if (existsSync('/run/dbus')) {
+      args.push('--bind-try', '/run/dbus', '/run/dbus');
+    }
+    // User-Home & Arbeitsordner beschreibbar einblenden
+    if (existsSync(userHome)) {
+      args.push('--bind', userHome, userHome);
+    }
+    if (existsSync(cwd) && !inside(cwd, userHome)) {
+      args.push('--bind', cwd, cwd);
+    }
+    for (const dir of options.share ?? []) {
+      if (dir && existsSync(dir)) {
+        const target = real(dir);
+        if (!inside(target, userHome) && !inside(target, cwd)) {
+          args.push('--bind', target, target);
+        }
+      }
+    }
+    for (const path of options.expose ?? []) {
+      if (path && existsSync(path)) {
+        args.push('--ro-bind', real(path), real(path));
+      }
+    }
+    // Rootless-Docker-/Podman-Sockets im User-Home mit /dev/null maskieren
+    for (const relSock of [
+      '.docker/desktop/docker.sock',
+      '.docker/run/docker.sock',
+      '.colima/default/docker.sock',
+      '.orbstack/run/docker.sock',
+      '.rd/docker.sock',
+    ]) {
+      const sock = join(userHome, relSock);
+      if (existsSync(sock)) {
+        args.push('--ro-bind', '/dev/null', sock);
+      }
+    }
+    args.push('--chdir', cwd, '--', ...argv);
+    return { cmd: bwrap, args, env: baseEnv, cwd };
+  }
+
+  // Fallback ohne bwrap (z. B. macOS/Windows oder minimales Linux): mindestens NO_NEW_PRIVS via setpriv
+  const setpriv = findSetpriv();
+  if (setpriv) {
+    return {
+      cmd: setpriv,
+      args: ['--no-new-privs', '--inh-caps=-all', '--ambient-caps=-all', '--', ...argv],
+      env: baseEnv,
+      cwd: options.cwd,
+    };
+  }
+  return { cmd: argv[0], args: argv.slice(1), env: baseEnv, cwd: options.cwd };
+}
+
+/**
+ * Modus `unlimited` direkt auf dem Host:
+ * Voller normaler User-Zugriff – das einzige, was verhindert wird, sind Root-Exploits / Privilege Escalation
+ * (Kernel-erzwungenes `PR_SET_NO_NEW_PRIVS` + gedroppte Capabilities über `setpriv`).
+ */
+export function unlimitedHostCommand(argv: string[], options: LaunchOptions = {}): Launch {
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...(options.env ?? process.env),
+    QUORUM_ACCESS_MODE: 'unlimited',
+    QUORUM_ROOT_EXPLOIT_GUARD: '1',
+    SUDO_ASKPASS: '/bin/false',
+  };
+  const setpriv = findSetpriv();
+  if (setpriv) {
+    return {
+      cmd: setpriv,
+      args: ['--no-new-privs', '--inh-caps=-all', '--ambient-caps=-all', '--', ...argv],
+      env: baseEnv,
+      cwd: options.cwd,
+    };
+  }
+  return { cmd: argv[0], args: argv.slice(1), env: baseEnv, cwd: options.cwd };
 }
 
 /** undefined = Sandbox verfügbar, sonst der Grund, warum nicht. */
@@ -146,20 +313,69 @@ export function bwrapCommand(home: string, argv: string[], options: LaunchOption
   return { cmd: findBwrap()!, args, env: { PATH: process.env.PATH }, cwd: home };
 }
 
-/** Startbefehl einer CLI: liegt sie in einer Sandbox, läuft sie zwingend über bubblewrap – sonst unverändert. */
+/**
+ * Startbefehl einer CLI unter Berücksichtigung von:
+ * 1. Dockerisierung & 4 Zugriffsmodi (`container-only`, `container-host-info`, `user-restricted`, `unlimited`),
+ * 2. Isolierter bwrap-Sandbox (falls `bin` im Sandbox-Home liegt),
+ * 3. Direktstart (bzw. Windows-Shim).
+ */
 export function sandboxLaunch(bin: string, args: string[], options: LaunchOptions = {}): Launch {
+  const mode = options.accessMode;
+  const forceDocker = mode === 'container-only' || mode === 'container-host-info';
+  if (forceDocker || options.dockerized) {
+    return dockerCommand([bin, ...args], {
+      cwd: options.cwd,
+      env: options.env,
+      share: options.share,
+      expose: options.expose,
+      tty: options.tty,
+      accessMode: mode ?? 'user-restricted',
+      dockerSettings: options.dockerSettings,
+      dataDir: options.dataDir,
+      provider: options.provider,
+      runId: options.runId,
+      cleanupCallbacks: options.cleanupCallbacks,
+    });
+  }
+
   const home = sandboxHome(bin);
-  if (!home && isWindowsShim(bin)) {
+  if (home) {
+    return bwrapCommand(home, [bin, ...args], options);
+  }
+
+  if (mode === 'user-restricted') {
+    const argv = isWindowsShim(bin) ? (() => { const s = shimLaunch(bin, args); return [s.cmd, ...s.args]; })() : [bin, ...args];
+    return userRestrictedHostCommand(argv, options);
+  }
+
+  if (mode === 'unlimited') {
+    const argv = isWindowsShim(bin) ? (() => { const s = shimLaunch(bin, args); return [s.cmd, ...s.args]; })() : [bin, ...args];
+    return unlimitedHostCommand(argv, options);
+  }
+
+  if (isWindowsShim(bin)) {
     return { ...shimLaunch(bin, args), env: options.env ?? process.env, cwd: options.cwd };
   }
-  if (!home) {
-    return { cmd: bin, args, env: options.env ?? process.env, cwd: options.cwd };
-  }
-  return bwrapCommand(home, [bin, ...args], options);
+  return { cmd: bin, args, env: options.env ?? process.env, cwd: options.cwd };
 }
 
-/** Befehl für ein interaktives Terminal; ein nicht freigebbarer Ordner (z. B. das Benutzerverzeichnis) wird dort einfach weggelassen. */
-export function terminalCommand(bin: string, cwd: string): { bin: string; args: string[] } {
+/** Befehl für ein interaktives Terminal; berücksichtigt Dockerisierung, Sandbox und Zugriffsmodus. */
+export function terminalCommand(
+  bin: string,
+  cwd: string,
+  security?: Pick<LaunchOptions, 'accessMode' | 'dockerized' | 'dockerSettings' | 'dataDir' | 'provider'>,
+): { bin: string; args: string[] } {
+  if (security && (security.dockerized || security.accessMode === 'container-only' || security.accessMode === 'container-host-info')) {
+    const launch = dockerCommand([bin], {
+      cwd,
+      tty: true,
+      accessMode: security.accessMode ?? 'user-restricted',
+      dockerSettings: security.dockerSettings,
+      dataDir: security.dataDir,
+      provider: security.provider,
+    });
+    return { bin: launch.cmd, args: launch.args };
+  }
   const home = sandboxHome(bin);
   if (!home) {
     return { bin, args: [] };

@@ -887,6 +887,9 @@ impl QuorumApp {
                     "appearance" | "aussehen" | "theme" | "design" => SettingsTab::Appearance,
                     "chat" | "prompt" => SettingsTab::Chat,
                     "providers" | "anbieter" => SettingsTab::Providers,
+                    "security" | "sicherheit" | "docker" | "codeart" | "experimental" => {
+                        SettingsTab::Security
+                    }
                     "terminal" => SettingsTab::Terminal,
                     "remote" => SettingsTab::Remote,
                     "usage" | "nutzung" => SettingsTab::Usage,

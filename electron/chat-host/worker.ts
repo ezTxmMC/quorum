@@ -111,7 +111,10 @@ async function run(value: ChatWorkerBootstrap): Promise<void> {
       await runChatModeling(value.request, emit, effectiveBinaries(value.settings), (projectId, event) => emit({ type: 'model_progress', projectId, event }));
       return;
     }
-    await runCli(value.request, emit, effectiveBinaries(value.settings));
+    await runCli(value.request, emit, effectiveBinaries(value.settings), {
+      settings: value.settings,
+      dataRoot: value.dataRoot,
+    });
   } catch (error) {
     emit({ type: 'done', ok: false, error: error instanceof Error ? error.message : String(error) });
   } finally {

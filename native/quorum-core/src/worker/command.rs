@@ -40,6 +40,9 @@ pub fn build(bootstrap: &Value) -> io::Result<Command> {
             "systemPrompt",
             "sandbox",
             "liveInput",
+            "accessMode",
+            "dockerized",
+            "codeArt",
         ];
         for (key, value) in values {
             if !allowed.contains(&key.as_str()) && !value.is_null() {
@@ -48,6 +51,25 @@ pub fn build(bootstrap: &Value) -> io::Result<Command> {
                 )));
             }
         }
+    }
+    let docker_requested = options["dockerized"] == true
+        || bootstrap["settings"]["agentSecurity"]["docker"]["enabled"] == true
+        || bootstrap["settings"]["agentSecurity"]["docker"]["providers"][provider] == true;
+    let access_mode = options["accessMode"]
+        .as_str()
+        .or_else(|| bootstrap["settings"]["agentSecurity"]["defaultAccessMode"].as_str());
+    let code_art =
+        options["codeArt"] == true || bootstrap["settings"]["experimental"]["codeArt"] == true;
+    if docker_requested
+        || code_art
+        || matches!(
+            access_mode,
+            Some("container-only" | "container-host-info" | "user-restricted")
+        )
+    {
+        return Err(io::Error::other(
+            "Docker, restricted access modes, and CodeArt require the Quorum security worker; native bypass refused",
+        ));
     }
     if request["live"] == true
         || request["resume"]["fork"] == true
