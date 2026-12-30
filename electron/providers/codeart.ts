@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 import {
@@ -126,8 +126,19 @@ export function sanitizeToolName(raw: string | undefined, fallbackIndex: number)
   return cleaned || `tool_${fallbackIndex + 1}`;
 }
 
+function realCwd(cwd: string): string {
+  if (!cwd) {
+    return cwd;
+  }
+  try {
+    return realpathSync(cwd);
+  } catch {
+    return resolve(cwd);
+  }
+}
+
 export function codeArtToolsDir(cwd: string): string {
-  return join(resolve(cwd), CODEART_DIR_REL);
+  return join(realCwd(cwd), CODEART_DIR_REL);
 }
 
 /** Listet alle von der KI selbst programmierten und gespeicherten CodeArt-Tools im Workspace auf. */
@@ -313,10 +324,11 @@ export async function executeCodeArtBlock(
   const cleanupCallbacks: (() => void)[] = [];
 
   const ext = EXT_MAP[block.language];
-  const shouldSave = block.save && options.policy.codeArtPersistTools && Boolean(options.cwd) && existsSync(options.cwd);
+  const resolvedCwd = options.cwd && existsSync(options.cwd) ? realCwd(options.cwd) : '';
+  const shouldSave = block.save && options.policy.codeArtPersistTools && Boolean(resolvedCwd);
 
   if (shouldSave) {
-    const toolsDir = codeArtToolsDir(options.cwd);
+    const toolsDir = codeArtToolsDir(resolvedCwd);
     mkdirSync(toolsDir, { recursive: true });
     scriptPath = join(toolsDir, `${block.name}${ext}`);
     writeFileSync(scriptPath, `${block.code}\n`, 'utf8');
@@ -325,7 +337,7 @@ export async function executeCodeArtBlock(
     }
     savedPath = scriptPath;
   } else {
-    const baseTmp = options.cwd && existsSync(options.cwd) ? join(options.cwd, '.quorum', '.tmp-codeart') : tmpdir();
+    const baseTmp = resolvedCwd ? join(resolvedCwd, '.quorum', '.tmp-codeart') : tmpdir();
     mkdirSync(baseTmp, { recursive: true });
     ephemeralDir = join(baseTmp, `run-${randomUUID()}`);
     mkdirSync(ephemeralDir, { recursive: true });

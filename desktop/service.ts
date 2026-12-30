@@ -10,11 +10,18 @@ import { dataDir, defaults, load, syncHardwareAcceleration } from '../electron/s
 import { execCli, providerStatus, resolveAntigravityOptions, resolveBinary } from '../electron/providers/detect';
 import { adoptUserPath } from '../electron/user-path';
 import { deleteCodeArtTool, listCodeArtTools } from '../electron/providers/codeart';
-import { buildDockerImage, dockerCommand, dockerStatus, installDockerProvider } from '../electron/providers/docker';
+import {
+  buildDockerImage,
+  dockerCommand,
+  dockerLoginCommand,
+  dockerProviderAuthStatus,
+  dockerStatus,
+  installDockerProvider,
+} from '../electron/providers/docker';
 import { terminalCommand } from '../electron/providers/sandbox';
 import { installSandbox, removeSandbox, sandboxStatus } from '../electron/providers/sandbox-install';
 import { hostInstallPlan, installOnHost } from '../electron/providers/host-install';
-import { resolveEffectiveExecutionPolicy } from '../shared/agent-security';
+import { DOCKERIZABLE_PROVIDERS, resolveEffectiveExecutionPolicy } from '../shared/agent-security';
 import { effectiveBinaries, SANDBOX_PROVIDERS, type SandboxProvider } from '../shared/sandbox';
 import { configureApi, inspectApi } from '../electron/providers/api';
 import { discoverLocalServers } from '../electron/providers/discover';
@@ -538,6 +545,21 @@ const routes = {
     return createTerminal(terminal, termId, status.home, cols, rows, root, terminalCommand(status.bin, status.home));
   },
   'docker:status': (image?: string) => dockerStatus(image ?? data.settings.agentSecurity?.docker?.image),
+  'docker:auth-status': async (provider?: ProviderId) => {
+    const providers: readonly ProviderId[] = provider ? [provider] : DOCKERIZABLE_PROVIDERS;
+    const entries = await Promise.all(
+      providers.map(async (pid) => {
+        const policy = resolveEffectiveExecutionPolicy(pid, data.settings);
+        const status = await dockerProviderAuthStatus(pid, {
+          accessMode: policy.accessMode,
+          dataDir: root,
+          hostBin: resolveBinary(pid, data.settings.binaries),
+        });
+        return [pid, status] as const;
+      }),
+    );
+    return Object.fromEntries(entries);
+  },
   'docker:build-image': (image?: string) =>
     buildDockerImage(root, image ?? data.settings.agentSecurity?.docker?.image, (text) =>
       event('docker:progress', { target: 'image', text }),
@@ -571,6 +593,27 @@ const routes = {
       provider: targetProvider,
     });
     return createTerminal(terminal, termId, workdir, cols, rows, root, { bin: launch.cmd, args: launch.args });
+  },
+  'docker:login': (
+    idOrProvider: string,
+    provider?: ProviderId,
+    cols = 100,
+    rows = 30,
+    cwd?: string,
+  ) => {
+    const isSingleArg = !provider;
+    const targetProvider = (isSingleArg ? idOrProvider : provider) as ProviderId;
+    const termId = isSingleArg ? `docker-login-${targetProvider}-${Date.now()}` : idOrProvider;
+    const policy = resolveEffectiveExecutionPolicy(targetProvider, data.settings);
+    const workdir = cwd && existsSync(cwd) ? cwd : data.settings.defaultCwd || root;
+    const command = dockerLoginCommand(targetProvider, {
+      accessMode: policy.accessMode,
+      dataDir: root,
+      cwd: workdir,
+      dockerSettings: data.settings.agentSecurity?.docker,
+      hostBin: resolveBinary(targetProvider, data.settings.binaries),
+    });
+    return createTerminal(terminal, termId, workdir, cols, rows, root, command);
   },
   'codeart:tools': (cwd: string) => listCodeArtTools(cwd),
   'codeart:delete-tool': (cwd: string, name: string) => deleteCodeArtTool(cwd, name),

@@ -2,14 +2,13 @@
 # Quorum – Update-Skript für Linux (AppImage)
 #
 #   1. beendet die laufende App (erst sanft, dann hart)
-#   2. entfernt das alte AppImage
-#   3. installiert das neue AppImage (+ Startmenü-Eintrag und `quorum` im PATH)
-#   4. startet die App im Vordergrund – wird das Terminal geschlossen oder das Skript beendet (Strg+C), schließt sich auch die App
+#   2. ersetzt das installierte AppImage atomar (+ Startmenü-Eintrag sowie `quorum` & `quorum-cli` im PATH)
+#   3. startet die App optional im Vordergrund (oder mit --no-run nur installieren)
 #
 # Aufruf:
 #   scripts/update-linux.sh                  # neuestes AppImage aus ./release
 #   scripts/update-linux.sh /pfad/Quorum.AppImage
-#   scripts/update-linux.sh --build          # vorher `npm run dist:linux` ausführen
+#   scripts/update-linux.sh --build          # vorher Release-AppImage lokal bauen
 #   scripts/update-linux.sh --no-run         # nur installieren, nicht starten
 #
 # Umgebungsvariable: QUORUM_DIR (Installationsordner, Standard ~/.local/share/quorum)
@@ -22,7 +21,7 @@ TARGET="$INSTALL_DIR/Quorum.AppImage"
 BIN_LINK="$HOME/.local/bin/quorum"
 CLI_BIN_LINK="$HOME/.local/bin/quorum-cli"
 LEGACY_DIR="$HOME/.local/share/ai-hub"
-OLD_BIN_LINK="$HOME/.local/bin/ai-hub"                       # Vorgängername – wird mit aufgeräumt
+OLD_BIN_LINK="$HOME/.local/bin/ai-hub"
 DESKTOP_FILE="$HOME/.local/share/applications/de.eztxm.quorum.desktop"
 OLD_DESKTOP_FILE="$HOME/.local/share/applications/ai-hub.desktop"
 
@@ -43,88 +42,188 @@ die() { printf '\033[1;31mFehler:\033[0m %s\n' "$*" >&2; exit 1; }
 
 # --- 0. Quelle bestimmen ----------------------------------------------------------------------------------------
 if [[ "$BUILD" == 1 ]]; then
-  say "Baue neues AppImage (npm run dist:linux) …"
-  (cd "$REPO" && npm run dist:linux)
+  say "Baue neues AppImage (release) …"
+  (
+    cd "$REPO"
+    node scripts/build-all.mjs release --icons
+    RELEASE_TAG="1.0.0-local" REQUIRE_DEB=0 bash scripts/packaging/linux.sh
+  )
 fi
 
 if [[ -z "$SOURCE" ]]; then
-  # neuestes x86_64-AppImage im release-Ordner
   SOURCE="$(ls -t "$REPO"/release/*.AppImage 2>/dev/null | head -n1 || true)"
 fi
 [[ -n "$SOURCE" && -f "$SOURCE" ]] || die "Kein AppImage gefunden. Erst bauen (--build) oder Pfad angeben."
+SOURCE_REAL="$(readlink -f -- "$SOURCE")"
 say "Neue Version: $SOURCE"
 
-# --- 1. Laufende App beenden --------------------------------------------------------------------------------------
-# Treffer: das installierte AppImage, das AppImage aus ./release und die gemountete AppImage-Umgebung (/tmp/.mount_AIHub…).
+# --- 1. Laufende Quorum-AppImage-Prozesse ermitteln -------------------------------------------------------------
+# Scannt /proc direkt (statt pgrep -f), prüft argv[0]/argv[1] und ignoriert Zombies sowie dieses Skript.
+is_pid_alive() {
+  local stat_file="/proc/$1/stat"
+  [[ -r "$stat_file" ]] || return 1
+  local raw state
+  raw="$(cat "$stat_file" 2>/dev/null || true)"
+  [[ -n "$raw" ]] || return 1
+  state="${raw##*) }"
+  state="${state:0:1}"
+  [[ "$state" != "Z" && "$state" != "X" ]]
+}
+
 find_pids() {
-  { pgrep -f -- "$TARGET" || true
-    pgrep -f -- '(AI[ _-]?Hub|Quorum).*\.AppImage' || true
-    pgrep -f -- "$REPO/release/.*\.AppImage" || true
-    pgrep -f -- '/\.mount_(AI[ _-]?Hub|Quorum)' || true
-  } | sort -un | grep -vxE "$$|$PPID" || true   # weder das Skript selbst noch dessen Aufrufer (npm/Shell) beenden
+  local mode="${1:-all}"
+  local self="$$"
+  local parent="$PPID"
+  local subshell="${BASHPID:-$$}"
+  local proc pid argv0 argv1
+  for proc in /proc/[0-9]*; do
+    pid="${proc#/proc/}"
+    [[ "$pid" == "$self" || "$pid" == "$parent" || "$pid" == "$subshell" ]] && continue
+    is_pid_alive "$pid" || continue
+    [[ -r "$proc/cmdline" ]] || continue
+    argv0=""
+    argv1=""
+    { IFS= read -r -d '' argv0 || true; IFS= read -r -d '' argv1 || true; } < "$proc/cmdline" 2>/dev/null || continue
+    [[ -n "$argv0" ]] || continue
+    case "$argv0" in
+      *quorum-updater*) continue ;;
+    esac
+    case "$mode" in
+      app)
+        case "$argv0" in
+          *"/.mount_Quorum"*|*"/.mount_AI"*"Hub"*)
+            printf '%s\n' "$pid"
+            ;;
+        esac
+        ;;
+      *)
+        case "$argv0" in
+          *"$TARGET"|*"/Quorum"*".AppImage"|*"/AI-Hub"*".AppImage"|*"/.mount_Quorum"*|*"/.mount_AI"*"Hub"*)
+            printf '%s\n' "$pid"
+            ;;
+          */binfmt-bypass)
+            case "$argv1" in
+              *"$TARGET"|*"/Quorum"*".AppImage"|*"/AI-Hub"*".AppImage")
+                printf '%s\n' "$pid"
+                ;;
+            esac
+            ;;
+        esac
+        ;;
+    esac
+  done | sort -un
 }
 
 stop_app() {
-  local pids
-  pids="$(find_pids)"
-  [[ -z "$pids" ]] && return 0
+  local app_pids all_pids
+  all_pids="$(find_pids all || true)"
+  [[ -z "$all_pids" ]] && return 0
   say "Beende laufende Quorum-Prozesse …"
+  # Erst die App-Prozesse im FUSE-Mount sanft beenden, damit SQLite sauber flusht, bevor FUSE abgebaut wird.
+  app_pids="$(find_pids app || true)"
+  if [[ -n "$app_pids" ]]; then
+    # shellcheck disable=SC2086
+    kill -TERM $app_pids 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      [[ -z "$(find_pids all || true)" ]] && return 0
+      sleep 0.2
+    done
+  fi
+  all_pids="$(find_pids all || true)"
+  [[ -z "$all_pids" ]] && return 0
   # shellcheck disable=SC2086
-  kill -TERM $pids 2>/dev/null || true
-  for _ in $(seq 1 40); do          # bis zu 8 s sanft warten
-    [[ -z "$(find_pids)" ]] && return 0
+  kill -TERM $all_pids 2>/dev/null || true
+  for _ in $(seq 1 25); do
+    [[ -z "$(find_pids all || true)" ]] && return 0
     sleep 0.2
   done
+  all_pids="$(find_pids all || true)"
+  [[ -z "$all_pids" ]] && return 0
   say "Prozesse reagieren nicht – erzwinge Beenden."
-  # shellcheck disable=SC2046
-  kill -KILL $(find_pids) 2>/dev/null || true
+  # shellcheck disable=SC2086
+  kill -KILL $all_pids 2>/dev/null || true
   sleep 0.5
 }
 
-# --- 2. Aktuell installiertes AppImage ermitteln (BEVOR die App beendet wird) -----------------------------------------------
-# Quellen: laufende Instanz (Umgebungsvariable APPIMAGE), quorum-Symlink, Startmenü-Eintrag und der Standardpfad.
+# --- 2. Aktuell installiertes AppImage ermitteln (BEVOR die App beendet wird) -----------------------------------
 declare -a OLD=()
 add_old() {
   local p="${1:-}"
   [[ -n "$p" && -f "$p" ]] || return 0
-  p="$(readlink -f -- "$p")"
-  [[ "$p" == "$(readlink -f -- "$SOURCE")" ]] && return 0     # niemals die Quelle selbst löschen
-  local q; for q in "${OLD[@]:-}"; do [[ "$q" == "$p" ]] && return 0; done
+  p="$(readlink -f -- "$p" 2>/dev/null || true)"
+  [[ -n "$p" && "$p" != "$SOURCE_REAL" ]] || return 0
+  local q
+  if (( ${#OLD[@]} > 0 )); then
+    for q in "${OLD[@]}"; do
+      [[ "$q" == "$p" ]] && return 0
+    done
+  fi
   OLD+=("$p")
 }
-for pid in $(find_pids); do
-  add_old "$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^APPIMAGE=//p' | head -n1 || true)"
-done
+
+while IFS= read -r pid; do
+  [[ -n "$pid" && -r "/proc/$pid/environ" ]] || continue
+  app_env="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^APPIMAGE=//p' | head -n1 || true)"
+  add_old "$app_env"
+done < <(find_pids all || true)
+
 add_old "$(readlink -f -- "$BIN_LINK" 2>/dev/null || true)"
 add_old "$(readlink -f -- "$OLD_BIN_LINK" 2>/dev/null || true)"
-add_old "$(sed -n 's/^Exec="\{0,1\}\([^"%]*\.AppImage\).*/\1/p' "$DESKTOP_FILE" 2>/dev/null | head -n1 || true)"
-add_old "$(sed -n 's/^Exec="\{0,1\}\([^"%]*\.AppImage\).*/\1/p' "$OLD_DESKTOP_FILE" 2>/dev/null | head -n1 || true)"
+for desk in "$HOME"/.local/share/applications/appimagekit_*Quorum*.desktop "$DESKTOP_FILE" "$OLD_DESKTOP_FILE"; do
+  [[ -f "$desk" ]] || continue
+  exec_path="$(sed -n 's/^Exec="\{0,1\}\([^"%]*\.AppImage\).*/\1/p' "$desk" 2>/dev/null | head -n1 || true)"
+  add_old "$exec_path"
+done
 add_old "$TARGET"
 add_old "$LEGACY_DIR/Quorum.AppImage"
 add_old "$LEGACY_DIR/AI-Hub.AppImage"
 
 stop_app
 
-# --- 3. Altes entfernen, DANACH das neue einspielen ----------------------------------------------------------------------------
-# Neuer Ort = der Pfad der bisher installierten Version (Starter und Verknüpfungen bleiben gültig), sonst der Standardpfad.
-NEW_PATH="${OLD[0]:-$TARGET}"
-mkdir -p "$(dirname "$NEW_PATH")" "$(dirname "$BIN_LINK")" "$(dirname "$DESKTOP_FILE")" "$HOME/.local/share/icons/hicolor/512x512/apps"
-# Icon für Startmenü/Dock: aus dem Repo (build/icon.png), falls vorhanden
-[[ -f "$REPO/build/icon.png" ]] && cp -f -- "$REPO/build/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/de.eztxm.quorum.png"
-for f in "${OLD[@]:-}"; do
-  [[ -n "$f" ]] || continue
-  say "Entferne installiertes AppImage: $f"
-  rm -f -- "$f" || die "Konnte $f nicht löschen."
-  [[ ! -e "$f" ]] || die "$f existiert noch – Abbruch (Neue Version wird nicht installiert)."
-done
+# --- 3. Atomar ersetzen & User-Bin-Links aktualisieren ----------------------------------------------------------
+NEW_PATH="$TARGET"
+if (( ${#OLD[@]} > 0 )); then
+  NEW_PATH="${OLD[0]}"
+fi
+mkdir -p "$(dirname "$NEW_PATH")" "$(dirname "$BIN_LINK")" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/512x512/apps"
+if [[ -f "$REPO/build/icon.png" ]]; then
+  cp -f -- "$REPO/build/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/de.eztxm.quorum.png"
+fi
+
+# Eventuelle weitere veraltete Kopien aufräumen (nicht aber NEW_PATH selbst, das gleich atomar ersetzt wird).
+if (( ${#OLD[@]} > 0 )); then
+  for f in "${OLD[@]}"; do
+    [[ -n "$f" && "$f" != "$NEW_PATH" ]] || continue
+    say "Entferne veraltetes AppImage: $f"
+    rm -f -- "$f" || die "Konnte $f nicht löschen."
+  done
+fi
+
 say "Installiere neue Version nach: $NEW_PATH"
-cp -f -- "$SOURCE" "$NEW_PATH"
-chmod +x "$NEW_PATH"
+STAGED="${NEW_PATH}.new.$$"
+cp -f -- "$SOURCE" "$STAGED"
+chmod 0755 "$STAGED"
+mv -f -- "$STAGED" "$NEW_PATH"
 TARGET="$NEW_PATH"
-ln -sf -- "$TARGET" "$BIN_LINK"
-ln -sf -- "$TARGET" "$CLI_BIN_LINK"
+
+if [[ ! -e "$BIN_LINK" || -L "$BIN_LINK" ]]; then
+  ln -sf -- "$TARGET" "$BIN_LINK"
+fi
+if [[ ! -e "$CLI_BIN_LINK" || -L "$CLI_BIN_LINK" ]]; then
+  ln -sf -- "$TARGET" "$CLI_BIN_LINK"
+fi
 rm -f -- "$OLD_BIN_LINK" "$OLD_DESKTOP_FILE" "$HOME/.local/share/applications/quorum.desktop"
-cat > "$DESKTOP_FILE" <<EOF
+
+# Wenn AppImageLauncher diesen Pfad bereits verwaltet, keinen doppelten Starter anlegen.
+HAS_AIL_STARTER=0
+for desk in "$HOME"/.local/share/applications/appimagekit_*Quorum*.desktop; do
+  if [[ -f "$desk" ]] && grep -Fq -- "$TARGET" "$desk" 2>/dev/null; then
+    HAS_AIL_STARTER=1
+    break
+  fi
+done
+if [[ "$HAS_AIL_STARTER" == 0 ]]; then
+  cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Quorum
@@ -135,30 +234,34 @@ Terminal=false
 Categories=Development;
 StartupWMClass=de.eztxm.quorum
 EOF
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$DESKTOP_FILE")" >/dev/null 2>&1 || true
-say "Installiert: $TARGET"
+else
+  rm -f -- "$DESKTOP_FILE"
+fi
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+say "Installiert: $TARGET (verlinkt nach $BIN_LINK und $CLI_BIN_LINK)"
 
 [[ "$RUN" == 1 ]] || { say "Fertig (ohne Start)."; exit 0; }
 
-# --- 4. Starten und an das Terminal binden ---------------------------------------------------------------------------------
+# --- 4. Starten und an das Terminal binden ----------------------------------------------------------------------
 APP_PID=""
 cleanup() {
   trap - EXIT HUP INT TERM
   if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
     say "Beende Quorum …"
-    # eigene Prozessgruppe (setsid) komplett beenden, sonst bleiben Electron-Helferprozesse übrig
     kill -TERM -- "-$APP_PID" 2>/dev/null || kill -TERM "$APP_PID" 2>/dev/null || true
     for _ in $(seq 1 25); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.2; done
     kill -KILL -- "-$APP_PID" 2>/dev/null || true
   fi
-  stop_app   # Nachzügler (z. B. gemountetes AppImage) einsammeln
+  stop_app
 }
 trap cleanup EXIT
-trap 'exit 129' HUP      # Terminal geschlossen
-trap 'exit 130' INT      # Strg+C
+trap 'exit 129' HUP
+trap 'exit 130' INT
 trap 'exit 143' TERM
 
 say "Starte Quorum (Schließen dieses Terminals oder Strg+C beendet die App) …"
-setsid "$TARGET" &
+env -u APPDIR -u APPIMAGE -u ARGV0 -u OWD -u TARGET_APPIMAGE -u REDIRECT_APPIMAGE \
+  -u QUORUM_RESOURCES -u QUORUM_NODE -u QUORUM_APP_PID \
+  setsid "$TARGET" &
 APP_PID=$!
 wait "$APP_PID" || true

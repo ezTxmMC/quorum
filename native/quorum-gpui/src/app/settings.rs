@@ -46,6 +46,7 @@ pub struct ProviderManageUi {
     pub local_runtime_info: Option<Value>,
     pub sandbox_statuses: HashMap<String, Value>,
     pub docker_status: Option<Value>,
+    pub docker_auth_statuses: HashMap<String, Value>,
     pub docker_image_input: Entity<TextInput>,
     pub docker_memory_input: Entity<TextInput>,
     pub docker_cpu_input: Entity<TextInput>,
@@ -215,9 +216,11 @@ impl QuorumApp {
             self.refresh_api_key_statuses(cx);
             self.refresh_sandbox_and_install_status(cx);
             self.refresh_docker_status(cx);
+            self.refresh_docker_auth_status(cx);
         }
         if tab == SettingsTab::Security {
             self.refresh_docker_status(cx);
+            self.refresh_docker_auth_status(cx);
         }
         if tab == SettingsTab::Terminal && self.store.terminal_shells.is_empty() {
             self.refresh_terminal_shells(cx);
@@ -1347,19 +1350,8 @@ impl QuorumApp {
     }
 
     pub fn open_sandbox_terminal(&mut self, pid: &str, cx: &mut Context<Self>) {
-        let id = pid.to_owned();
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = backend
-                .call_async("sandbox:terminal", &[Value::String(id)])
-                .await
-            {
-                let _ = this.update(cx, |app, cx| {
-                    app.set_toast_tone(format!("Sandbox-Terminal: {err}"), ToastTone::Bad, cx);
-                });
-            }
-        })
-        .detach();
+        let title = format!("Sandbox · {}", provider_meta(pid).name);
+        self.open_provider_terminal_tab("sandbox", title, "sandbox:terminal", pid, false, cx);
     }
 
     pub fn sync_settings_to_backend(&mut self, cx: &mut Context<Self>) {
@@ -1394,6 +1386,29 @@ impl QuorumApp {
             if let Ok(val) = backend.call_async("docker:status", &args).await {
                 let _ = this.update(cx, |app, cx| {
                     app.provider_ui.docker_status = Some(val);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn refresh_docker_auth_status(&mut self, cx: &mut Context<Self>) {
+        let settings = self.store.data.settings.clone();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            if let Ok(val) = serde_json::to_value(&settings) {
+                let _ = backend
+                    .call_async("store:adopt", &[json!({ "settings": val })])
+                    .await;
+            }
+            if let Ok(val) = backend.call_async("docker:auth-status", &[]).await
+                && let Some(map) = val.as_object()
+            {
+                let next: HashMap<String, Value> =
+                    map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let _ = this.update(cx, |app, cx| {
+                    app.provider_ui.docker_auth_statuses = next;
                     cx.notify();
                 });
             }
@@ -1498,19 +1513,13 @@ impl QuorumApp {
     }
 
     pub fn open_docker_terminal(&mut self, pid: &str, cx: &mut Context<Self>) {
-        let id = pid.to_owned();
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = backend
-                .call_async("docker:terminal", &[Value::String(id)])
-                .await
-            {
-                let _ = this.update(cx, |app, cx| {
-                    app.set_toast_tone(format!("Docker-Terminal: {err}"), ToastTone::Bad, cx);
-                });
-            }
-        })
-        .detach();
+        let title = format!("Docker · {}", provider_meta(pid).name);
+        self.open_provider_terminal_tab("docker", title, "docker:terminal", pid, true, cx);
+    }
+
+    pub fn open_docker_login(&mut self, pid: &str, cx: &mut Context<Self>) {
+        let title = format!("Docker Login · {}", provider_meta(pid).name);
+        self.open_provider_terminal_tab("docker-login", title, "docker:login", pid, true, cx);
     }
 
     pub fn adopt_settings_and_redetect_provider(&mut self, pid: &str, cx: &mut Context<Self>) {
@@ -1751,9 +1760,12 @@ impl QuorumApp {
     pub fn check_updates(&mut self, cx: &mut Context<Self>) {
         self.store.updater.status = "checking".to_owned();
         self.store.updater.error = None;
+        let channel = self.store.data.settings.update_channel.clone();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = backend.call_async("update:check", &[]).await;
+            let res = backend
+                .call_async("update:check", &[Value::String(channel)])
+                .await;
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(val) => {
@@ -1832,8 +1844,7 @@ impl QuorumApp {
                         app.set_toast_tone(msg.to_owned(), ToastTone::Info, cx);
                     }
                     if val["quitRequired"].as_bool() == Some(true) {
-                        app.flush_profile_on_close();
-                        cx.quit();
+                        crate::shell::tray::quit_application(cx);
                         return;
                     }
                     if val["openedUrl"].as_str().is_some() {

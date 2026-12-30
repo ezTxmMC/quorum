@@ -7,6 +7,7 @@ import {
   DEFAULT_DOCKER_IMAGE,
   type AgentAccessMode,
   type DockerAgentSettings,
+  type DockerProviderAuthStatus,
   type DockerStatus,
 } from '../../shared/agent-security.ts';
 import { PROVIDERS } from '../../shared/catalog.ts';
@@ -23,6 +24,10 @@ const SAFE_IMAGE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
 const SAFE_LIMIT_PATTERN = /^[0-9]+(?:\.[0-9]+)?[bkmgBKMG]?$/;
 const PASSED_CONTAINER_ENV =
   /^(LANG|LANGUAGE|LC_[A-Z_]+|TERM|COLORTERM|TZ|NO_COLOR|FORCE_COLOR|PYTHONIOENCODING|PYTHONUTF8|KIMI_MODEL_THINKING_EFFORT|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|MOONSHOT_API_KEY|OPENCODE_.*)$/;
+
+/** Host-spezifische Socket- und Eltern-Session-Variablen, die im Container ins Leere zeigen würden. */
+const HOST_ONLY_CONTAINER_ENV =
+  /^(PATH|HOME|DBUS_SESSION_BUS_ADDRESS|DBUS_SYSTEM_BUS_ADDRESS|XDG_RUNTIME_DIR|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|SSH_AUTH_SOCK|GNOME_KEYRING_CONTROL|GNOME_KEYRING_PID|ANTIGRAVITY_LS_ADDRESS|ANTIGRAVITY_CSRF_TOKEN|ANTIGRAVITY_LS_VERSION|ANTIGRAVITY_CONVERSATION_ID|ANTIGRAVITY_ROOT_CONVERSATION_ID|ANTIGRAVITY_TRAJECTORY_ID|ANTIGRAVITY_AGENTAPI_EXE|ANTIGRAVITY_AGENT|ANTIGRAVITY_PROJECT_ID|ANTIGRAVITY_SOURCE_METADATA)$/;
 
 /** Host-Telemetrie-Dateien, die im Modus `container-host-info` schreibgeschützt eingeblendet werden dürfen. */
 const SAFE_HOST_INFO_MOUNTS: readonly { host: string; container: string }[] = [
@@ -746,9 +751,27 @@ export function dockerCommand(argv: string[], options: DockerCommandOptions): Do
       if (PASSED_CONTAINER_ENV.test(key)) {
         args.push('-e', `${key}=${value}`);
       }
-    } else if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && key !== 'PATH' && key !== 'HOME') {
+    } else if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !HOST_ONLY_CONTAINER_ENV.test(key)) {
       args.push('-e', `${key}=${value}`);
     }
+  }
+
+  if (mountUserHome) {
+    const containerPath = [
+      `${effectiveHomeEnv}/.npm-global/bin`,
+      `${effectiveHomeEnv}/.local/bin`,
+      `${effectiveHomeEnv}/.cargo/bin`,
+      `${effectiveHomeEnv}/.bun/bin`,
+      '/home/quorum/.npm-global/bin',
+      '/home/quorum/.local/bin',
+      '/usr/local/sbin',
+      '/usr/local/bin',
+      '/usr/sbin',
+      '/usr/bin',
+      '/sbin',
+      '/bin',
+    ].join(':');
+    args.push('-e', `PATH=${containerPath}`);
   }
 
   args.push(
@@ -810,4 +833,338 @@ export function stopDockerContainer(runId: string): void {
   } catch {
     /* ignore */
   }
+}
+
+function isStrictDockerMode(accessMode: AgentAccessMode): boolean {
+  return accessMode === 'container-only' || accessMode === 'container-host-info';
+}
+
+function dockerHomePathReadonly(dataDir: string, provider: string): string {
+  const safe = provider.replace(/[^a-z0-9_-]/gi, '') || 'default';
+  return join(dataDir, DOCKER_HOMES_DIR, safe);
+}
+
+/** Gibt das Host-Verzeichnis zurück, das dem `$HOME` des jeweiligen Anbieters im Docker-Container entspricht. */
+export function dockerAuthTargetHome(accessMode: AgentAccessMode, dataDir: string, provider: string): string {
+  if (isStrictDockerMode(accessMode)) {
+    return dockerHomeDir(dataDir, provider);
+  }
+  return real(homedir());
+}
+
+function hasFilesInDir(dir: string): boolean {
+  if (!existsSync(dir)) {
+    return false;
+  }
+  try {
+    return readdirSync(dir).some((entry) => !entry.startsWith('.'));
+  } catch {
+    return false;
+  }
+}
+
+function cleanNestedAntigravityEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...source };
+  for (const key of [
+    'ANTIGRAVITY_LS_ADDRESS',
+    'ANTIGRAVITY_CSRF_TOKEN',
+    'ANTIGRAVITY_LS_VERSION',
+    'ANTIGRAVITY_CONVERSATION_ID',
+    'ANTIGRAVITY_ROOT_CONVERSATION_ID',
+    'ANTIGRAVITY_TRAJECTORY_ID',
+    'ANTIGRAVITY_AGENTAPI_EXE',
+    'ANTIGRAVITY_AGENT',
+    'ANTIGRAVITY_PROJECT_ID',
+    'ANTIGRAVITY_SOURCE_METADATA',
+  ]) {
+    delete env[key];
+  }
+  return env;
+}
+
+/**
+ * Prüft ohne Container-Start, ob für einen Anbieter dateibasierte (oder Env-)Credentials vorliegen,
+ * die im aktiven Docker-Zugriffsmodus tatsächlich gelesen werden können.
+ */
+export async function dockerProviderAuthStatus(
+  provider: ProviderId,
+  options: {
+    accessMode: AgentAccessMode;
+    dataDir: string;
+    hostBin?: string;
+    env?: NodeJS.ProcessEnv;
+  },
+): Promise<DockerProviderAuthStatus> {
+  const env = options.env ?? process.env;
+  const homeDir = isStrictDockerMode(options.accessMode)
+    ? dockerHomePathReadonly(options.dataDir, provider)
+    : real(homedir());
+
+  if (provider === 'antigravity') {
+    const hostBin = options.hostBin && existsSync(options.hostBin) ? options.hostBin : undefined;
+    if (!hostBin) {
+      return {
+        provider,
+        authenticated: false,
+        homeDir,
+        method: 'file',
+        detail: 'Antigravity CLI (agy) auf dem Host nicht gefunden.',
+      };
+    }
+    const statusEnv: NodeJS.ProcessEnv = {
+      ...cleanNestedAntigravityEnv(env),
+      HOME: homeDir,
+      XDG_CONFIG_HOME: join(homeDir, '.config'),
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+    };
+    const result = await new Promise<{ ok: boolean; stdout: string; stderr: string }>((done) => {
+      execFile(hostBin, ['login', '--status'], { timeout: 5_000, windowsHide: true, env: statusEnv }, (err, stdout, stderr) => {
+        done({ ok: !err, stdout: String(stdout), stderr: String(stderr) });
+      });
+    });
+    if (result.ok) {
+      return {
+        provider,
+        authenticated: true,
+        homeDir,
+        method: 'file',
+        detail: result.stdout.trim() || undefined,
+      };
+    }
+    return {
+      provider,
+      authenticated: false,
+      homeDir,
+      method: 'file',
+      detail: 'Docker nutzt dateibasierte Token-Speicherung statt des Host-Keyrings.',
+    };
+  }
+
+  if (provider === 'claude') {
+    if (env.ANTHROPIC_API_KEY?.trim()) {
+      return { provider, authenticated: true, homeDir, method: 'env' };
+    }
+    const authenticated = existsSync(join(homeDir, '.claude', '.credentials.json'));
+    return {
+      provider,
+      authenticated,
+      homeDir,
+      method: 'file',
+      detail: authenticated ? undefined : 'Keine dateibasierten Claude-Credentials (.claude/.credentials.json) gefunden.',
+    };
+  }
+
+  if (provider === 'codex') {
+    if (env.OPENAI_API_KEY?.trim()) {
+      return { provider, authenticated: true, homeDir, method: 'env' };
+    }
+    const authenticated = existsSync(join(homeDir, '.codex', 'auth.json'));
+    return {
+      provider,
+      authenticated,
+      homeDir,
+      method: 'file',
+      detail: authenticated ? undefined : 'Keine Codex-Auth-Datei (.codex/auth.json) gefunden.',
+    };
+  }
+
+  if (provider === 'kimi') {
+    if (env.MOONSHOT_API_KEY?.trim()) {
+      return { provider, authenticated: true, homeDir, method: 'env' };
+    }
+    const authenticated =
+      hasFilesInDir(join(homeDir, '.kimi-code', 'credentials')) ||
+      hasFilesInDir(join(homeDir, '.kimi-code', 'oauth'));
+    return {
+      provider,
+      authenticated,
+      homeDir,
+      method: 'file',
+      detail: authenticated ? undefined : 'Keine Kimi-Credentials unter .kimi-code gefunden.',
+    };
+  }
+
+  if (provider === 'opencode') {
+    const authenticated = existsSync(join(homeDir, '.local', 'share', 'opencode', 'auth.json'));
+    return {
+      provider,
+      authenticated,
+      homeDir,
+      method: 'file',
+      detail: authenticated ? undefined : 'Keine OpenCode-Auth-Datei gefunden.',
+    };
+  }
+
+  return { provider, authenticated: true, homeDir, method: 'unknown' };
+}
+
+/**
+ * Erzeugt den interaktiven Login-Befehl für einen dockerisierten Anbieter.
+ * Für Antigravity/Claude/Codex mit Host-CLI wird der Host-Browser-OAuth direkt in den dateibasierten
+ * Container-Speicher geschrieben (da Docker keinen Host-Keyring und keinen Container-Browser hat).
+ */
+export function dockerLoginCommand(
+  provider: ProviderId,
+  options: {
+    accessMode: AgentAccessMode;
+    dataDir: string;
+    cwd?: string;
+    dockerSettings?: DockerAgentSettings;
+    hostBin?: string;
+  },
+): { bin: string; args: string[]; env?: NodeJS.ProcessEnv } {
+  const strictContainer = isStrictDockerMode(options.accessMode);
+  const targetHome = dockerAuthTargetHome(options.accessMode, options.dataDir, provider);
+  const hostBin = options.hostBin && existsSync(options.hostBin) ? options.hostBin : undefined;
+  const configDir = join(targetHome, '.config');
+
+  if (provider === 'antigravity') {
+    if (hostBin) {
+      if (!existsSync(configDir)) {
+        mkdirSync(configDir, { recursive: true });
+      }
+      return {
+        bin: hostBin,
+        args: ['login'],
+        env: {
+          HOME: targetHome,
+          XDG_CONFIG_HOME: configDir,
+          AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+          ANTIGRAVITY_LS_ADDRESS: undefined,
+          ANTIGRAVITY_CSRF_TOKEN: undefined,
+          ANTIGRAVITY_LS_VERSION: undefined,
+          ANTIGRAVITY_CONVERSATION_ID: undefined,
+          ANTIGRAVITY_ROOT_CONVERSATION_ID: undefined,
+          ANTIGRAVITY_TRAJECTORY_ID: undefined,
+          ANTIGRAVITY_AGENTAPI_EXE: undefined,
+          ANTIGRAVITY_AGENT: undefined,
+        },
+      };
+    }
+    const launch = dockerCommand(['agy', 'login', '--no-browser'], {
+      cwd: options.cwd,
+      tty: true,
+      accessMode: options.accessMode,
+      dockerSettings: options.dockerSettings,
+      dataDir: options.dataDir,
+      provider,
+    });
+    return { bin: launch.cmd, args: launch.args };
+  }
+
+  if (provider === 'claude') {
+    if (hostBin) {
+      if (!existsSync(configDir)) {
+        mkdirSync(configDir, { recursive: true });
+      }
+      return {
+        bin: hostBin,
+        args: ['auth', 'login'],
+        env: {
+          HOME: targetHome,
+          XDG_CONFIG_HOME: configDir,
+          DBUS_SESSION_BUS_ADDRESS: undefined,
+          GNOME_KEYRING_CONTROL: undefined,
+        },
+      };
+    }
+    const launch = dockerCommand(['claude', 'auth', 'login'], {
+      cwd: options.cwd,
+      tty: true,
+      accessMode: options.accessMode,
+      dockerSettings: options.dockerSettings,
+      dataDir: options.dataDir,
+      provider,
+    });
+    return { bin: launch.cmd, args: launch.args };
+  }
+
+  if (provider === 'codex') {
+    if (hostBin) {
+      return {
+        bin: hostBin,
+        args: ['login', '-c', 'cli_auth_credentials_store="file"'],
+        env: {
+          HOME: targetHome,
+          CODEX_HOME: join(targetHome, '.codex'),
+        },
+      };
+    }
+    const launch = dockerCommand(['codex', 'login', '--device-auth'], {
+      cwd: options.cwd,
+      tty: true,
+      accessMode: options.accessMode,
+      dockerSettings: options.dockerSettings,
+      dataDir: options.dataDir,
+      provider,
+    });
+    return { bin: launch.cmd, args: launch.args };
+  }
+
+  if (provider === 'kimi') {
+    const binArg = !strictContainer && hostBin ? hostBin : 'kimi';
+    const launch = dockerCommand([binArg], {
+      cwd: options.cwd,
+      tty: true,
+      accessMode: options.accessMode,
+      dockerSettings: options.dockerSettings,
+      dataDir: options.dataDir,
+      provider,
+    });
+    return { bin: launch.cmd, args: launch.args };
+  }
+
+  if (provider === 'opencode') {
+    const binArg = !strictContainer && hostBin ? hostBin : 'opencode';
+    const launch = dockerCommand([binArg, 'auth', 'login'], {
+      cwd: options.cwd,
+      tty: true,
+      accessMode: options.accessMode,
+      dockerSettings: options.dockerSettings,
+      dataDir: options.dataDir,
+      provider,
+    });
+    return { bin: launch.cmd, args: launch.args };
+  }
+
+  const launch = dockerCommand(['/bin/bash'], {
+    cwd: options.cwd,
+    tty: true,
+    accessMode: options.accessMode,
+    dockerSettings: options.dockerSettings,
+    dataDir: options.dataDir,
+    provider,
+  });
+  return { bin: launch.cmd, args: launch.args };
+}
+
+/** Erkennt fehlende Docker-Authentifizierung aus CLI-Fehlermeldungen und liefert einen konkreten Lösungshinweis. */
+export function dockerAuthFailureHint(
+  provider: ProviderId,
+  accessMode: AgentAccessMode,
+  output: string,
+): string | undefined {
+  if (!output.trim()) {
+    return undefined;
+  }
+  if (provider === 'antigravity') {
+    if (!/authentication required|authentication failed|not signed in|run ['"]?agy login['"]?/i.test(output)) {
+      return undefined;
+    }
+    if (isStrictDockerMode(accessMode)) {
+      return 'Antigravity ist im isolierten Docker-Container noch nicht angemeldet. Klicke in Einstellungen → Sicherheit → Docker bei Antigravity auf „Login“, um das dateibasierte Container-Token zu erstellen.';
+    }
+    return 'Antigravity nutzt in Docker dateibasierte Token-Speicherung statt des Host-Keyrings – ein normaler „agy login“ auf dem Host reicht nicht. Klicke in Einstellungen → Sicherheit → Docker bei Antigravity auf „Login“ (oder führe „AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login“ aus).';
+  }
+
+  if (
+    (provider === 'claude' || provider === 'codex' || provider === 'kimi' || provider === 'opencode') &&
+    /not logged in|not authenticated|authentication required|login required|please run .*login|invalid api key|missing .*api.?key/i.test(
+      output,
+    )
+  ) {
+    const name = PROVIDERS[provider]?.name ?? provider;
+    return `${name} ist im Docker-Container (${accessMode}) nicht angemeldet. Klicke in Einstellungen → Sicherheit → Docker bei ${name} auf „Login“.`;
+  }
+  return undefined;
 }

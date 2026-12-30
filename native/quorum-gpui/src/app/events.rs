@@ -641,6 +641,16 @@ impl QuorumApp {
                             .push_str("\r\n\x1b[2m[Prozess beendet]\x1b[0m\r\n");
                     }
                 }
+                if tid.starts_with("docker-login-") {
+                    self.refresh_docker_auth_status(cx);
+                    if clean_exit {
+                        self.set_toast_tone(
+                            "Docker-Login abgeschlossen.",
+                            crate::state::store::ToastTone::Ok,
+                            cx,
+                        );
+                    }
+                }
                 true
             }
             "3d:event" => {

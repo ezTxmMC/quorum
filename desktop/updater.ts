@@ -7,11 +7,13 @@ import {
   chmod,
   copyFile,
   mkdir,
+  open,
+  readdir,
   readFile,
+  readlink,
   rename,
   rm,
   stat,
-  symlink,
   utimes,
   writeFile,
 } from 'node:fs/promises';
@@ -37,11 +39,19 @@ const STALE_ENV_VARS = new Set([
   'OWD',
   'TARGET_APPIMAGE',
   'REDIRECT_APPIMAGE',
+  'CHROME_DESKTOP',
+  'ELECTRON_RUN_AS_NODE',
+  'QUORUM_DETACHED',
   'QUORUM_RESOURCES',
   'QUORUM_NODE',
   'QUORUM_APP_PID',
   'GIO_LAUNCHED_DESKTOP_FILE',
   'GIO_LAUNCHED_DESKTOP_FILE_PID',
+  'INVOCATION_ID',
+  'JOURNAL_STREAM',
+  'MEMORY_PRESSURE_WATCH',
+  'MEMORY_PRESSURE_WRITE',
+  'SYSTEMD_EXEC_PID',
 ]);
 
 export interface GithubReleaseAsset {
@@ -258,6 +268,8 @@ export function createDesktopUpdater(deps: UpdaterDeps): DesktopUpdater {
         await chmod(stagedCopy, 0o755);
         await utimes(stagedCopy, srcStat.atime, srcStat.mtime).catch(() => undefined);
         await rename(stagedCopy, copy);
+      } else {
+        await chmod(copy, 0o755).catch(() => undefined);
       }
     } catch {
       return false;
@@ -270,16 +282,42 @@ export function createDesktopUpdater(deps: UpdaterDeps): DesktopUpdater {
     if (cliLink) {
       args.push('--cli-link', cliLink);
     }
+    const logPath = join(root, 'updates', 'updater.log');
+    const logHandle = await open(logPath, 'w').catch(() => undefined);
+    const stdio: ['ignore', 'ignore' | number, 'ignore' | number] = logHandle
+      ? ['ignore', logHandle.fd, logHandle.fd]
+      : ['ignore', 'ignore', 'ignore'];
+
     return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        void logHandle?.close().catch(() => undefined);
+        resolve(ok);
+      };
       const child = spawn(copy, args, {
         detached: true,
-        stdio: 'ignore',
+        stdio,
         env: detachedEnvironment(),
       });
-      child.once('error', () => resolve(false));
+      let earlyTimer: ReturnType<typeof setTimeout> | undefined;
+      child.once('error', () => {
+        clearTimeout(earlyTimer);
+        finish(false);
+      });
+      child.once('exit', (code) => {
+        clearTimeout(earlyTimer);
+        finish(code === 0);
+      });
       child.once('spawn', () => {
-        child.unref();
-        resolve(true);
+        // Wait briefly so an immediate startup error (e.g. bad flag or missing lib) falls back cleanly.
+        earlyTimer = setTimeout(() => {
+          child.unref();
+          finish(true);
+        }, 180);
       });
     });
   }
@@ -428,10 +466,41 @@ fi
     };
   }
 
+  async function resolveAppImageTarget(binLink: string): Promise<string> {
+    if (process.env.APPIMAGE) {
+      return process.env.APPIMAGE;
+    }
+    try {
+      const linked = await readlink(binLink);
+      if (linked.endsWith('.AppImage')) {
+        return linked;
+      }
+    } catch {
+      /* no existing symlink */
+    }
+    try {
+      const appsDir = join(homedir(), '.local', 'share', 'applications');
+      const entries = await readdir(appsDir);
+      for (const name of entries) {
+        if (!name.startsWith('appimagekit_') || !name.endsWith('.desktop') || !/quorum/i.test(name)) {
+          continue;
+        }
+        const content = await readFile(join(appsDir, name), 'utf8');
+        const match = /^Exec="?([^"%\r\n]+\.AppImage)/m.exec(content);
+        if (match?.[1]) {
+          return match[1];
+        }
+      }
+    } catch {
+      /* no AppImageLauncher desktop entry */
+    }
+    return join(homedir(), '.local', 'share', 'quorum', 'Quorum.AppImage');
+  }
+
   async function installAppImage(filePath: string, language: string): Promise<Record<string, unknown>> {
-    const target = process.env.APPIMAGE || join(homedir(), '.local', 'share', 'quorum', 'Quorum.AppImage');
     const binLink = join(homedir(), '.local', 'bin', 'quorum');
     const cliLink = join(homedir(), '.local', 'bin', 'quorum-cli');
+    const target = await resolveAppImageTarget(binLink);
     if (await handOverToNativeUpdater(filePath, target, binLink, cliLink, language)) {
       return {
         quitRequired: true,
@@ -442,36 +511,68 @@ fi
       };
     }
 
-    // Fallback when native quorum-updater binary is unavailable: swap atomically and relaunch after exit.
-    await mkdir(dirname(target), { recursive: true });
-    await chmod(filePath, 0o755);
-    try {
-      await rename(filePath, target);
-    } catch (renameErr) {
-      if ((renameErr as NodeJS.ErrnoException)?.code !== 'EXDEV') {
-        throw renameErr;
-      }
-      await copyFile(filePath, `${target}.new`);
-      await chmod(`${target}.new`, 0o755);
-      await rename(`${target}.new`, target);
-      await rm(filePath, { force: true });
-    }
-    await mkdir(dirname(binLink), { recursive: true });
-    for (const linkPath of [binLink, cliLink]) {
-      await rm(linkPath, { force: true });
-      await symlink(target, linkPath).catch(() => undefined);
-    }
-
+    // Detached fallback when native quorum-updater is unavailable or fails to start:
+    // wait for Quorum to exit, atomically swap the AppImage, refresh user-bin links, and relaunch.
     const appPid = process.env.QUORUM_APP_PID || String(process.ppid || process.pid);
     const relaunchScript = join(root, 'updates', 'apply-update.sh');
+    await mkdir(dirname(relaunchScript), { recursive: true });
     const scriptContent = `#!/usr/bin/env bash
-app="$1"; pid="$2"
-for _ in $(seq 1 1800); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
-if kill -0 "$pid" 2>/dev/null; then exit 0; fi
-setsid "$app" >/dev/null 2>&1 &
+set -euo pipefail
+src="$1"
+target="$2"
+bin_link="$3"
+cli_link="$4"
+pid="$5"
+
+pid_alive() {
+  local stat_file="/proc/$1/stat"
+  [[ -r "$stat_file" ]] || return 1
+  local raw state
+  raw="$(cat "$stat_file" 2>/dev/null || true)"
+  [[ -n "$raw" ]] || return 1
+  state="\${raw##*) }"
+  state="\${state:0:1}"
+  [[ "$state" != "Z" && "$state" != "X" ]]
+}
+
+for _ in $(seq 1 1800); do
+  pid_alive "$pid" || break
+  sleep 0.05
+done
+if pid_alive "$pid"; then
+  exit 0
+fi
+
+mkdir -p "$(dirname "$target")"
+chmod 0755 "$src"
+if ! mv -f -- "$src" "$target" 2>/dev/null; then
+  staged="\${target}.new.$$"
+  cp -f -- "$src" "$staged"
+  chmod 0755 "$staged"
+  mv -f -- "$staged" "$target"
+  rm -f -- "$src" || true
+fi
+
+mkdir -p "$(dirname "$bin_link")" "$(dirname "$cli_link")" 2>/dev/null || true
+if [[ ! -e "$bin_link" || -L "$bin_link" ]]; then
+  ln -sf -- "$target" "$bin_link" 2>/dev/null || true
+fi
+if [[ ! -e "$cli_link" || -L "$cli_link" ]]; then
+  ln -sf -- "$target" "$cli_link" 2>/dev/null || true
+fi
+
+if command -v systemd-run >/dev/null 2>&1; then
+  systemd-run --user --scope --quiet --collect -- "$target" >/dev/null 2>&1 &
+  run_pid=$!
+  sleep 0.06
+  if kill -0 "$run_pid" 2>/dev/null || wait "$run_pid" 2>/dev/null; then
+    exit 0
+  fi
+fi
+setsid "$target" >/dev/null 2>&1 &
 `;
     await writeFile(relaunchScript, scriptContent, { mode: 0o755 });
-    const child = spawn('/bin/bash', [relaunchScript, target, appPid], {
+    const child = spawn('/bin/bash', [relaunchScript, filePath, target, binLink, cliLink, appPid], {
       detached: true,
       stdio: 'ignore',
       env: detachedEnvironment(),
@@ -479,7 +580,10 @@ setsid "$app" >/dev/null 2>&1 &
     child.unref();
     return {
       quitRequired: true,
-      message: language === 'de' ? 'Update installiert – Quorum startet neu.' : 'Update installed – restarting Quorum.',
+      message:
+        language === 'de'
+          ? 'Update wird installiert – Quorum startet gleich neu.'
+          : 'Installing update – Quorum will restart shortly.',
     };
   }
 

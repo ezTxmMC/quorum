@@ -192,6 +192,7 @@ pub(super) fn render_security_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                         .default_access_mode = Some(mode_id.to_owned());
                                     this.store.mark_settings_dirty();
                                     this.sync_settings_to_backend(cx);
+                                    this.refresh_docker_auth_status(cx);
                                     cx.notify();
                                 }))
                                 .flex()
@@ -335,6 +336,7 @@ pub(super) fn render_security_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                 .id("sec-docker-refresh")
                                 .on_click(cx.listener(|this, _ev, _win, cx| {
                                     this.refresh_docker_status(cx);
+                                    this.refresh_docker_auth_status(cx);
                                 }))
                                 .child(icon("refresh-cw", 12.5, theme.muted))
                                 .child("Docker prüfen"),
@@ -461,15 +463,26 @@ pub(super) fn render_security_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                         .child(field_caption(theme, "Dockerisierung pro KI-Agent"))
                         .children(DOCKER_PROVIDERS.iter().map(|&pid| {
                             let meta = provider_meta(pid);
-                            let enabled = docker
+                            let strict_mode = matches!(
+                                active_mode,
+                                "container-only" | "container-host-info"
+                            );
+                            let provider_enabled = docker
                                 .providers
                                 .get(pid)
                                 .copied()
                                 .unwrap_or(docker_global);
+                            let enabled = strict_mode || provider_enabled;
                             let prog = app.docker_progress.get(pid);
                             let busy = prog.is_some();
+                            let auth_status = app.provider_ui.docker_auth_statuses.get(pid);
+                            let auth_known = pid != "acp" && auth_status.is_some();
+                            let auth_ok = auth_status
+                                .and_then(|v| v["authenticated"].as_bool())
+                                .unwrap_or(false);
                             let pid_toggle = pid.to_owned();
                             let pid_inst = pid.to_owned();
+                            let pid_login = pid.to_owned();
                             let pid_term = pid.to_owned();
                             let can_install = pid != "acp";
 
@@ -505,7 +518,23 @@ pub(super) fn render_security_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                             } else {
                                                 theme.overlay
                                             },
-                                        )),
+                                        ))
+                                        .when(enabled && auth_known, |row| {
+                                            row.child(badge(
+                                                theme,
+                                                if auth_ok {
+                                                    "Docker-Auth OK"
+                                                } else {
+                                                    "Auth fehlt"
+                                                },
+                                                if auth_ok { theme.ok } else { theme.warn },
+                                                if auth_ok {
+                                                    theme.ok_soft
+                                                } else {
+                                                    theme.warn_soft
+                                                },
+                                            ))
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -535,6 +564,42 @@ pub(super) fn render_security_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                                     } else {
                                                         "CLI im Image"
                                                     }),
+                                            )
+                                            .child(
+                                                btn(theme)
+                                                    .id(SharedString::from(format!(
+                                                        "sec-d-login-{pid}"
+                                                    )))
+                                                    .px(em(7.0))
+                                                    .py(em(3.5))
+                                                    .text_size(em(11.0))
+                                                    .bg(if enabled && auth_known && !auth_ok {
+                                                        theme.warn_soft
+                                                    } else {
+                                                        theme.surface
+                                                    })
+                                                    .border_color(
+                                                        if enabled && auth_known && !auth_ok {
+                                                            theme.warn
+                                                        } else {
+                                                            theme.border
+                                                        },
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _ev, _win, cx| {
+                                                            this.open_docker_login(&pid_login, cx);
+                                                        },
+                                                    ))
+                                                    .child(icon(
+                                                        "log-in",
+                                                        11.5,
+                                                        if enabled && auth_known && !auth_ok {
+                                                            theme.warn
+                                                        } else {
+                                                            theme.muted
+                                                        },
+                                                    ))
+                                                    .child("Login"),
                                             )
                                         })
                                         .child(
@@ -570,18 +635,30 @@ pub(super) fn render_security_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                                     theme.border
                                                 })
                                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                    if strict_mode {
+                                                        return;
+                                                    }
                                                     this.store
                                                         .data
                                                         .settings
                                                         .agent_security
                                                         .docker
                                                         .providers
-                                                        .insert(pid_toggle.clone(), !enabled);
+                                                        .insert(
+                                                            pid_toggle.clone(),
+                                                            !provider_enabled,
+                                                        );
                                                     this.store.mark_settings_dirty();
                                                     this.sync_settings_to_backend(cx);
                                                     cx.notify();
                                                 }))
-                                                .child(if enabled { "Aktiv" } else { "Aktivieren" }),
+                                                .child(if strict_mode {
+                                                    "Pflicht"
+                                                } else if provider_enabled {
+                                                    "Aktiv"
+                                                } else {
+                                                    "Aktivieren"
+                                                }),
                                         ),
                                 )
                         })),

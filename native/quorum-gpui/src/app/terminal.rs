@@ -4,7 +4,12 @@ use crate::shell::{
     terminal_popout::{PopoutTerminalConfig, PopoutTerminalWindow},
     window_state,
 };
-use crate::state::{backend::Backend, models::ShellInfo, queue::event_channel, store::TerminalTab};
+use crate::state::{
+    backend::Backend,
+    models::ShellInfo,
+    queue::event_channel,
+    store::{Route, TerminalTab},
+};
 use crate::theme::rem_size_for_scale;
 use gpui::{
     AppContext, ClipboardItem, Context, Focusable, KeyDownEvent, TitlebarOptions, Window,
@@ -189,6 +194,105 @@ impl QuorumApp {
         state.active_tab_id = Some(term_id.clone());
 
         self.spawn_pty(term_id, cwd, cols, rows, shell, cx);
+        cx.notify();
+    }
+
+    pub fn open_provider_terminal_tab(
+        &mut self,
+        id_prefix: &str,
+        title: String,
+        rpc_method: &'static str,
+        provider: &str,
+        pass_cwd: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.settings_tab = None;
+        self.store.route = Route::Chat;
+        if self.store.active_session_id.is_none() {
+            if let Some(first_id) = self.store.data.sessions.first().map(|s| s.id.clone()) {
+                self.store.active_session_id = Some(first_id);
+            } else {
+                self.new_chat(None, None, cx);
+            }
+        }
+        let Some(sid) = self.store.active_session_id.clone() else {
+            return;
+        };
+        let cwd = self.store.active_session().map_or_else(
+            || self.store.data.settings.default_cwd.clone(),
+            |s| s.cwd.clone(),
+        );
+        let scrollback = self
+            .store
+            .data
+            .settings
+            .terminal
+            .scrollback
+            .unwrap_or(2000)
+            .clamp(200, 50_000) as usize;
+        let cols = self.terminal_cols;
+        let rows = self.terminal_rows;
+        let term_id = format!("{id_prefix}-{provider}-{}", Uuid::new_v4());
+
+        let state = self.store.terminal_by_chat.entry(sid).or_default();
+        state.open = true;
+        let mut tab = TerminalTab::new(term_id.clone(), title, None, scrollback);
+        tab.buffer.resize(cols, rows);
+        state.tabs.push(tab);
+        state.active_tab_id = Some(term_id.clone());
+        self.terminal_anim_until = Some(Instant::now() + Duration::from_millis(380));
+
+        let backend = Arc::clone(&self.backend);
+        let settings = self.store.data.settings.clone();
+        let pid = provider.to_owned();
+        let id_for_mode = term_id.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(val) = serde_json::to_value(&settings) {
+                let _ = backend
+                    .call_async("store:adopt", &[json!({ "settings": val })])
+                    .await;
+            }
+            let mut args = vec![
+                Value::String(term_id),
+                Value::String(pid),
+                json!(cols),
+                json!(rows),
+            ];
+            if pass_cwd {
+                args.push(Value::String(cwd));
+            }
+            match backend.call_async(rpc_method, &args).await {
+                Ok(val) if val["mode"].as_str() == Some("pipe") => {
+                    let _ = this.update(cx, |app, _cx| {
+                        for term in app.store.terminal_by_chat.values_mut() {
+                            if let Some(tab) = term.tabs.iter_mut().find(|t| t.id == id_for_mode) {
+                                tab.pipe_mode = true;
+                            }
+                        }
+                    });
+                }
+                Ok(val) if val["mode"].as_str() == Some("missing") => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.set_toast_tone(
+                            "CLI für dieses Terminal wurde nicht gefunden.",
+                            crate::state::store::ToastTone::Bad,
+                            cx,
+                        );
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.set_toast_tone(
+                            format!("Terminal: {err}"),
+                            crate::state::store::ToastTone::Bad,
+                            cx,
+                        );
+                    });
+                }
+                _ => {}
+            }
+        })
+        .detach();
         cx.notify();
     }
 

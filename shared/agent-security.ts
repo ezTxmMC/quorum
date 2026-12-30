@@ -155,6 +155,14 @@ export interface DockerStatus {
   reason?: string;
 }
 
+export interface DockerProviderAuthStatus {
+  provider: ProviderId;
+  authenticated: boolean;
+  homeDir: string;
+  method: 'file' | 'env' | 'unknown';
+  detail?: string;
+}
+
 export interface DockerProgress {
   target: string;
   text: string;

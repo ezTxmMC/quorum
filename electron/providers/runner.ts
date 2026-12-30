@@ -8,15 +8,15 @@ import { isSandboxProvider } from '../../shared/sandbox.ts';
 import { cancelAllApi, cancelApi, runApi } from './api.ts';
 import { cancelAcp, cancelAllAcp, runAcp } from './acp.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { promises as fsp } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { promises as fsp, realpathSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { Attachment, HubEvent, ProviderId, RunRequest, Settings } from '../../shared/types';
 import { buildClaude, ClaudeParser } from './claude.ts';
 import { buildCodex, CodexParser } from './codex.ts';
 import { buildAntigravity, AntigravityParser } from './antigravity.ts';
 import { cancelAllCodeArt, cancelCodeArt, runCodeArt } from './codeart.ts';
-import { dockerProviderBin, stopDockerContainer } from './docker.ts';
+import { dockerAuthFailureHint, dockerProviderBin, stopDockerContainer } from './docker.ts';
 import { buildKimi, KimiParser, kimiShouldUseAcp } from './kimi.ts';
 import { cancelAllKimi, cancelKimi, runKimiAcp } from './kimi-acp.ts';
 import { resolveAntigravityOptions, resolveBinary } from './detect.ts';
@@ -78,6 +78,20 @@ function build(req: RunRequest): Built {
 
 const procs = new Map<string, ChildProcess>();
 const dockerRuns = new Map<string, string>();
+
+function isInsideHome(filePath: string): boolean {
+  const home = homedir();
+  const relRaw = relative(resolve(home), resolve(filePath));
+  if (!relRaw.startsWith('..') && !isAbsolute(relRaw)) {
+    return true;
+  }
+  try {
+    const relReal = relative(realpathSync(home), realpathSync(filePath));
+    return !relReal.startsWith('..') && !isAbsolute(relReal);
+  } catch {
+    return false;
+  }
+}
 
 function launchSecurityFromPolicy(
   policy: EffectiveExecutionPolicy,
@@ -175,7 +189,13 @@ export async function runCli(
     policy.dockerized && security?.dataRoot && isSandboxProvider(req.provider)
       ? dockerProviderBin(security.dataRoot, req.provider)
       : undefined;
-  const bin = dockerBin ?? resolveBinary(req.provider, binaries) ?? (policy.dockerized ? req.provider : undefined);
+  const hostBin = resolveBinary(req.provider, binaries);
+  const strictDocker = policy.accessMode === 'container-only' || policy.accessMode === 'container-host-info';
+  const bin = strictDocker
+    ? (dockerBin ?? hostBin ?? req.provider)
+    : policy.dockerized
+      ? (hostBin && isInsideHome(hostBin) ? hostBin : (dockerBin ?? hostBin ?? req.provider))
+      : hostBin;
   if (!bin) {
     emit({ type: 'done', ok: false, error: `CLI für ${req.provider} nicht gefunden.` });
     return { ok: false, text: '' };
@@ -227,18 +247,40 @@ export async function runCli(
     let sessionId: string | undefined;
     let text = '';
     let finished = false;
+    let lastNoticeError = '';
     // Codex/Antigravity: erzeugte Bilder aus ihren Ordnern einsammeln (auch in normalen Chats).
     const images = collectsImages(req.provider) ? new ImageCollector(req.provider, emit) : null;
+    const finishRun = (
+      doneEvent: Extract<HubEvent, { type: 'done' }>,
+      result: { ok: boolean; sessionId?: string; text: string },
+    ) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      if (images) {
+        // Erst die letzten Bilder melden, dann „fertig“ und erst danach das Promise auflösen (wichtig für CodeArt-Fehlerweitergabe).
+        void images
+          .finish()
+          .catch(() => {})
+          .finally(() => {
+            emit(doneEvent);
+            resolve(result);
+          });
+        return;
+      }
+      emit(doneEvent);
+      resolve(result);
+    };
     const wrapped = (e: HubEvent) => {
       if (e.type === 'session') { sessionId = e.sessionId; images?.setSession(e.sessionId); }
       if (e.type === 'text') text += e.delta;
       if (e.type === 'text_full') text = e.text;
+      if (e.type === 'notice' && e.level === 'error') {
+        lastNoticeError = lastNoticeError ? `${lastNoticeError}\n${e.text}` : e.text;
+      }
       if (e.type === 'done') {
-        if (finished) return;
-        finished = true;
-        cleanup();
-        // Erst die letzten Bilder melden, dann „fertig“.
-        if (images) { void images.finish().then(() => emit(e)); return; }
+        finishRun(e, { ok: e.ok, sessionId, text });
+        return;
       }
       emit(e);
     };
@@ -269,8 +311,7 @@ export async function runCli(
     } catch (e) {
       // Synchroner Spawn-Fehler (z. B. E2BIG): trotzdem „done“ melden, damit der Chat nicht hängt.
       dockerRuns.delete(req.runId);
-      wrapped({ type: 'done', ok: false, error: (e as Error).message });
-      resolve({ ok: false, text: '' });
+      finishRun({ type: 'done', ok: false, error: (e as Error).message }, { ok: false, text: '' });
       return;
     }
     // EPIPE, wenn die CLI endet/abgebrochen wird, bevor sie stdin gelesen hat; „close“ meldet das Ende.
@@ -303,8 +344,7 @@ export async function runCli(
     child.on('error', (err) => {
       procs.delete(req.runId);
       dockerRuns.delete(req.runId);
-      wrapped({ type: 'done', ok: false, error: err.message });
-      resolve({ ok: false, sessionId, text });
+      finishRun({ type: 'done', ok: false, error: err.message }, { ok: false, sessionId, text });
     });
     child.on('close', (code, signal) => {
       procs.delete(req.runId);
@@ -314,8 +354,19 @@ export async function runCli(
       try { for (const e of built.parser.end()) wrapped(e); } catch { /* ignorieren */ }
       const ok = code === 0;
       if (!ok && stderr.trim() && !signal) wrapped({ type: 'notice', level: 'error', text: tail(stderr) });
-      wrapped({ type: 'done', ok, code, error: ok ? undefined : signal ? `Abgebrochen (${signal})` : `Beendet mit Code ${code}` });
-      resolve({ ok, sessionId, text });
+      const authHint =
+        !ok && !signal && policy.dockerized
+          ? dockerAuthFailureHint(req.provider, policy.accessMode, `${stderr}\n${lastNoticeError}`)
+          : undefined;
+      if (authHint) {
+        wrapped({ type: 'notice', level: 'error', text: authHint });
+      }
+      const errorMessage = ok
+        ? undefined
+        : signal
+          ? `Abgebrochen (${signal})`
+          : (authHint ?? `Beendet mit Code ${code}`);
+      finishRun({ type: 'done', ok, code, error: errorMessage }, { ok, sessionId, text });
     });
 
     try {

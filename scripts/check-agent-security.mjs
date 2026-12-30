@@ -14,7 +14,11 @@ import {
   collectHomeSymlinkMounts,
   collectHostInfoSnapshot,
   deduplicateMountPaths,
+  dockerAuthFailureHint,
+  dockerAuthTargetHome,
   dockerCommand,
+  dockerLoginCommand,
+  dockerProviderAuthStatus,
   sanitizeDockerImage,
 } from '../electron/providers/docker.ts';
 import { sandboxLaunch, unlimitedHostCommand, userRestrictedHostCommand } from '../electron/providers/sandbox.ts';
@@ -170,7 +174,14 @@ try {
     dataDir: dataRoot,
     provider: 'claude',
     accessMode: 'user-restricted',
-    env: { DOCKER_HOST: 'unix:///var/run/docker.sock', MY_VAR: 'ok' },
+    env: {
+      DOCKER_HOST: 'unix:///var/run/docker.sock',
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+      ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41234',
+      ANTIGRAVITY_AGENT: '1',
+      MY_VAR: 'ok',
+    },
   });
   assert(c3.args.includes('--read-only'));
   assert(c3.args.includes('--cap-drop=ALL'));
@@ -180,6 +191,13 @@ try {
   assert(c3.args.includes('QUORUM_DISTRO_PROTECTED=1'));
   assert(c3.args.includes('DOCKER_HOST='));
   assert(!c3.args.includes('DOCKER_HOST=unix:///var/run/docker.sock'));
+  assert(!c3.args.some((a) => a.startsWith('DBUS_SESSION_BUS_ADDRESS=')));
+  assert(!c3.args.some((a) => a.startsWith('XDG_RUNTIME_DIR=')));
+  assert(!c3.args.some((a) => a.startsWith('ANTIGRAVITY_LS_ADDRESS=')));
+  assert(!c3.args.some((a) => a.startsWith('ANTIGRAVITY_AGENT=')));
+  assert(c3.args.includes('MY_VAR=ok'));
+  const c3PathArg = c3.args.find((a) => a.startsWith('PATH='));
+  assert(c3PathArg && c3PathArg.includes(`${realpathSync(homedir())}/.local/bin`), 'user-restricted Docker PATH must include user ~/.local/bin');
   assert(c3.args.some((a) => a.startsWith('/var/run:ro,')));
 
   // Mode 4: unlimited (dockerized) -> still blocks root exploits (no-new-privileges + cap-drop=ALL + non-root)
@@ -346,7 +364,62 @@ try {
     }
   }
 
-  // 10. CLI argument parsing for --docker, --access-mode, --codeart.
+  // 10. Docker login command, auth target home, file-based auth status & auth failure hints.
+  const fakeAgyBin = join(tempBase, 'fake-agy');
+  writeFileSync(fakeAgyBin, '#!/bin/sh\nexit 0\n', 'utf8');
+  const agyLoginStrict = dockerLoginCommand('antigravity', {
+    accessMode: 'container-only',
+    dataDir: dataRoot,
+    cwd: projectDir,
+    hostBin: fakeAgyBin,
+  });
+  assert.equal(agyLoginStrict.bin, fakeAgyBin);
+  assert.deepEqual(agyLoginStrict.args, ['login']);
+  assert.equal(agyLoginStrict.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+  assert.equal(agyLoginStrict.env?.HOME, dockerAuthTargetHome('container-only', dataRoot, 'antigravity'));
+  assert.equal(agyLoginStrict.env?.XDG_CONFIG_HOME, join(agyLoginStrict.env.HOME, '.config'));
+
+  const agyLoginUser = dockerLoginCommand('antigravity', {
+    accessMode: 'user-restricted',
+    dataDir: dataRoot,
+    cwd: projectDir,
+    hostBin: fakeAgyBin,
+  });
+  assert.equal(agyLoginUser.env?.HOME, realpathSync(homedir()));
+  assert.equal(agyLoginUser.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+
+  const agyLoginNoHost = dockerLoginCommand('antigravity', {
+    accessMode: 'container-only',
+    dataDir: dataRoot,
+    cwd: projectDir,
+  });
+  assert(agyLoginNoHost.bin.endsWith('docker'));
+  assert(agyLoginNoHost.args.includes('--no-browser'));
+
+  const claudeStrictAuth = await dockerProviderAuthStatus('claude', {
+    accessMode: 'container-only',
+    dataDir: dataRoot,
+    env: {},
+  });
+  assert.equal(claudeStrictAuth.authenticated, false);
+  mkdirSync(join(claudeStrictAuth.homeDir, '.claude'), { recursive: true });
+  writeFileSync(join(claudeStrictAuth.homeDir, '.claude', '.credentials.json'), '{}', 'utf8');
+  const claudeStrictAuthAfter = await dockerProviderAuthStatus('claude', {
+    accessMode: 'container-only',
+    dataDir: dataRoot,
+    env: {},
+  });
+  assert.equal(claudeStrictAuthAfter.authenticated, true);
+
+  const agyHint = dockerAuthFailureHint(
+    'antigravity',
+    'user-restricted',
+    "Error: authentication required. Run 'agy login' or 'agy' to log in, then retry.",
+  );
+  assert(agyHint && agyHint.includes('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1'), 'antigravity Docker hint must explain file-based token login');
+  assert.equal(dockerAuthFailureHint('antigravity', 'user-restricted', 'some unrelated network error'), undefined);
+
+  // 11. CLI argument parsing for --docker, --access-mode, --codeart.
   const cli = parseArgs(['--docker', '--access-mode', 'container-host-info', '--codeart', '-p', 'Hello', projectDir], projectDir);
   assert.equal(cli.docker, true);
   assert.equal(cli.accessMode, 'container-host-info');

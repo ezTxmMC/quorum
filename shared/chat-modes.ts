@@ -29,12 +29,16 @@ export function switchChatMode(session: Pick<ChatSession, 'provider' | 'options'
 
 /** Effective request options; switching modes does not overwrite saved coding permissions. */
 export function textOptions(provider: ProviderId, options: ProviderOptions): ProviderOptions {
+  const isCodeArt = Boolean(options.systemPrompt?.includes('[EXPERIMENTAL MODE: Quorum CodeArt'));
+  const textGuard = isCodeArt
+    ? 'Do not invoke any built-in CLI tools or MCP servers. Reply in text and emit fenced `codeart:*` blocks whenever tool execution is needed.'
+    : 'Reply directly in text. Do not use tools, run commands, inspect or modify files.';
   return {
     ...options, chatMode: 'text', imageGen: undefined, fullAccess: false,
     permission: provider === 'opencode' ? undefined : provider === 'kimi' ? 'default' : 'plan', sandbox: 'read-only', approvalPolicy: 'never',
     addDirs: undefined, extraArgs: undefined, configOverrides: undefined, profile: undefined,
     agent: provider === 'opencode' ? 'plan' : undefined, agentsJson: undefined, allowedTools: undefined, mcpConfig: undefined,
     worktree: false, chrome: false, ultracode: false,
-    systemPrompt: [options.systemPrompt, 'Reply directly in text. Do not use tools, run commands, inspect or modify files.'].filter(Boolean).join('\n\n'),
+    systemPrompt: [options.systemPrompt, textGuard].filter(Boolean).join('\n\n'),
   };
 }

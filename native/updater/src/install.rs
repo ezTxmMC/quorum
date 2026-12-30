@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const EXIT_TIMEOUT: Duration = Duration::from_secs(90);
 #[cfg(target_os = "linux")]
-const INTEGRATION_TIMEOUT: Duration = Duration::from_millis(1000);
+const INTEGRATION_TIMEOUT: Duration = Duration::from_millis(2500);
 const EXIT_POLL: Duration = Duration::from_millis(25);
 #[cfg(target_os = "linux")]
 const INTEGRATION_POLL: Duration = Duration::from_millis(50);
@@ -141,10 +141,24 @@ pub fn is_app_bundle(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn proc_stat_indicates_alive(stat: &str) -> bool {
+    // A zombie ('Z') or dead ('X') process under binfmt-bypass has already exited.
+    let state = stat
+        .rfind(')')
+        .and_then(|end| stat.get(end + 2..end + 3))
+        .unwrap_or("");
+    !matches!(state, "Z" | "X")
+}
+
 fn process_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
-        PathBuf::from(format!("/proc/{pid}")).exists()
+        let stat_path = PathBuf::from(format!("/proc/{pid}/stat"));
+        let Ok(stat) = fs::read_to_string(&stat_path) else {
+            return false;
+        };
+        proc_stat_indicates_alive(&stat)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -746,6 +760,16 @@ mod tests {
         fs::write(valid.join("Contents/Info.plist"), b"ok").unwrap();
         assert_eq!(find_app_bundle_in_dir(&directory).unwrap(), valid);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn proc_stat_treats_zombie_and_dead_processes_as_exited() {
+        assert!(proc_stat_indicates_alive("42 (quorum) S 1 42 42 0 -1"));
+        assert!(proc_stat_indicates_alive("42 (quorum (1)) R 1 42 42 0 -1"));
+        assert!(!proc_stat_indicates_alive("42 (quorum) Z 1 42 42 0 -1"));
+        assert!(!proc_stat_indicates_alive(
+            "42 (quorum (bin)) X 1 42 42 0 -1"
+        ));
     }
 
     #[test]

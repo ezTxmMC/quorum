@@ -166,16 +166,41 @@ function winShellArgs(shell: string): string[] {
   return [];
 }
 
-export function createTerminal(wc: TerminalClient, id: string, cwd: string, cols: number, rows: number, dataDir: string, command?: { bin: string; args: string[] }, shellPath?: string): { mode: 'pty' | 'pipe' } {
+const terminalEnv = (overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const env = utf8Env();
+  if (!overrides) {
+    return env;
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) {
+      delete env[key];
+    } else {
+      env[key] = value;
+    }
+  }
+  return env;
+};
+
+export function createTerminal(
+  wc: TerminalClient,
+  id: string,
+  cwd: string,
+  cols: number,
+  rows: number,
+  dataDir: string,
+  command?: { bin: string; args: string[]; env?: NodeJS.ProcessEnv },
+  shellPath?: string,
+): { mode: 'pty' | 'pipe' } {
   killTerminal(id);
   const dir = cwd && existsSync(cwd) ? cwd : homedir();
   const shell = command?.bin ?? (shellPath && existsSync(shellPath) ? shellPath : listShells()[0]?.path ?? process.env.SHELL ?? '/bin/bash');
+  const env = terminalEnv(command?.env);
   let proc: ChildProcess;
   let mode: 'pty' | 'pipe' = 'pty';
   if (process.platform === 'win32') {
     mode = 'pipe';
-    const sh = shellPath ?? listShells()[0]?.path ?? 'powershell.exe';
-    proc = spawn(sh, winShellArgs(sh), { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: utf8Env() });
+    const sh = command?.bin ?? shellPath ?? listShells()[0]?.path ?? 'powershell.exe';
+    proc = spawn(sh, command ? command.args : winShellArgs(sh), { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env });
   } else {
     const helper = join(dataDir, 'pty-helper.py');
     if (!writtenHelpers.has(helper) || !existsSync(helper)) {
@@ -184,7 +209,7 @@ export function createTerminal(wc: TerminalClient, id: string, cwd: string, cols
       writtenHelpers.add(helper);
     }
     // Interaktive Shell; fish/nu/pwsh brauchen kein -i, vertragen es aber ebenfalls.
-    proc = spawn('python3', ['-u', helper, shell, String(cols), String(rows), ...(command ? command.args : ['-i'])], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env: utf8Env() });
+    proc = spawn('python3', ['-u', helper, shell, String(cols), String(rows), ...(command ? command.args : ['-i'])], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env });
   }
   // Mehrbyte-Zeichen können an Chunk-Grenzen zerschnitten werden – StringDecoder hält Reste bis zum nächsten Chunk zurück.
   const decoders = [new StringDecoder('utf8'), new StringDecoder('utf8')];

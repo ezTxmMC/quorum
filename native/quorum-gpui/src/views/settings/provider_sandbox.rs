@@ -60,7 +60,13 @@ pub(super) fn render_host_install_and_sandbox_section(
                 .unwrap_or(false)
         });
     let pid_docker_toggle = pid.to_owned();
+    let pid_docker_login = pid.to_owned();
     let pid_docker_term = pid.to_owned();
+    let docker_auth_status = app.provider_ui.docker_auth_statuses.get(pid);
+    let docker_auth_known = docker_auth_status.is_some();
+    let docker_auth_ok = docker_auth_status
+        .and_then(|v| v["authenticated"].as_bool())
+        .unwrap_or(false);
 
     Some(
         div()
@@ -299,13 +305,69 @@ pub(super) fn render_host_install_and_sandbox_section(
                         ))
                         .when(docker_enabled, |c| {
                             c.child(
-                                btn(theme)
-                                    .id(SharedString::from(format!("sb-docker-term-{pid}")))
-                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                        this.open_docker_terminal(&pid_docker_term, cx);
-                                    }))
-                                    .child(icon("terminal", 12.0, theme.accent))
-                                    .child("Docker-Terminal öffnen (Login / Shell)"),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(em(6.0))
+                                    .when(docker_auth_known, |row| {
+                                        row.child(badge(
+                                            theme,
+                                            if docker_auth_ok {
+                                                "Docker-Auth OK"
+                                            } else {
+                                                "Docker-Auth fehlt"
+                                            },
+                                            if docker_auth_ok {
+                                                theme.ok
+                                            } else {
+                                                theme.warn
+                                            },
+                                            if docker_auth_ok {
+                                                theme.ok_soft
+                                            } else {
+                                                theme.warn_soft
+                                            },
+                                        ))
+                                    })
+                                    .child(
+                                        btn(theme)
+                                            .id(SharedString::from(format!(
+                                                "sb-docker-login-{pid}"
+                                            )))
+                                            .bg(if docker_auth_known && !docker_auth_ok {
+                                                theme.warn_soft
+                                            } else {
+                                                theme.surface
+                                            })
+                                            .border_color(if docker_auth_known && !docker_auth_ok {
+                                                theme.warn
+                                            } else {
+                                                theme.border
+                                            })
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.open_docker_login(&pid_docker_login, cx);
+                                            }))
+                                            .child(icon(
+                                                "log-in",
+                                                12.0,
+                                                if docker_auth_known && !docker_auth_ok {
+                                                    theme.warn
+                                                } else {
+                                                    theme.accent
+                                                },
+                                            ))
+                                            .child("Docker-Login"),
+                                    )
+                                    .child(
+                                        btn(theme)
+                                            .id(SharedString::from(format!("sb-docker-term-{pid}")))
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                this.open_docker_terminal(&pid_docker_term, cx);
+                                            }))
+                                            .child(icon("terminal", 12.0, theme.accent))
+                                            .child("Docker-Terminal öffnen (Shell)"),
+                                    ),
                             )
                         }),
                 )

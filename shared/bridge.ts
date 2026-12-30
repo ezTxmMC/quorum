@@ -1,5 +1,5 @@
 import type { ChatJob } from './chat-host/types';
-import type { CodeArtToolRecord, DockerProgress, DockerStatus } from './agent-security';
+import type { CodeArtToolRecord, DockerProgress, DockerProviderAuthStatus, DockerStatus } from './agent-security';
 import type { HostInstallPlan } from './cli-packages';
 import type { SandboxProgress, SandboxProvider, SandboxResult, SandboxStatus } from './sandbox';
 import type { AnimationPreview, ToolId, ToolStatus } from './threed';
@@ -97,9 +97,11 @@ export function createHub(transport: DesktopTransport) {
     sandboxTerminal: (id: string, provider: SandboxProvider, cols: number, rows: number): Promise<{ mode: 'pty' | 'pipe' | 'missing' }> => invoke('sandbox:terminal', id, provider, cols, rows),
     onSandboxProgress: (callback: (progress: SandboxProgress) => void) => sub('sandbox:progress', callback),
     dockerStatus: (image?: string): Promise<DockerStatus> => invoke('docker:status', image),
+    dockerAuthStatus: (provider?: ProviderId): Promise<Record<string, DockerProviderAuthStatus>> => invoke('docker:auth-status', provider),
     dockerBuildImage: (image?: string): Promise<SandboxResult> => invoke('docker:build-image', image),
     dockerInstallProvider: (provider: SandboxProvider, image?: string): Promise<SandboxResult> => invoke('docker:install', provider, image),
     dockerTerminal: (id: string, provider: ProviderId, cols: number, rows: number, cwd?: string): Promise<{ mode: 'pty' | 'pipe' | 'missing' }> => invoke('docker:terminal', id, provider, cols, rows, cwd),
+    dockerLogin: (id: string, provider: ProviderId, cols: number, rows: number, cwd?: string): Promise<{ mode: 'pty' | 'pipe' | 'missing' }> => invoke('docker:login', id, provider, cols, rows, cwd),
     onDockerProgress: (callback: (progress: DockerProgress) => void) => sub('docker:progress', callback),
     codeArtTools: (cwd: string): Promise<CodeArtToolRecord[]> => invoke('codeart:tools', cwd),
     codeArtDeleteTool: (cwd: string, name: string): Promise<boolean> => invoke('codeart:delete-tool', cwd, name),

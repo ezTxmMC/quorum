@@ -1184,6 +1184,7 @@ impl QuorumApp {
             local_runtime_info: None,
             sandbox_statuses: HashMap::new(),
             docker_status: None,
+            docker_auth_statuses: HashMap::new(),
             docker_image_input,
             docker_memory_input,
             docker_cpu_input,

@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveEffectiveExecutionPolicy } from '../shared/agent-security.ts';
+import { textOptions } from '../shared/chat-modes.ts';
 import {
+  buildCodeArtSystemPrompt,
   deleteCodeArtTool,
   listCodeArtTools,
   parseCodeArtBlocks,
@@ -197,6 +199,38 @@ try {
     globalThis.fetch = originalFetch;
     configureApi(() => [], async () => undefined);
   }
+
+  // 5. textOptions preserves CodeArt instructions instead of contradicting them
+  const caPolicy = resolveEffectiveExecutionPolicy(
+    'antigravity',
+    { agentSecurity: { defaultAccessMode: 'user-restricted', docker: { enabled: true } }, experimental: { codeArt: true } },
+    {},
+  );
+  const caSysPrompt = buildCodeArtSystemPrompt(workspace, caPolicy, []);
+  const caTextOpts = textOptions('antigravity', { systemPrompt: caSysPrompt });
+  assert(caTextOpts.systemPrompt.includes('emit fenced `codeart:*` blocks'));
+  assert(!caTextOpts.systemPrompt.includes('Do not use tools, run commands, inspect or modify files.'));
+
+  const plainTextOpts = textOptions('antigravity', {});
+  assert(plainTextOpts.systemPrompt.includes('Reply directly in text.'));
+
+  // 6. CodeArt propagates underlying model turn error cleanly
+  const failEvents = [];
+  const failRes = await runCodeArt(
+    {
+      runId: 'ca-test-fail',
+      provider: 'antigravity',
+      cwd: workspace,
+      prompt: 'test',
+      options: { codeArt: true },
+    },
+    (ev) => failEvents.push(ev),
+    caPolicy,
+    async () => ({ ok: false, text: '', error: 'Docker-Auth fehlt für Antigravity' }),
+  );
+  assert.equal(failRes.ok, false);
+  assert.equal(failEvents.at(-1).type, 'done');
+  assert.equal(failEvents.at(-1).error, 'Docker-Auth fehlt für Antigravity');
 } finally {
   rmSync(workspace, { recursive: true, force: true });
 }
