@@ -3,7 +3,12 @@ import { homedir, userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { AgentAccessMode, DockerAgentSettings } from '../../shared/agent-security.ts';
 import type { ProviderId } from '../../shared/types';
-import { dockerCommand } from './docker.ts';
+import {
+  USER_CONTAINER_SOCKETS,
+  collectHomeSymlinkMounts,
+  deduplicateMountPaths,
+  dockerCommand,
+} from './docker.ts';
 import { isWindowsShim, shimLaunch } from './win-shim.ts';
 
 export const SANDBOX_DIR = 'sandboxes';
@@ -142,20 +147,22 @@ export function userRestrictedHostCommand(argv: string[], options: LaunchOptions
     if (existsSync('/run/dbus')) {
       args.push('--bind-try', '/run/dbus', '/run/dbus');
     }
-    // User-Home & Arbeitsordner beschreibbar einblenden
+    // User-Home & Arbeitsordner (inkl. sicherer Symlink-Ziele im User-Home) beschreibbar einblenden
+    const candidateRw: string[] = [];
     if (existsSync(userHome)) {
-      args.push('--bind', userHome, userHome);
+      candidateRw.push(userHome, ...collectHomeSymlinkMounts(userHome));
     }
-    if (existsSync(cwd) && !inside(cwd, userHome)) {
-      args.push('--bind', cwd, cwd);
+    if (existsSync(cwd)) {
+      candidateRw.push(cwd);
     }
     for (const dir of options.share ?? []) {
       if (dir && existsSync(dir)) {
-        const target = real(dir);
-        if (!inside(target, userHome) && !inside(target, cwd)) {
-          args.push('--bind', target, target);
-        }
+        candidateRw.push(real(dir));
       }
+    }
+    const mountedRw = deduplicateMountPaths(candidateRw);
+    for (const target of mountedRw.mounts) {
+      args.push('--bind', target, target);
     }
     for (const path of options.expose ?? []) {
       if (path && existsSync(path)) {
@@ -163,16 +170,12 @@ export function userRestrictedHostCommand(argv: string[], options: LaunchOptions
       }
     }
     // Rootless-Docker-/Podman-Sockets im User-Home mit /dev/null maskieren
-    for (const relSock of [
-      '.docker/desktop/docker.sock',
-      '.docker/run/docker.sock',
-      '.colima/default/docker.sock',
-      '.orbstack/run/docker.sock',
-      '.rd/docker.sock',
-    ]) {
+    for (const relSock of USER_CONTAINER_SOCKETS) {
       const sock = join(userHome, relSock);
-      if (existsSync(sock)) {
-        args.push('--ro-bind', '/dev/null', sock);
+      if (!existsSync(sock)) continue;
+      const sockTarget = real(sock);
+      if (mountedRw.dirs.some((dir) => inside(sockTarget, dir))) {
+        args.push('--ro-bind', '/dev/null', sockTarget);
       }
     }
     args.push('--chdir', cwd, '--', ...argv);

@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   AGENT_ACCESS_MODES,
   resolveEffectiveExecutionPolicy,
   securityPolicyPrompt,
   validateCommandOrCode,
 } from '../shared/agent-security.ts';
-import { collectHostInfoSnapshot, dockerCommand, sanitizeDockerImage } from '../electron/providers/docker.ts';
+import {
+  collectHomeSymlinkMounts,
+  collectHostInfoSnapshot,
+  deduplicateMountPaths,
+  dockerCommand,
+  sanitizeDockerImage,
+} from '../electron/providers/docker.ts';
 import { sandboxLaunch, unlimitedHostCommand, userRestrictedHostCommand } from '../electron/providers/sandbox.ts';
 import { parseArgs } from '../cli/args.ts';
 
@@ -217,7 +224,129 @@ try {
     assert(prompt.includes(mode));
   }
 
-  // 9. CLI argument parsing for --docker, --access-mode, --codeart.
+  // 9. Symlinked directories/files in $HOME (e.g. ~/.gemini -> /mnt/data/.gemini) are mounted cleanly without duplicates or unsafe targets.
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const symlinkScratchRoot = join(repoRoot, '.quorum');
+  const hadScratchRoot = existsSync(symlinkScratchRoot);
+  mkdirSync(symlinkScratchRoot, { recursive: true });
+  const symlinkTestBase = mkdtempSync(join(symlinkScratchRoot, 'sec-test-'));
+  try {
+    const fakeHome = join(symlinkTestBase, 'fake-home');
+    const externalGemini = join(symlinkTestBase, 'external-gemini');
+    const externalConfig = join(symlinkTestBase, 'external-config');
+    const externalBinDir = join(symlinkTestBase, 'external-bin');
+    const externalBin = join(externalBinDir, 'my-cli');
+    const externalFile = join(symlinkTestBase, 'external-gitconfig');
+    const externalDocker = join(symlinkTestBase, 'external-docker');
+    const externalDockerSock = join(externalDocker, 'desktop', 'docker.sock');
+    const insideDir = join(fakeHome, 'real-sub');
+    mkdirSync(fakeHome, { recursive: true });
+    mkdirSync(externalGemini, { recursive: true });
+    mkdirSync(externalConfig, { recursive: true });
+    mkdirSync(externalBinDir, { recursive: true });
+    mkdirSync(join(externalDocker, 'desktop'), { recursive: true });
+    mkdirSync(insideDir, { recursive: true });
+    writeFileSync(externalBin, '#!/bin/sh\n', 'utf8');
+    writeFileSync(externalFile, '[user]\n', 'utf8');
+    writeFileSync(externalDockerSock, '', 'utf8');
+    symlinkSync(externalGemini, join(fakeHome, '.gemini'));
+    symlinkSync(externalConfig, join(fakeHome, '.config'));
+    symlinkSync(externalBinDir, join(fakeHome, '.custom-bin'));
+    symlinkSync(externalFile, join(fakeHome, '.gitconfig'));
+    symlinkSync(externalDocker, join(fakeHome, '.docker'));
+    symlinkSync(insideDir, join(fakeHome, 'sub-link'));
+    symlinkSync(join(symlinkTestBase, 'does-not-exist'), join(fakeHome, '.dangling'));
+    if (process.platform === 'linux') {
+      symlinkSync('/etc', join(fakeHome, 'bad-etc'));
+      symlinkSync('/var/run', join(fakeHome, 'bad-var-run'));
+      symlinkSync('/tmp', join(fakeHome, 'bad-tmp'));
+      symlinkSync(tempBase, join(fakeHome, 'bad-tmp-sub'));
+    }
+    const realFakeHome = realpathSync(fakeHome);
+    const realExternalGemini = realpathSync(externalGemini);
+    const realExternalConfig = realpathSync(externalConfig);
+    const realExternalBin = realpathSync(externalBin);
+    const realExternalFile = realpathSync(externalFile);
+    const realExternalDocker = realpathSync(externalDocker);
+    const realExternalDockerSock = realpathSync(externalDockerSock);
+
+    const symTargets = collectHomeSymlinkMounts(realFakeHome);
+    assert(symTargets.includes(realExternalGemini));
+    assert(symTargets.includes(realExternalConfig));
+    assert(symTargets.includes(realExternalFile));
+    assert(symTargets.includes(realExternalDocker));
+    assert(!symTargets.includes(realpathSync(insideDir)));
+    assert(!symTargets.includes('/etc'));
+    assert(!symTargets.includes('/var/run'));
+    assert(!symTargets.includes('/tmp'));
+    assert(!symTargets.includes(realpathSync(tempBase)));
+
+    const deduped = deduplicateMountPaths([realExternalGemini, realExternalGemini, join(realExternalGemini, 'sub')]);
+    assert.deepEqual(deduped.mounts, [realExternalGemini]);
+
+    const prevHome = process.env.HOME;
+    process.env.HOME = fakeHome;
+    try {
+      const symRestricted = dockerCommand([join(fakeHome, '.custom-bin', 'my-cli')], {
+        cwd: externalGemini,
+        share: [join(externalGemini, 'nested')],
+        dataDir: dataRoot,
+        accessMode: 'user-restricted',
+      });
+      assert.equal(
+        symRestricted.args.filter((a) => a === `${realExternalGemini}:${realExternalGemini}:rw`).length,
+        1,
+        'symlinked ~/.gemini also used as cwd must be mounted exactly once',
+      );
+      assert(symRestricted.args.includes(`${realExternalConfig}:${realExternalConfig}:rw`));
+      assert(symRestricted.args.includes(`${realExternalFile}:${realExternalFile}:rw`));
+      assert(symRestricted.args.includes(`/dev/null:${realExternalDockerSock}:ro`));
+      assert(!symRestricted.args.includes('/etc:/etc:rw'));
+      assert(!symRestricted.args.includes('/var/run:/var/run:rw'));
+      assert(!symRestricted.args.includes('/tmp:/tmp:rw'));
+      assert(symRestricted.args.includes(realExternalBin), 'symlinked CLI binary target must be preserved in container argv');
+
+      const symUnlimited = dockerCommand(['node', '-v'], {
+        cwd: projectDir,
+        dataDir: dataRoot,
+        accessMode: 'unlimited',
+      });
+      assert(symUnlimited.args.includes(`${realExternalGemini}:${realExternalGemini}:rw`));
+      assert(!symUnlimited.args.includes(`/dev/null:${realExternalDockerSock}:ro`));
+
+      const symStrict = dockerCommand(['node', '-v'], {
+        cwd: projectDir,
+        dataDir: dataRoot,
+        accessMode: 'container-only',
+      });
+      assert(!symStrict.args.some((a) => a.includes(realExternalGemini)));
+      assert(!symStrict.args.some((a) => a.includes(realFakeHome)));
+
+      if (process.platform === 'linux') {
+        const symBwrap = userRestrictedHostCommand([process.execPath, '-e', 'process.exit(0)'], {
+          cwd: externalGemini,
+        });
+        if (symBwrap.cmd.endsWith('bwrap')) {
+          assert(symBwrap.args.includes(realExternalGemini));
+          assert(symBwrap.args.includes(realExternalConfig));
+          assert(symBwrap.args.includes(realExternalDockerSock));
+          assert(!symBwrap.args.some((a, i) => a === '--bind' && symBwrap.args[i + 1] === '/etc'));
+          assert(!symBwrap.args.some((a, i) => a === '--bind' && symBwrap.args[i + 1] === '/var/run'));
+          assert(!symBwrap.args.some((a, i) => a === '--bind' && symBwrap.args[i + 1] === '/tmp'));
+        }
+      }
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
+  } finally {
+    rmSync(symlinkTestBase, { recursive: true, force: true });
+    if (!hadScratchRoot) {
+      rmSync(symlinkScratchRoot, { recursive: true, force: true });
+    }
+  }
+
+  // 10. CLI argument parsing for --docker, --access-mode, --codeart.
   const cli = parseArgs(['--docker', '--access-mode', 'container-host-info', '--codeart', '-p', 'Hello', projectDir], projectDir);
   assert.equal(cli.docker, true);
   assert.equal(cli.accessMode, 'container-host-info');

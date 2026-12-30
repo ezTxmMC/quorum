@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { arch, cpus, freemem, homedir, hostname, loadavg, platform, release, tmpdir, totalmem, uptime } from 'node:os';
 import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import {
@@ -37,13 +37,34 @@ const SAFE_HOST_INFO_MOUNTS: readonly { host: string; container: string }[] = [
 ];
 
 /** Bekannte Rootless-/Desktop-Docker- & Podman-Sockets im User-Home (werden bei `user-restricted` maskiert). */
-const USER_CONTAINER_SOCKETS = [
+export const USER_CONTAINER_SOCKETS = [
   '.docker/desktop/docker.sock',
   '.docker/run/docker.sock',
   '.colima/default/docker.sock',
   '.orbstack/run/docker.sock',
   '.rd/docker.sock',
   '.local/share/containers/podman/machine/podman.sock',
+];
+
+/** System-/Laufzeitpfade, die beim Einblenden von Home-Symlinks niemals gemountet werden dürfen. */
+const FORBIDDEN_HOME_SYMLINK_ROOTS = [
+  '/etc',
+  '/var',
+  '/run',
+  '/proc',
+  '/sys',
+  '/dev',
+  '/boot',
+  '/root',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib32',
+  '/lib64',
+  '/opt',
+  '/nix',
+  '/tmp',
 ];
 
 const CONTAINER_BUILTIN_BINS = new Set(['node', 'npm', 'npx', 'python3', 'python', 'bash', 'sh', 'git', 'rg', 'jq', 'curl']);
@@ -451,11 +472,78 @@ export function isSafeContainerShare(dir: string): boolean {
   return true;
 }
 
+function isSafeHomeSymlinkTarget(target: string, userHome: string, forbiddenRoots: string[]): boolean {
+  if (target === '/' || target === userHome || inside(target, userHome) || inside(userHome, target)) {
+    return false;
+  }
+  for (const forbidden of forbiddenRoots) {
+    if (target === forbidden || inside(target, forbidden) || inside(forbidden, target)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Findet sichere Ziele von direkten Symlinks im Benutzerverzeichnis (z. B. `~/.gemini -> /mnt/data/.gemini`),
+ * damit ausgelagerte Config-/Cache-/Agenten-Ordner in Docker- und bwrap-Mounts nicht als tote Symlinks enden.
+ */
+export function collectHomeSymlinkMounts(userHome: string): string[] {
+  let entries;
+  try {
+    entries = readdirSync(userHome, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const forbiddenRoots = FORBIDDEN_HOME_SYMLINK_ROOTS.flatMap((root) => {
+    const resolved = real(root);
+    return resolved === root ? [root] : [root, resolved];
+  });
+  const targets: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink()) continue;
+    let target: string;
+    let st;
+    try {
+      target = realpathSync(join(userHome, entry.name));
+      st = statSync(target);
+    } catch {
+      continue;
+    }
+    if (!st.isDirectory() && !st.isFile()) continue;
+    if (!isSafeHomeSymlinkTarget(target, userHome, forbiddenRoots)) continue;
+    targets.push(target);
+  }
+  return targets;
+}
+
+/** Dedupliziert Mount-Pfade und lässt bereits von einem gemounteten Elternverzeichnis abgedeckte Pfade weg. */
+export function deduplicateMountPaths(paths: string[]): { mounts: string[]; dirs: string[] } {
+  const unique = [...new Set(paths)].sort((a, b) => a.length - b.length || a.localeCompare(b));
+  const mounts: string[] = [];
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  for (const path of unique) {
+    if (seen.has(path) || dirs.some((dir) => inside(path, dir))) continue;
+    seen.add(path);
+    mounts.push(path);
+    try {
+      if (statSync(path).isDirectory()) {
+        dirs.push(path);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return { mounts, dirs };
+}
+
 function resolveContainerCommand(
   argv: string[],
   containerHomeHost: string | undefined,
   mountUserHome: boolean,
-  userHome: string,
+  mountedRwPaths: string[],
+  mountedRwDirs: string[],
 ): { containerArgv: string[]; extraMounts: string[] } {
   const [rawBin, ...rest] = argv;
   if (!rawBin) {
@@ -472,13 +560,14 @@ function resolveContainerCommand(
     return { containerArgv: [base, ...rest], extraMounts };
   }
 
-  if (containerHomeHost && inside(real(rawBin), real(containerHomeHost))) {
-    const rel = relative(real(containerHomeHost), real(rawBin)).replace(/\\/g, '/');
+  const resolvedBin = real(rawBin);
+  if (containerHomeHost && inside(resolvedBin, real(containerHomeHost))) {
+    const rel = relative(real(containerHomeHost), resolvedBin).replace(/\\/g, '/');
     return { containerArgv: [`/home/quorum/${rel}`, ...rest], extraMounts };
   }
 
-  if (mountUserHome && inside(real(rawBin), real(userHome))) {
-    return { containerArgv: [real(rawBin), ...rest], extraMounts };
+  if (mountUserHome && (mountedRwPaths.includes(resolvedBin) || mountedRwDirs.some((dir) => inside(resolvedBin, dir)))) {
+    return { containerArgv: [resolvedBin, ...rest], extraMounts };
   }
 
   // Fallback: Binary über Container-PATH aufrufen (z. B. wenn CLI im Image oder Docker-Home liegt).
@@ -560,6 +649,8 @@ export function dockerCommand(argv: string[], options: DockerCommandOptions): Do
 
   let containerHomeHost: string | undefined;
   let effectiveHomeEnv = '/home/quorum';
+  const mountedRwPaths: string[] = [];
+  const mountedRwDirs: string[] = [];
 
   if (strictContainer) {
     if (resolvedCwd && !isSafeContainerShare(resolvedCwd)) {
@@ -572,37 +663,55 @@ export function dockerCommand(argv: string[], options: DockerCommandOptions): Do
     args.push('-v', `${containerHomeHost}:/home/quorum:rw`);
     effectiveHomeEnv = '/home/quorum';
   } else if (mountUserHome) {
-    args.push('-v', `${userHome}:${userHome}:rw`);
     effectiveHomeEnv = userHome;
+    const candidateRw: string[] = [userHome];
+    if (resolvedCwd) {
+      candidateRw.push(resolvedCwd);
+    }
+    for (const dir of options.share ?? []) {
+      if (dir && existsSync(dir)) {
+        candidateRw.push(real(dir));
+      }
+    }
+    // Sichere Symlink-Ziele aus $HOME (z. B. ~/.gemini -> /mnt/data/.gemini) mitmounten,
+    // sonst enden sie im Container als tote Symlinks und CLI-Starts scheitern mit `mkdir ...: file exists`.
+    candidateRw.push(...collectHomeSymlinkMounts(userHome));
+    const deduped = deduplicateMountPaths(candidateRw);
+    mountedRwPaths.push(...deduped.mounts);
+    mountedRwDirs.push(...deduped.dirs);
+    for (const target of deduped.mounts) {
+      args.push('-v', `${target}:${target}:rw`);
+    }
 
     // Docker-Socket-Sperre im Modus `user-restricted` auch für Rootless-/Desktop-Sockets im User-Home!
     if (mode === 'user-restricted') {
       for (const relSock of USER_CONTAINER_SOCKETS) {
         const sockPath = join(userHome, relSock);
-        if (existsSync(sockPath)) {
-          args.push('-v', `/dev/null:${sockPath}:ro`);
+        if (!existsSync(sockPath)) continue;
+        const sockTarget = real(sockPath);
+        if (deduped.dirs.some((dir) => inside(sockTarget, dir))) {
+          args.push('-v', `/dev/null:${sockTarget}:ro`);
         }
       }
       // Falls XDG_RUNTIME_DIR gesetzt ist, nicht ins Container-FS mounten.
     }
   }
 
-  // Arbeitsverzeichnis mounten
+  // Arbeitsverzeichnis & zusätzliche freigegebene Ordner im strikten Container-Modus mounten
   const workdir = resolvedCwd ?? (strictContainer ? '/workspace' : userHome);
-  if (resolvedCwd && (!mountUserHome || !inside(resolvedCwd, userHome))) {
-    args.push('-v', `${resolvedCwd}:${resolvedCwd}:rw`);
-  }
-
-  // Zusätzliche freigegebene Ordner
-  for (const dir of options.share ?? []) {
-    if (!dir || !existsSync(dir)) continue;
-    const target = real(dir);
-    if (strictContainer && !isSafeContainerShare(target)) {
-      throw new Error(`Docker (${mode}): Zusätzlicher Ordner „${dir}“ ist im isolierten Container-Modus nicht erlaubt.`);
+  if (strictContainer) {
+    if (resolvedCwd) {
+      args.push('-v', `${resolvedCwd}:${resolvedCwd}:rw`);
     }
-    if (resolvedCwd && inside(target, resolvedCwd)) continue;
-    if (mountUserHome && inside(target, userHome)) continue;
-    args.push('-v', `${target}:${target}:rw`);
+    for (const dir of options.share ?? []) {
+      if (!dir || !existsSync(dir)) continue;
+      const target = real(dir);
+      if (!isSafeContainerShare(target)) {
+        throw new Error(`Docker (${mode}): Zusätzlicher Ordner „${dir}“ ist im isolierten Container-Modus nicht erlaubt.`);
+      }
+      if (resolvedCwd && inside(target, resolvedCwd)) continue;
+      args.push('-v', `${target}:${target}:rw`);
+    }
   }
 
   // Schreibgeschützte Anhänge / Dateien
@@ -671,7 +780,13 @@ export function dockerCommand(argv: string[], options: DockerCommandOptions): Do
     args.push('-e', 'TERM=xterm-256color', '-e', 'COLORTERM=truecolor');
   }
 
-  const { containerArgv, extraMounts } = resolveContainerCommand(argv, containerHomeHost, mountUserHome, userHome);
+  const { containerArgv, extraMounts } = resolveContainerCommand(
+    argv,
+    containerHomeHost,
+    mountUserHome,
+    mountedRwPaths,
+    mountedRwDirs,
+  );
   args.push(...extraMounts);
   args.push('-w', workdir, image, ...containerArgv);
 
