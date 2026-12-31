@@ -76,6 +76,7 @@ thread_local! {
     static MD_CACHE: RefCell<BoundedMdCache> = RefCell::new(BoundedMdCache::new());
     static LIVE_MD_CACHE: RefCell<Option<(String, Arc<Vec<MdNode>>)>> = const { RefCell::new(None) };
     static IMAGE_EXISTS_CACHE: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::with_capacity(32));
+    static IMAGE_DIM_CACHE: RefCell<HashMap<String, Option<(u32, u32)>>> = RefCell::new(HashMap::with_capacity(32));
     static COPIED_FLASH: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::with_capacity(16));
     static COLLAPSED_CODE_BLOCKS: RefCell<HashSet<String>> = RefCell::new(HashSet::with_capacity(32));
     static OPEN_DETAILS_BLOCKS: RefCell<HashSet<String>> = RefCell::new(HashSet::with_capacity(32));
@@ -197,6 +198,171 @@ pub fn cached_image_exists(path: &str) -> bool {
         map.insert(path.to_owned(), exists);
     });
     exists
+}
+
+fn parse_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn parse_gif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 10 || (&bytes[0..6] != b"GIF87a" && &bytes[0..6] != b"GIF89a") {
+        return None;
+    }
+    let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+    let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn parse_webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 30 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    match &bytes[12..16] {
+        b"VP8X" => {
+            let w = 1
+                + (u32::from(bytes[24])
+                    | (u32::from(bytes[25]) << 8)
+                    | (u32::from(bytes[26]) << 16));
+            let h = 1
+                + (u32::from(bytes[27])
+                    | (u32::from(bytes[28]) << 8)
+                    | (u32::from(bytes[29]) << 16));
+            (w > 0 && h > 0).then_some((w, h))
+        }
+        b"VP8 " => {
+            if bytes[23..26] != [0x9d, 0x01, 0x2a] {
+                return None;
+            }
+            let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff);
+            let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff);
+            (w > 0 && h > 0).then_some((w, h))
+        }
+        b"VP8L" => {
+            if bytes[20] != 0x2f {
+                return None;
+            }
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            let w = (bits & 0x3fff) + 1;
+            let h = ((bits >> 14) & 0x3fff) + 1;
+            (w > 0 && h > 0).then_some((w, h))
+        }
+        _ => None,
+    }
+}
+
+fn parse_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 3 < bytes.len() {
+        while i < bytes.len() && bytes[i] != 0xff {
+            i += 1;
+        }
+        while i < bytes.len() && bytes[i] == 0xff {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let marker = bytes[i];
+        i += 1;
+        if matches!(marker, 0xd9 | 0xda) {
+            return None;
+        }
+        if matches!(marker, 0xd8 | 0x01 | 0xd0..=0xd7) {
+            continue;
+        }
+        if i + 1 >= bytes.len() {
+            return None;
+        }
+        let seg_len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            return None;
+        }
+        let is_sof = matches!(
+            marker,
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
+        );
+        if is_sof && seg_len >= 7 {
+            let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+            let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        i += seg_len;
+    }
+    None
+}
+
+pub fn parse_image_dimensions_from_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    parse_png_dimensions(bytes)
+        .or_else(|| parse_gif_dimensions(bytes))
+        .or_else(|| parse_webp_dimensions(bytes))
+        .or_else(|| parse_jpeg_dimensions(bytes))
+}
+
+fn read_up_to<R: std::io::Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut total = 0;
+    while total < buf.len() {
+        let n = reader.read(&mut buf[total..])?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+pub fn cached_image_dimensions(path: &str) -> Option<(u32, u32)> {
+    if let Some(dims) = IMAGE_DIM_CACHE.with(|cache| cache.borrow().get(path).copied()) {
+        return dims;
+    }
+    let dims = std::fs::File::open(path).ok().and_then(|mut file| {
+        use std::io::{Seek, SeekFrom};
+        let mut head = [0u8; 32];
+        let head_len = read_up_to(&mut file, &mut head).ok()?;
+        if let Some(found) = parse_png_dimensions(&head[..head_len])
+            .or_else(|| parse_gif_dimensions(&head[..head_len]))
+            .or_else(|| parse_webp_dimensions(&head[..head_len]))
+        {
+            return Some(found);
+        }
+        if head_len < 2 || head[0] != 0xff || head[1] != 0xd8 {
+            return None;
+        }
+        file.seek(SeekFrom::Start(0)).ok()?;
+        let mut buf = vec![0u8; 128 * 1024];
+        let n = read_up_to(&mut file, &mut buf).ok()?;
+        parse_jpeg_dimensions(&buf[..n])
+    });
+    IMAGE_DIM_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= MAX_IMAGE_CACHE_ENTRIES {
+            map.clear();
+        }
+        map.insert(path.to_owned(), dims);
+    });
+    dims
+}
+
+/// Berechnet proportional skalierte Box-Maße innerhalb von `max_w × max_h`, damit GPUI-Bilder
+/// niemals vertikal oder horizontal aus ihrer Bubble herausragen.
+pub fn fit_image_box(dims: Option<(u32, u32)>, max_w: f32, max_h: f32) -> (f32, f32) {
+    let Some((w, h)) = dims.filter(|&(w, h)| w > 0 && h > 0) else {
+        return (max_w, max_h);
+    };
+    let wf = w as f32;
+    let hf = h as f32;
+    let scale = (max_w / wf).min(max_h / hf).min(1.0);
+    (
+        (wf * scale).clamp(24.0, max_w),
+        (hf * scale).clamp(24.0, max_h),
+    )
 }
 
 pub fn mark_copied_flash(key: String) {
@@ -2876,13 +3042,22 @@ pub fn render_block(
                 .flex_col()
                 .gap(em(4.0))
                 .when(exists, |d| {
+                    let (img_w, img_h) = fit_image_box(cached_image_dimensions(path), 420.0, 320.0);
                     d.child(
-                        img(PathBuf::from(path))
-                            .max_w(em(420.0))
-                            .max_h(em(320.0))
+                        div()
+                            .w(em(img_w))
+                            .h(em(img_h))
+                            .flex_shrink_0()
+                            .overflow_hidden()
                             .rounded(theme.radius)
                             .border_1()
-                            .border_color(theme.border),
+                            .border_color(theme.border)
+                            .child(
+                                img(PathBuf::from(path))
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            ),
                     )
                 })
                 .when(!exists, |d| {
@@ -3298,5 +3473,61 @@ mod tests {
         assert_eq!(stats.tasks_total, 2);
         assert_eq!(stats.footnotes, 1);
         assert!(stats.words > 10);
+    }
+
+    #[test]
+    fn parses_image_headers_and_fits_boxes_within_bounds() {
+        let mut png = Vec::from(*b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&400u32.to_be_bytes());
+        png.extend_from_slice(&2000u32.to_be_bytes());
+        let png_dims = parse_image_dimensions_from_bytes(&png);
+        assert_eq!(png_dims, Some((400, 2000)));
+
+        let jpeg = [
+            0xff, 0xd8, // SOI
+            0xff, 0xe1, 0x00, 0x06, 0x45, 0x78, 0x69, 0x66, // APP1 (len 6)
+            0xff, 0xc0, 0x00, 0x0b, 0x08, // SOF0 header + precision
+            0x05, 0x00, // height = 1280
+            0x02, 0xd0, // width = 720
+            0x03, 0x01, 0x11, 0x00, // components
+            0xff, 0xd9, // EOI
+        ];
+        assert_eq!(parse_image_dimensions_from_bytes(&jpeg), Some((720, 1280)));
+
+        let mut webp_vp8x = [0u8; 30];
+        webp_vp8x[0..4].copy_from_slice(b"RIFF");
+        webp_vp8x[8..12].copy_from_slice(b"WEBP");
+        webp_vp8x[12..16].copy_from_slice(b"VP8X");
+        webp_vp8x[24..27].copy_from_slice(&1919u32.to_le_bytes()[..3]);
+        webp_vp8x[27..30].copy_from_slice(&1079u32.to_le_bytes()[..3]);
+        assert_eq!(
+            parse_image_dimensions_from_bytes(&webp_vp8x),
+            Some((1920, 1080))
+        );
+
+        let mut gif = Vec::from(*b"GIF89a");
+        gif.extend_from_slice(&300u16.to_le_bytes());
+        gif.extend_from_slice(&900u16.to_le_bytes());
+        assert_eq!(parse_image_dimensions_from_bytes(&gif), Some((300, 900)));
+
+        let (pw, ph) = fit_image_box(png_dims, 220.0, 160.0);
+        assert!((pw - 32.0).abs() < 0.01);
+        assert!((ph - 160.0).abs() < 0.01);
+
+        let (narrow_w, narrow_h) = fit_image_box(Some((100, 4000)), 220.0, 160.0);
+        assert!((narrow_w - 24.0).abs() < 0.01);
+        assert!((narrow_h - 160.0).abs() < 0.01);
+
+        let (lw, lh) = fit_image_box(Some((1600, 800)), 220.0, 160.0);
+        assert!((lw - 220.0).abs() < 0.01);
+        assert!((lh - 110.0).abs() < 0.01);
+
+        let (sw, sh) = fit_image_box(Some((120, 80)), 220.0, 160.0);
+        assert!((sw - 120.0).abs() < 0.01);
+        assert!((sh - 80.0).abs() < 0.01);
+
+        assert_eq!(fit_image_box(None, 220.0, 160.0), (220.0, 160.0));
     }
 }

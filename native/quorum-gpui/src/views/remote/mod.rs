@@ -1,6 +1,12 @@
 mod chat;
 mod client;
+mod composer;
 mod host;
+mod message;
+mod sidebar;
+
+pub use chat::{RemoteTopbarInfo, active_remote_session_header};
+pub use sidebar::render_remote_sidebar;
 
 use crate::app::QuorumApp;
 use crate::i18n::tr;
@@ -16,7 +22,7 @@ use client::render_client_workspace;
 use gpui::{AnyElement, Context, Entity, FontWeight, ScrollHandle, SharedString, div, prelude::*};
 use host::render_host_live_panel;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const RELEASES_URL: &str = "https://github.com/ezTxmMC/quorum/releases";
 
@@ -38,6 +44,15 @@ pub enum RemoteAuthMode {
     Code,
 }
 
+pub struct RemoteUiInputs {
+    pub sidebar_search: Entity<TextInput>,
+    pub cwd_input: Entity<TextInput>,
+    pub model_picker_search: Entity<TextInput>,
+    pub goal_verify_input: Entity<TextInput>,
+    pub system_prompt_input: Entity<TextInput>,
+    pub rename_input: Entity<TextInput>,
+}
+
 pub struct RemoteUiState {
     pub sub_tab: RemoteSubTab,
     pub conn_mode: RemoteConnMode,
@@ -47,14 +62,35 @@ pub struct RemoteUiState {
     pub client_session_id: Option<String>,
     pub sidebar_search: Entity<TextInput>,
     pub cwd_input: Entity<TextInput>,
-    pub cwd_editing: bool,
     pub messages_scroll: ScrollHandle,
     pub expanded_blocks: HashSet<String>,
+    pub expanded_tools: HashSet<String>,
+    pub collapsed_groups: HashSet<String>,
     pub last_msg_count: usize,
+    pub follow_bottom: bool,
+    pub scrolled_up: bool,
+    pub visible_limit: HashMap<String, usize>,
+    pub model_picker_open: bool,
+    pub model_picker_provider: String,
+    pub model_picker_search: Entity<TextInput>,
+    pub chat_mode_popover_open: bool,
+    pub mode_popover_open: bool,
+    pub effort_popover_open: bool,
+    pub usage_popover_open: bool,
+    pub goal_popover_open: bool,
+    pub goal_mode_armed: bool,
+    pub goal_max_iterations: u32,
+    pub goal_verify_input: Entity<TextInput>,
+    pub options_open: bool,
+    pub system_prompt_input: Entity<TextInput>,
+    pub rename_session_id: Option<String>,
+    pub rename_input: Entity<TextInput>,
+    pub composer_has_text: bool,
+    pub composer_char_count: usize,
 }
 
 impl RemoteUiState {
-    pub fn new(sidebar_search: Entity<TextInput>, cwd_input: Entity<TextInput>) -> Self {
+    pub fn new(inputs: RemoteUiInputs) -> Self {
         Self {
             sub_tab: RemoteSubTab::Client,
             conn_mode: RemoteConnMode::Direct,
@@ -62,17 +98,78 @@ impl RemoteUiState {
             client_status: RemoteClientStatus::Disconnected,
             client_state: None,
             client_session_id: None,
-            sidebar_search,
-            cwd_input,
-            cwd_editing: false,
+            sidebar_search: inputs.sidebar_search,
+            cwd_input: inputs.cwd_input,
             messages_scroll: ScrollHandle::new(),
             expanded_blocks: HashSet::new(),
+            expanded_tools: HashSet::new(),
+            collapsed_groups: HashSet::new(),
             last_msg_count: 0,
+            follow_bottom: true,
+            scrolled_up: false,
+            visible_limit: HashMap::new(),
+            model_picker_open: false,
+            model_picker_provider: String::new(),
+            model_picker_search: inputs.model_picker_search,
+            chat_mode_popover_open: false,
+            mode_popover_open: false,
+            effort_popover_open: false,
+            usage_popover_open: false,
+            goal_popover_open: false,
+            goal_mode_armed: false,
+            goal_max_iterations: quorum_core::goal::DEFAULT_GOAL_MAX_ITERATIONS,
+            goal_verify_input: inputs.goal_verify_input,
+            options_open: false,
+            system_prompt_input: inputs.system_prompt_input,
+            rename_session_id: None,
+            rename_input: inputs.rename_input,
+            composer_has_text: false,
+            composer_char_count: 0,
         }
+    }
+
+    pub fn is_connected_client(&self) -> bool {
+        self.sub_tab == RemoteSubTab::Client
+            && matches!(self.client_status, RemoteClientStatus::Connected { .. })
+    }
+
+    pub fn connected_host_info(&self) -> Option<(&str, &str)> {
+        let RemoteClientStatus::Connected { host_name, via } = &self.client_status else {
+            return None;
+        };
+        Some((host_name.as_str(), via.as_str()))
+    }
+
+    pub fn has_any_popover(&self) -> bool {
+        self.model_picker_open
+            || self.chat_mode_popover_open
+            || self.mode_popover_open
+            || self.effort_popover_open
+            || self.usage_popover_open
+            || self.goal_popover_open
+    }
+
+    pub fn clear_popovers(&mut self) {
+        self.model_picker_open = false;
+        self.chat_mode_popover_open = false;
+        self.mode_popover_open = false;
+        self.effort_popover_open = false;
+        self.usage_popover_open = false;
+        self.goal_popover_open = false;
     }
 }
 
 pub fn render_remote_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
+    if app.remote_ui.is_connected_client() {
+        return div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(render_client_workspace(app, cx))
+            .into_any_element();
+    }
+
     let theme = &app.theme;
     let lang = app.lang;
     let sub = app.remote_ui.sub_tab;

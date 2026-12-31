@@ -16,7 +16,7 @@ import { buildClaude, ClaudeParser } from './claude.ts';
 import { buildCodex, CodexParser } from './codex.ts';
 import { buildAntigravity, AntigravityParser } from './antigravity.ts';
 import { cancelAllCodeArt, cancelCodeArt, runCodeArt } from './codeart.ts';
-import { dockerAuthFailureHint, dockerProviderBin, stopDockerContainer } from './docker.ts';
+import { dockerAuthFailureHint, dockerProviderBin, stopDockerContainer, syncAntigravityDockerToken } from './docker.ts';
 import { buildKimi, KimiParser, kimiShouldUseAcp } from './kimi.ts';
 import { cancelAllKimi, cancelKimi, runKimiAcp } from './kimi-acp.ts';
 import { resolveAntigravityOptions, resolveBinary } from './detect.ts';
@@ -211,6 +211,13 @@ export async function runCli(
   // Alle anderen CLIs können nur Dateien lesen: dafür kurzlebige Temp-Dateien, die nach dem Lauf sofort wieder gelöscht werden.
   let tmpDir: string | undefined;
   const securityCleanups: (() => void)[] = [];
+  if (policy.dockerized && req.provider === 'antigravity' && security?.dataRoot) {
+    const dataRoot = security.dataRoot;
+    syncAntigravityDockerToken(policy.accessMode, dataRoot, 'before');
+    securityCleanups.push(() => {
+      syncAntigravityDockerToken(policy.accessMode, dataRoot, 'after');
+    });
+  }
   const cleanup = () => {
     if (tmpDir) { void fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {}); tmpDir = undefined; }
     for (const fn of securityCleanups.splice(0)) {

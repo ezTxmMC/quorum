@@ -3,6 +3,7 @@ mod message;
 mod modals;
 mod options;
 
+pub(crate) use message::split_message_notices_and_error;
 pub use modals::{render_import_modal, render_lightbox_modal};
 
 use crate::app::QuorumApp;

@@ -758,6 +758,7 @@ impl QuorumApp {
         self.usage_popover_open = false;
         self.goal_popover_open = false;
         self.terminal_shell_menu_open = false;
+        self.remote_ui.clear_popovers();
     }
 
     pub fn close_composer_popovers(&mut self, cx: &mut Context<Self>) {
@@ -768,6 +769,7 @@ impl QuorumApp {
             && !self.usage_popover_open
             && !self.goal_popover_open
             && !self.terminal_shell_menu_open
+            && !self.remote_ui.has_any_popover()
         {
             return;
         }

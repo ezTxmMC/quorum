@@ -188,7 +188,12 @@ pub(super) fn render_textures_tab(app: &QuorumApp) -> AnyElement {
                                 .justify_center()
                                 .overflow_hidden()
                                 .when_some(preview, |box_d, p| {
-                                    box_d.child(img(PathBuf::from(p)).w(em(144.0)).h(em(144.0)))
+                                    box_d.child(
+                                        img(PathBuf::from(p))
+                                            .w(em(144.0))
+                                            .h(em(144.0))
+                                            .object_fit(gpui::ObjectFit::Contain),
+                                    )
                                 })
                                 .when(tex.width.is_none() && tex.height.is_none(), |b| b),
                         )
@@ -298,6 +303,7 @@ pub(super) fn render_animations_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>
                         img(PathBuf::from(p))
                             .w(em(380.0))
                             .h(em(300.0))
+                            .object_fit(gpui::ObjectFit::Contain)
                             .rounded(theme.radius_sm),
                     )
                 })

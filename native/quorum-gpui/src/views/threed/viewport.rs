@@ -439,6 +439,7 @@ fn render_live_viewer_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyE
                             img(PathBuf::from(path))
                                 .max_w(gpui::relative(0.95))
                                 .max_h(gpui::relative(0.95))
+                                .object_fit(gpui::ObjectFit::Contain)
                                 .rounded(theme.radius),
                         ),
                 )
@@ -591,6 +592,7 @@ fn render_movable_render_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> A
                     img(PathBuf::from(path))
                         .w(px(w))
                         .h(px(h))
+                        .object_fit(gpui::ObjectFit::Contain)
                         .rounded(theme.radius),
                 ),
         )

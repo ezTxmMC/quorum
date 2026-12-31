@@ -16,7 +16,9 @@ import {
   dockerLoginCommand,
   dockerProviderAuthStatus,
   dockerStatus,
+  hasAntigravityFileToken,
   installDockerProvider,
+  syncAntigravityDockerToken,
 } from '../electron/providers/docker';
 import { terminalCommand } from '../electron/providers/sandbox';
 import { installSandbox, removeSandbox, sandboxStatus } from '../electron/providers/sandbox-install';
@@ -509,7 +511,9 @@ const routes = {
   'term:create': (id: string, cwd: string, cols: number, rows: number, provider?: ProviderId, shell?: string) => {
     const policy = provider ? resolveEffectiveExecutionPolicy(provider, data.settings) : undefined;
     const bin = provider && (resolveBinary(provider, effectiveBinaries(data.settings)) ?? (policy?.dockerized ? provider : undefined));
-    if (provider && !bin) return { mode: 'missing' };
+    if (provider && !bin) {
+      return { mode: 'missing' };
+    }
     const security = policy && provider
       ? {
           accessMode: policy.accessMode,
@@ -519,7 +523,24 @@ const routes = {
           provider,
         }
       : undefined;
-    return createTerminal(terminal, id, cwd, cols, rows, root, bin ? terminalCommand(bin, cwd, security) : undefined, shell);
+    let command: { bin: string; args: string[]; env?: NodeJS.ProcessEnv; onExit?: (code: number | null) => void } | undefined =
+      bin ? terminalCommand(bin, cwd, security) : undefined;
+    if (command && provider === 'antigravity') {
+      if (policy?.dockerized) {
+        syncAntigravityDockerToken(policy.accessMode, root, 'before');
+        command = {
+          ...command,
+          onExit: () => syncAntigravityDockerToken(policy.accessMode, root, 'after'),
+        };
+      } else if (id.startsWith('usage-probe-') && hasAntigravityFileToken()) {
+        // PTY-Usage-Fallback auf dem Host darf das dateibasierte Docker-Token nicht durch Keyring-Refresh löschen.
+        command = {
+          ...command,
+          env: { ...command.env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+        };
+      }
+    }
+    return createTerminal(terminal, id, cwd, cols, rows, root, command, shell);
   },
   'cli:install-plan': (provider: ProviderId) => hostInstallPlan(provider, data.settings.binaries),
   'cli:install': (provider: ProviderId) =>
@@ -584,6 +605,9 @@ const routes = {
     const termId = isSingleArg ? `docker-${targetProvider}-${Date.now()}` : idOrProvider;
     const policy = resolveEffectiveExecutionPolicy(targetProvider, data.settings);
     const workdir = cwd && existsSync(cwd) ? cwd : data.settings.defaultCwd || root;
+    if (targetProvider === 'antigravity') {
+      syncAntigravityDockerToken(policy.accessMode, root, 'before');
+    }
     const launch = dockerCommand(['/bin/bash'], {
       cwd: workdir,
       tty: true,
@@ -592,7 +616,11 @@ const routes = {
       dataDir: root,
       provider: targetProvider,
     });
-    return createTerminal(terminal, termId, workdir, cols, rows, root, { bin: launch.cmd, args: launch.args });
+    const onExit =
+      targetProvider === 'antigravity'
+        ? () => syncAntigravityDockerToken(policy.accessMode, root, 'after')
+        : undefined;
+    return createTerminal(terminal, termId, workdir, cols, rows, root, { bin: launch.cmd, args: launch.args, onExit });
   },
   'docker:login': (
     idOrProvider: string,
@@ -606,13 +634,20 @@ const routes = {
     const termId = isSingleArg ? `docker-login-${targetProvider}-${Date.now()}` : idOrProvider;
     const policy = resolveEffectiveExecutionPolicy(targetProvider, data.settings);
     const workdir = cwd && existsSync(cwd) ? cwd : data.settings.defaultCwd || root;
-    const command = dockerLoginCommand(targetProvider, {
+    const baseCommand = dockerLoginCommand(targetProvider, {
       accessMode: policy.accessMode,
       dataDir: root,
       cwd: workdir,
       dockerSettings: data.settings.agentSecurity?.docker,
       hostBin: resolveBinary(targetProvider, data.settings.binaries),
     });
+    const command =
+      targetProvider === 'antigravity'
+        ? {
+            ...baseCommand,
+            onExit: () => syncAntigravityDockerToken(policy.accessMode, root, 'after'),
+          }
+        : baseCommand;
     return createTerminal(terminal, termId, workdir, cols, rows, root, command);
   },
   'codeart:tools': (cwd: string) => listCodeArtTools(cwd),
@@ -622,7 +657,11 @@ const routes = {
     if (!bin) {
       return { ok: false, code: null, stdout: '', stderr: `${PROVIDERS[id]?.bin ?? id} nicht gefunden` };
     }
-    return execCli(bin, args, cwd && existsSync(cwd) ? cwd : undefined, 120_000);
+    const extraEnv =
+      id === 'antigravity' && args[0] !== 'login' && args[0] !== 'logout' && hasAntigravityFileToken()
+        ? { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }
+        : undefined;
+    return execCli(bin, args, cwd && existsSync(cwd) ? cwd : undefined, 120_000, extraEnv);
   },
   'fs:files': async (cwd: string, query: string) => {
     const files = (await search.files(cwd, query)).files;

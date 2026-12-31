@@ -400,6 +400,7 @@ pub(super) fn render_composer_block(
                                         gpui::img(std::path::PathBuf::from(path))
                                             .w(em(22.0))
                                             .h(em(22.0))
+                                            .object_fit(gpui::ObjectFit::Cover)
                                             .rounded(em(4.0))
                                             .into_any_element()
                                     } else {

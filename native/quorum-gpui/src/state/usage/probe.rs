@@ -396,6 +396,17 @@ pub fn parse_antigravity_usage_json(stdout: &str) -> Option<(Vec<UsageMeter>, St
     Some((meters, raw))
 }
 
+fn has_antigravity_file_token() -> bool {
+    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    let token_path = Path::new(&home)
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity-oauth-token-unified");
+    std::fs::metadata(token_path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
 fn try_probe_antigravity_usage_json(cli_bin: Option<&str>, cwd: &str) -> Option<CliUsage> {
     let bin = cli_bin
         .map(str::trim)
@@ -406,6 +417,9 @@ fn try_probe_antigravity_usage_json(cli_bin: Option<&str>, cwd: &str) -> Option<
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if has_antigravity_file_token() {
+        cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+    }
     if !cwd.is_empty() && Path::new(cwd).is_dir() {
         cmd.current_dir(cwd);
     }

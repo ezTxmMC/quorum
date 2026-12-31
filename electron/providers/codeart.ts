@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 import {
   accessModeMeta,
+  isInfiniteCodeArtMaxSteps,
   securityPolicyPrompt,
   validateCommandOrCode,
   type CodeArtRuntime,
@@ -248,6 +249,10 @@ export function buildCodeArtSystemPrompt(
           .join('\n')}`
       : 'No saved CodeArt tools exist yet in `.quorum/codeart-tools/`.';
 
+  const maxRoundsRule = isInfiniteCodeArtMaxSteps(policy.codeArtMaxSteps)
+    ? '4. Maximum automatic CodeArt rounds per request: unlimited (until you reply without any `codeart:*` block or the user cancels).'
+    : `4. Maximum automatic CodeArt rounds per request: ${policy.codeArtMaxSteps}.`;
+
   return [
     '[EXPERIMENTAL MODE: Quorum CodeArt — Self-Coded Tools]',
     'Built-in static tools and MCP servers are DISABLED in this session.',
@@ -269,7 +274,7 @@ export function buildCodeArtSystemPrompt(
     '1. Whenever you emit one or more `codeart:*` blocks, Quorum executes them automatically in order and feeds their stdout, stderr, and exit code back to you in the next turn.',
     '2. Do NOT use external MCP tools or claim you cannot access files—code a small tool instead.',
     '3. When the task is complete and no more tool runs are needed, reply directly to the user WITHOUT any `codeart:*` fenced block.',
-    `4. Maximum automatic CodeArt rounds per request: ${policy.codeArtMaxSteps}.`,
+    maxRoundsRule,
     `5. Active security mode: ${modeMeta.label} (${policy.accessMode}, ${policy.dockerized ? 'Dockerized' : 'Host'}).`,
     securityPolicyPrompt(policy.accessMode, policy.dockerized),
   ].join('\n');
@@ -300,6 +305,7 @@ export async function executeCodeArtBlock(
     cwd: string;
     policy: EffectiveExecutionPolicy;
     dataDir?: string;
+    expose?: string[];
     runId: string;
     step: number;
     state?: ActiveCodeArtRun;
@@ -375,6 +381,7 @@ export async function executeCodeArtBlock(
   try {
     launch = sandboxLaunch(effectiveBin, args, {
       cwd: options.cwd,
+      expose: options.expose,
       env: {
         ...process.env,
         NO_COLOR: '1',
@@ -536,8 +543,10 @@ export async function runCodeArt(
   let sessionId = req.resume?.sessionId;
   let combinedText = '';
 
+  const unlimitedSteps = isInfiniteCodeArtMaxSteps(policy.codeArtMaxSteps);
+
   try {
-    for (let step = 0; step < policy.codeArtMaxSteps; step += 1) {
+    for (let step = 0; unlimitedSteps || step < policy.codeArtMaxSteps; step += 1) {
       if (state.cancelled) {
         emit({ type: 'done', ok: false, error: 'Abgebrochen' });
         return { ok: false, sessionId, text: combinedText };
@@ -630,6 +639,7 @@ export async function runCodeArt(
           cwd: req.cwd,
           policy,
           dataDir: options.dataDir,
+          expose: req.images,
           runId: req.runId,
           step,
           state,

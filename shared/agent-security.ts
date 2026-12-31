@@ -138,7 +138,7 @@ export interface ExperimentalSettings {
   codeArt?: boolean;
   /** Bevorzugte Runtime für selbst-gecodete Tools. */
   codeArtRuntime?: CodeArtRuntime;
-  /** Max. Tool-Ausführungsrunden pro Anfrage (Standard: 12). */
+  /** Max. Tool-Ausführungsrunden pro Anfrage (Standard: 12; 0 = unbegrenzt). */
   codeArtMaxSteps?: number;
   /** Benannte selbst-gecodete Tools dauerhaft in `.quorum/codeart-tools/` ablegen. */
   codeArtPersistTools?: boolean;
@@ -196,7 +196,22 @@ export interface EffectiveExecutionPolicy {
 export const DEFAULT_DOCKER_IMAGE = 'quorum-agent:latest';
 export const DEFAULT_ACCESS_MODE: AgentAccessMode = 'user-restricted';
 export const DEFAULT_CODEART_MAX_STEPS = 12;
+export const CODEART_MAX_STEPS_INFINITE = 0;
 export const DEFAULT_CODEART_TIMEOUT_MS = 60_000;
+
+export function isInfiniteCodeArtMaxSteps(steps: number): boolean {
+  return steps === CODEART_MAX_STEPS_INFINITE || steps === Number.POSITIVE_INFINITY;
+}
+
+export function normalizeCodeArtMaxSteps(raw: unknown): number {
+  if (raw === CODEART_MAX_STEPS_INFINITE || raw === Number.POSITIVE_INFINITY) {
+    return CODEART_MAX_STEPS_INFINITE;
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return DEFAULT_CODEART_MAX_STEPS;
+  }
+  return Math.max(1, Math.min(30, Math.floor(raw)));
+}
 
 export function isAgentAccessMode(value: unknown): value is AgentAccessMode {
   return typeof value === 'string' && (AGENT_ACCESS_MODE_IDS as readonly string[]).includes(value);
@@ -251,10 +266,7 @@ export function resolveEffectiveExecutionPolicy(
     dockerNetwork: docker?.network === 'none' ? 'none' : 'bridge',
     codeArt,
     codeArtRuntime: exp?.codeArtRuntime ?? 'auto',
-    codeArtMaxSteps:
-      typeof exp?.codeArtMaxSteps === 'number' && Number.isFinite(exp.codeArtMaxSteps)
-        ? Math.max(1, Math.min(30, Math.floor(exp.codeArtMaxSteps)))
-        : DEFAULT_CODEART_MAX_STEPS,
+    codeArtMaxSteps: normalizeCodeArtMaxSteps(exp?.codeArtMaxSteps),
     codeArtPersistTools: exp?.codeArtPersistTools !== false,
     codeArtTimeoutMs:
       typeof exp?.codeArtTimeoutMs === 'number' && Number.isFinite(exp.codeArtTimeoutMs)

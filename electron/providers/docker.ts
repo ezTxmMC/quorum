@@ -1,8 +1,8 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { arch, cpus, freemem, homedir, hostname, loadavg, platform, release, tmpdir, totalmem, uptime } from 'node:os';
-import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   DEFAULT_DOCKER_IMAGE,
   type AgentAccessMode,
@@ -16,6 +16,9 @@ import type { SandboxProvider, SandboxResult } from '../../shared/sandbox.ts';
 import type { ProviderId } from '../../shared/types';
 
 const DOCKER_HOMES_DIR = 'docker-homes';
+const ANTIGRAVITY_CLI_SUBDIR = join('.gemini', 'antigravity-cli');
+const ANTIGRAVITY_PRIMARY_TOKEN = 'antigravity-oauth-token-unified';
+const ANTIGRAVITY_SESSION_MARKER = 'antigravity-oauth-token-unified-session';
 const DOCKER_BUILD_DIR = 'docker';
 const INSTALL_TIMEOUT_MS = 15 * 60_000;
 const BUILD_TIMEOUT_MS = 15 * 60_000;
@@ -799,6 +802,10 @@ export function dockerCommand(argv: string[], options: DockerCommandOptions): Do
   if (hostInfoSnapshotPath) {
     args.push('-e', 'QUORUM_HOST_INFO=/run/quorum-host-info.json', '-e', 'QUORUM_HOST_INFO_DIR=/host-info');
   }
+  if (options.provider === 'antigravity') {
+    // Container haben keinen Host-Keyring: dateibasierte Token-Speicherung immer explizit erzwingen.
+    args.push('-e', 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1');
+  }
   if (options.tty) {
     args.push('-e', 'TERM=xterm-256color', '-e', 'COLORTERM=truecolor');
   }
@@ -882,6 +889,142 @@ function cleanNestedAntigravityEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv
   return env;
 }
 
+function hasNonEmptyFile(filePath: string): boolean {
+  try {
+    const st = statSync(filePath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function fileMtimeMs(filePath: string): number | undefined {
+  try {
+    const st = statSync(filePath);
+    return st.isFile() ? st.mtimeMs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function copyTokenFile(
+  src: string,
+  dst: string,
+  options: { allowEmpty?: boolean; force?: boolean } = {},
+): boolean {
+  if (!existsSync(src)) {
+    return false;
+  }
+  try {
+    const srcStat = statSync(src);
+    if (!srcStat.isFile() || (!options.allowEmpty && srcStat.size === 0)) {
+      return false;
+    }
+    const srcBytes = readFileSync(src);
+    if (existsSync(dst)) {
+      const dstStat = statSync(dst);
+      if (dstStat.isFile() && (options.allowEmpty || dstStat.size > 0)) {
+        // Identischen Inhalt nicht erneut schreiben, damit mtime nicht zwischen Host und Vault ping-pongt.
+        if (readFileSync(dst).equals(srcBytes)) {
+          return false;
+        }
+        if (!options.force && dstStat.mtimeMs >= srcStat.mtimeMs) {
+          return false;
+        }
+      }
+    }
+    const parent = dirname(dst);
+    if (!existsSync(parent)) {
+      mkdirSync(parent, { recursive: true });
+    }
+    copyFileSync(src, dst);
+    chmodSync(dst, 0o600);
+    utimesSync(dst, srcStat.atimeMs / 1000, srcStat.mtimeMs / 1000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function mirrorAntigravityTokenPair(srcDir: string, dstDir: string, force = false): void {
+  copyTokenFile(join(srcDir, ANTIGRAVITY_PRIMARY_TOKEN), join(dstDir, ANTIGRAVITY_PRIMARY_TOKEN), { force });
+  copyTokenFile(join(srcDir, ANTIGRAVITY_SESSION_MARKER), join(dstDir, ANTIGRAVITY_SESSION_MARKER), {
+    allowEmpty: true,
+    force,
+  });
+}
+
+/** Prüft, ob im Host-Home ein dateibasiertes Antigravity-OAuth-Token vorliegt. */
+export function hasAntigravityFileToken(userHome = real(homedir())): boolean {
+  return hasNonEmptyFile(join(userHome, ANTIGRAVITY_CLI_SUBDIR, ANTIGRAVITY_PRIMARY_TOKEN));
+}
+
+/**
+ * Hält das dateibasierte Antigravity-Token zwischen Host-Home und Quorums isoliertem Docker-Vault synchron.
+ * Hintergrund: Host-Aufrufe von `agy` mit aktivem OS-Keyring löschen bei einem Keyring-Token-Refresh
+ * die Fallback-Datei `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`. Der Vault unter
+ * `<dataDir>/docker-homes/antigravity/.gemini/antigravity-cli/` schützt die Docker-Auth dauerhaft
+ * und macht einen einzigen Docker-Login in allen 4 Zugriffsmodi nutzbar.
+ */
+export function syncAntigravityDockerToken(
+  accessMode: AgentAccessMode,
+  dataDir: string,
+  direction: 'before' | 'after',
+  userHome = real(homedir()),
+): void {
+  const vaultDir = join(dockerHomePathReadonly(dataDir, 'antigravity'), ANTIGRAVITY_CLI_SUBDIR);
+  const hostDir = join(userHome, ANTIGRAVITY_CLI_SUBDIR);
+  const vaultPrimary = join(vaultDir, ANTIGRAVITY_PRIMARY_TOKEN);
+  const hostPrimary = join(hostDir, ANTIGRAVITY_PRIMARY_TOKEN);
+
+  const hasHost = hasNonEmptyFile(hostPrimary);
+  const hasVault = hasNonEmptyFile(vaultPrimary);
+
+  if (isStrictDockerMode(accessMode)) {
+    if (direction !== 'before' || !hasHost) {
+      return;
+    }
+    const hostMtime = fileMtimeMs(hostPrimary);
+    const vaultMtime = hasVault ? fileMtimeMs(vaultPrimary) : undefined;
+    if (!hasVault || (hostMtime !== undefined && vaultMtime !== undefined && hostMtime > vaultMtime)) {
+      mirrorAntigravityTokenPair(hostDir, vaultDir);
+    }
+    return;
+  }
+
+  if (direction === 'after') {
+    if (hasHost) {
+      // Nach einem Docker-Lauf ist die Host-Datei die aktive Instanz; bei Byte-Änderung auch bei gleicher mtime spiegeln.
+      mirrorAntigravityTokenPair(hostDir, vaultDir, true);
+    }
+    return;
+  }
+
+  if (!hasHost && hasVault) {
+    mirrorAntigravityTokenPair(vaultDir, hostDir);
+    return;
+  }
+  if (hasHost && !hasVault) {
+    mirrorAntigravityTokenPair(hostDir, vaultDir);
+    return;
+  }
+  if (!hasHost || !hasVault) {
+    return;
+  }
+
+  const hostMtime = fileMtimeMs(hostPrimary);
+  const vaultMtime = fileMtimeMs(vaultPrimary);
+  if (hostMtime === undefined && vaultMtime !== undefined) {
+    mirrorAntigravityTokenPair(vaultDir, hostDir);
+    return;
+  }
+  if (hostMtime !== undefined && (vaultMtime === undefined || hostMtime >= vaultMtime)) {
+    mirrorAntigravityTokenPair(hostDir, vaultDir);
+    return;
+  }
+  mirrorAntigravityTokenPair(vaultDir, hostDir);
+}
+
 /**
  * Prüft ohne Container-Start, ob für einen Anbieter dateibasierte (oder Env-)Credentials vorliegen,
  * die im aktiven Docker-Zugriffsmodus tatsächlich gelesen werden können.
@@ -901,6 +1044,7 @@ export async function dockerProviderAuthStatus(
     : real(homedir());
 
   if (provider === 'antigravity') {
+    syncAntigravityDockerToken(options.accessMode, options.dataDir, 'before');
     const hostBin = options.hostBin && existsSync(options.hostBin) ? options.hostBin : undefined;
     if (!hostBin) {
       return {
@@ -923,6 +1067,7 @@ export async function dockerProviderAuthStatus(
       });
     });
     if (result.ok) {
+      syncAntigravityDockerToken(options.accessMode, options.dataDir, 'after');
       return {
         provider,
         authenticated: true,

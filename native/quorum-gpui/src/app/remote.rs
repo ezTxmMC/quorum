@@ -12,7 +12,7 @@ use crate::state::{
     store::{ToastTone, now_ms},
 };
 use crate::views::remote::{RemoteAuthMode, RemoteConnMode};
-use gpui::Context;
+use gpui::{Context, Focusable, Window};
 use quorum_core::goal::{GoalCommand, parse_goal_slash_args};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -43,6 +43,11 @@ impl QuorumApp {
             RemoteClientEvent::Status(status) => {
                 if matches!(status, RemoteClientStatus::Disconnected) {
                     self.remote_ui.client_state = None;
+                    self.remote_ui.clear_popovers();
+                    self.remote_ui.options_open = false;
+                    self.remote_ui.rename_session_id = None;
+                    self.remote_ui.follow_bottom = true;
+                    self.remote_ui.scrolled_up = false;
                 }
                 self.remote_ui.client_status = status;
             }
@@ -63,6 +68,8 @@ impl QuorumApp {
                         .or_else(|| state["sessions"][0]["id"].as_str().map(ToOwned::to_owned));
                     if let Some(id) = fallback {
                         self.remote_ui.client_session_id = Some(id.clone());
+                        self.remote_ui.follow_bottom = true;
+                        self.remote_ui.scrolled_up = false;
                         if server_selected.as_deref() != Some(id.as_str()) {
                             self.remote_client.send_select_session(&id);
                         }
@@ -88,9 +95,14 @@ impl QuorumApp {
                     })
                     .and_then(|s| s["running"].as_bool())
                     .unwrap_or(false);
-                if next_count != self.remote_ui.last_msg_count || any_running {
+                if self.remote_ui.follow_bottom
+                    && (next_count != self.remote_ui.last_msg_count || any_running)
+                {
                     self.remote_ui.last_msg_count = next_count;
+                    crate::ui::motion::cancel_smooth_scroll("rc-messages-scroll");
                     self.remote_ui.messages_scroll.scroll_to_bottom();
+                } else if next_count != self.remote_ui.last_msg_count {
+                    self.remote_ui.last_msg_count = next_count;
                 }
                 self.remote_ui.client_state = Some(state);
             }
@@ -618,16 +630,72 @@ impl QuorumApp {
         self.remote_ui.client_status = RemoteClientStatus::Disconnected;
         self.remote_ui.client_state = None;
         self.remote_ui.client_session_id = None;
+        self.remote_ui.clear_popovers();
+        self.remote_ui.options_open = false;
+        self.remote_ui.rename_session_id = None;
+        self.remote_ui.follow_bottom = true;
+        self.remote_ui.scrolled_up = false;
         cx.notify();
     }
 
+    pub fn select_remote_session(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        self.remote_ui.client_session_id = Some(session_id.to_owned());
+        self.remote_ui.rename_session_id = None;
+        self.remote_ui.clear_popovers();
+        self.remote_ui.follow_bottom = true;
+        self.remote_ui.scrolled_up = false;
+        self.remote_ui.last_msg_count = 0;
+        self.remote_client.send_select_session(session_id);
+        self.sync_remote_inputs_from_active(cx);
+        cx.notify();
+    }
+
+    pub fn sync_remote_inputs_from_active(&mut self, cx: &mut Context<Self>) {
+        let active_sess = self.remote_ui.client_state.as_ref().and_then(|st| {
+            let sid = self.remote_ui.client_session_id.as_deref()?;
+            st["sessions"]
+                .as_array()?
+                .iter()
+                .find(|s| s["id"].as_str() == Some(sid))
+                .cloned()
+        });
+        let Some(sess) = active_sess else {
+            return;
+        };
+        let cwd = sess["cwd"].as_str().unwrap_or_default().to_owned();
+        let sys_prompt = sess["systemPrompt"].as_str().unwrap_or_default().to_owned();
+        let prov = sess["provider"].as_str().unwrap_or("claude");
+        let prov_name = crate::state::catalog::provider_meta(prov).name;
+        self.remote_ui
+            .cwd_input
+            .update(cx, |input, cx| input.set_text(cwd, cx));
+        self.remote_ui
+            .system_prompt_input
+            .update(cx, |input, cx| input.set_text(sys_prompt, cx));
+        self.remote_chat_input.update(cx, |input, cx| {
+            input.set_placeholder(format!("Nachricht an {prov_name} …"));
+            cx.notify();
+        });
+    }
+
     pub fn send_remote_new_session(&mut self) {
-        self.remote_client.send_command(json!({
-            "type": "new_session",
-        }));
+        self.send_remote_new_session_in(None);
+    }
+
+    pub fn send_remote_new_session_in(&mut self, cwd: Option<&str>) {
+        let mut cmd = serde_json::Map::new();
+        cmd.insert("type".to_owned(), Value::String("new_session".to_owned()));
+        if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.insert("cwd".to_owned(), Value::String(dir.to_owned()));
+        }
+        self.remote_client.send_command(Value::Object(cmd));
     }
 
     pub fn send_remote_chat_prompt(&mut self, cx: &mut Context<Self>) {
+        self.send_remote_chat_prompt_with_mode(false, cx);
+    }
+
+    pub fn send_remote_chat_prompt_with_mode(&mut self, force_queue: bool, cx: &mut Context<Self>) {
         let text = self.remote_chat_input.read(cx).text().trim().to_owned();
         let Some(sid) = self.remote_ui.client_session_id.clone() else {
             return;
@@ -635,22 +703,183 @@ impl QuorumApp {
         if text.is_empty() {
             return;
         }
-        let is_running = self
+        self.remote_chat_input.update(cx, |i, cx| i.clear(cx));
+        self.remote_ui.composer_has_text = false;
+        self.remote_ui.composer_char_count = 0;
+        self.remote_ui.follow_bottom = true;
+        self.remote_ui.scrolled_up = false;
+
+        if self.remote_ui.goal_mode_armed {
+            let verify_raw = self
+                .remote_ui
+                .goal_verify_input
+                .read(cx)
+                .text()
+                .trim()
+                .to_owned();
+            let verify_cmd = (!verify_raw.is_empty()).then_some(verify_raw);
+            let max_iter = self.remote_ui.goal_max_iterations;
+            self.remote_ui.goal_mode_armed = false;
+            self.remote_ui.goal_popover_open = false;
+            self.send_remote_start_goal(&sid, &text, max_iter, verify_cmd.as_deref());
+            cx.notify();
+            return;
+        }
+
+        let (is_running, supports_direct) = self
             .remote_ui
             .client_state
             .as_ref()
-            .and_then(|st| st["sessions"].as_array())
-            .and_then(|arr| arr.iter().find(|s| s["id"].as_str() == Some(sid.as_str())))
-            .and_then(|s| s["running"].as_bool())
-            .unwrap_or(false);
-        let send_mode = if is_running { "queue" } else { "direct" };
-        self.remote_chat_input.update(cx, |i, cx| i.clear(cx));
+            .and_then(|st| {
+                let sess = st["sessions"]
+                    .as_array()?
+                    .iter()
+                    .find(|s| s["id"].as_str() == Some(sid.as_str()))?;
+                let running = sess["running"].as_bool().unwrap_or(false);
+                let prov = sess["provider"].as_str().unwrap_or("claude");
+                let direct = st["providers"]
+                    .as_array()
+                    .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(prov)))
+                    .and_then(|p| p["supportsDirect"].as_bool())
+                    .unwrap_or_else(|| crate::state::catalog::provider_meta(prov).supports_direct);
+                Some((running, direct))
+            })
+            .unwrap_or((false, false));
+
+        let send_mode = if is_running && (force_queue || !supports_direct) {
+            "queue"
+        } else {
+            "direct"
+        };
         self.remote_client.send_command(json!({
             "type": "send_message",
             "sessionId": sid,
             "text": text,
             "mode": send_mode,
         }));
+        cx.notify();
+    }
+
+    pub fn send_remote_start_goal(
+        &mut self,
+        session_id: &str,
+        objective: &str,
+        max_iterations: u32,
+        verify_cmd: Option<&str>,
+    ) {
+        let mut cmd = serde_json::Map::new();
+        cmd.insert("type".to_owned(), Value::String("start_goal".to_owned()));
+        cmd.insert("sessionId".to_owned(), Value::String(session_id.to_owned()));
+        cmd.insert("objective".to_owned(), Value::String(objective.to_owned()));
+        cmd.insert("maxIterations".to_owned(), json!(max_iterations));
+        if let Some(verify) = verify_cmd.map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.insert("verifyCmd".to_owned(), Value::String(verify.to_owned()));
+        }
+        self.remote_client.send_command(Value::Object(cmd));
+    }
+
+    pub fn start_remote_rename(
+        &mut self,
+        session_id: &str,
+        current_title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_ui.rename_session_id = Some(session_id.to_owned());
+        let title_owned = current_title.to_owned();
+        self.remote_ui.rename_input.update(cx, |input, cx| {
+            input.set_text(title_owned, cx);
+            input.select_all(cx);
+        });
+        let focus = self.remote_ui.rename_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub fn commit_remote_rename(
+        &mut self,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sid) = self.remote_ui.rename_session_id.take() else {
+            return;
+        };
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            self.remote_client.send_command(json!({
+                "type": "rename_session",
+                "sessionId": sid,
+                "title": trimmed,
+            }));
+        }
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    pub fn cancel_remote_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_ui.rename_session_id.take().is_none() {
+            return;
+        }
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_remote_group_collapse(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.remote_ui.collapsed_groups.remove(key) {
+            self.remote_ui.collapsed_groups.insert(key.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_remote_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = !self.remote_ui.model_picker_open;
+        self.clear_composer_popover_flags();
+        if !next {
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
+        let active_provider = self
+            .remote_ui
+            .client_state
+            .as_ref()
+            .and_then(|st| {
+                let sid = self.remote_ui.client_session_id.as_deref()?;
+                st["sessions"]
+                    .as_array()?
+                    .iter()
+                    .find(|s| s["id"].as_str() == Some(sid))?["provider"]
+                    .as_str()
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| "claude".to_owned());
+        self.remote_ui.model_picker_provider = active_provider;
+        self.remote_ui
+            .model_picker_search
+            .update(cx, |input, cx| input.clear(cx));
+        self.remote_ui.model_picker_open = true;
+        let focus = self.remote_ui.model_picker_search.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_remote_options(&mut self, cx: &mut Context<Self>) {
+        self.clear_composer_popover_flags();
+        self.remote_ui.options_open = !self.remote_ui.options_open;
+        if self.remote_ui.options_open {
+            self.sync_remote_inputs_from_active(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn open_remote_cwd_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_composer_popover_flags();
+        self.remote_ui.options_open = true;
+        self.sync_remote_inputs_from_active(cx);
+        let focus = self.remote_ui.cwd_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     pub fn send_remote_stop(&mut self, session_id: &str) {
@@ -849,12 +1078,40 @@ impl QuorumApp {
     }
 
     pub fn send_remote_set_model(&mut self, session_id: &str, provider: &str, model: &str) {
+        self.send_remote_set_model_full(session_id, provider, model, None);
+    }
+
+    pub fn send_remote_set_model_full(
+        &mut self,
+        session_id: &str,
+        provider: &str,
+        model: &str,
+        image_gen: Option<&str>,
+    ) {
+        let mut cmd = serde_json::Map::new();
+        cmd.insert("type".to_owned(), Value::String("set_model".to_owned()));
+        cmd.insert("sessionId".to_owned(), Value::String(session_id.to_owned()));
+        cmd.insert("provider".to_owned(), Value::String(provider.to_owned()));
+        cmd.insert("model".to_owned(), Value::String(model.to_owned()));
+        if let Some(eng) = image_gen.map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.insert("imageGen".to_owned(), Value::String(eng.to_owned()));
+        }
+        self.remote_client.send_command(Value::Object(cmd));
+    }
+
+    pub fn send_remote_set_chat_system_prompt(
+        &mut self,
+        session_id: &str,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = prompt.trim();
         self.remote_client.send_command(json!({
-            "type": "set_model",
+            "type": "set_chat_system_prompt",
             "sessionId": session_id,
-            "provider": provider,
-            "model": model,
+            "prompt": if trimmed.is_empty() { Value::Null } else { Value::String(trimmed.to_owned()) },
         }));
+        self.set_toast_tone("System-Prompt auf Host aktualisiert.", ToastTone::Ok, cx);
     }
 
     pub fn send_remote_set_effort(&mut self, session_id: &str, effort: &str) {
@@ -907,7 +1164,6 @@ impl QuorumApp {
             "sessionId": session_id,
             "cwd": trimmed,
         }));
-        self.remote_ui.cwd_editing = false;
         self.set_toast_tone("Arbeitsordner auf Host aktualisiert.", ToastTone::Ok, cx);
     }
 

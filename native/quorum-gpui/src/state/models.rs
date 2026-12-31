@@ -938,6 +938,8 @@ pub struct Message {
     pub created_at: u64,
     #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<MessageNotice>,
     #[serde(default)]
     pub usage: Option<MessageUsage>,
     #[serde(default)]
@@ -952,6 +954,15 @@ pub struct Message {
     pub files: Vec<MessageFile>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageNotice {
+    #[serde(default)]
+    pub level: String,
+    #[serde(default)]
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1428,4 +1439,22 @@ pub struct QueuedMessage {
     pub images: Vec<String>,
     pub attachments: Vec<InlineAttachment>,
     pub files: Vec<MessageFile>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ExperimentalSettings;
+
+    #[test]
+    fn preserves_infinite_codeart_max_steps_zero() {
+        let parsed: ExperimentalSettings =
+            serde_json::from_str(r#"{"codeArt":true,"codeArtMaxSteps":0}"#).unwrap();
+        assert_eq!(parsed.code_art_max_steps, Some(0));
+
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(serialized["codeArtMaxSteps"], serde_json::json!(0));
+
+        let omitted: ExperimentalSettings = serde_json::from_str(r#"{"codeArt":true}"#).unwrap();
+        assert_eq!(omitted.code_art_max_steps, None);
+    }
 }

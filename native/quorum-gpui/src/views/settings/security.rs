@@ -5,7 +5,7 @@ use crate::state::catalog::provider_meta;
 use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
 use crate::ui::motion::spinning_icon;
-use crate::ui::primitives::{badge, btn, btn_primary, h_divider, section_card};
+use crate::ui::primitives::{badge, btn, btn_primary, h_divider, section_card, simple_tooltip};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 struct AccessModeDef {
@@ -63,6 +63,15 @@ const ACCESS_MODES: &[AccessModeDef] = &[
 ];
 
 const DOCKER_PROVIDERS: &[&str] = &["claude", "codex", "antigravity", "kimi", "opencode", "acp"];
+const CODEART_MAX_STEPS_DEFAULT: u64 = 12;
+const CODEART_MAX_STEPS_INFINITE: u64 = 0;
+const CODEART_MAX_STEPS_CHOICES: &[(u64, &str)] = &[
+    (4, "4"),
+    (8, "8"),
+    (12, "12"),
+    (20, "20"),
+    (CODEART_MAX_STEPS_INFINITE, "∞"),
+];
 
 pub(super) fn render_security_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
     let theme = &app.theme;
@@ -103,7 +112,7 @@ pub(super) fn render_security_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
 
     let codeart_on = exp.code_art.unwrap_or(false);
     let codeart_runtime = exp.code_art_runtime.as_deref().unwrap_or("auto");
-    let codeart_max_steps = exp.code_art_max_steps.unwrap_or(12);
+    let codeart_max_steps = exp.code_art_max_steps.unwrap_or(CODEART_MAX_STEPS_DEFAULT);
     let codeart_persist = exp.code_art_persist_tools.unwrap_or(true);
 
     let status_badge_label = if daemon_running && image_ready {
@@ -771,43 +780,56 @@ pub(super) fn render_security_tab(app: &QuorumApp, cx: &mut Context<QuorumApp>) 
                                 div()
                                     .text_size(em(12.0))
                                     .text_color(theme.muted)
-                                    .child("Max. automatische CodeArt-Runden"),
+                                    .child(tr(lang, "Max. automatische CodeArt-Runden")),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .gap(em(5.0))
-                                    .children([4_u64, 8, 12, 20].into_iter().map(|steps| {
-                                        let active = codeart_max_steps == steps;
-                                        btn(theme)
-                                            .id(SharedString::from(format!(
-                                                "sec-ca-steps-{steps}"
-                                            )))
-                                            .px(em(8.0))
-                                            .py(em(3.5))
-                                            .text_size(em(11.5))
-                                            .bg(if active {
-                                                theme.accent_soft
-                                            } else {
-                                                theme.surface
-                                            })
-                                            .border_color(if active {
-                                                theme.accent
-                                            } else {
-                                                theme.border
-                                            })
-                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                                this.store
-                                                    .data
-                                                    .settings
-                                                    .experimental
-                                                    .code_art_max_steps = Some(steps);
-                                                this.store.mark_settings_dirty();
-                                                this.sync_settings_to_backend(cx);
-                                                cx.notify();
-                                            }))
-                                            .child(SharedString::from(format!("{steps}")))
-                                    })),
+                                    .children(CODEART_MAX_STEPS_CHOICES.iter().map(
+                                        |&(steps, label)| {
+                                            let active = codeart_max_steps == steps;
+                                            let is_infinite = steps == CODEART_MAX_STEPS_INFINITE;
+                                            btn(theme)
+                                                .id(SharedString::from(format!(
+                                                    "sec-ca-steps-{steps}"
+                                                )))
+                                                .px(em(8.0))
+                                                .py(em(3.5))
+                                                .text_size(em(11.5))
+                                                .bg(if active {
+                                                    theme.accent_soft
+                                                } else {
+                                                    theme.surface
+                                                })
+                                                .border_color(if active {
+                                                    theme.accent
+                                                } else {
+                                                    theme.border
+                                                })
+                                                .when(is_infinite, |button| {
+                                                    button.tooltip(simple_tooltip(
+                                                        *theme,
+                                                        tr(
+                                                            lang,
+                                                            "Unbegrenzt (läuft bis zur finalen Antwort oder Abbruch)",
+                                                        ),
+                                                        None,
+                                                    ))
+                                                })
+                                                .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                    this.store
+                                                        .data
+                                                        .settings
+                                                        .experimental
+                                                        .code_art_max_steps = Some(steps);
+                                                    this.store.mark_settings_dirty();
+                                                    this.sync_settings_to_backend(cx);
+                                                    cx.notify();
+                                                }))
+                                                .child(label)
+                                        },
+                                    )),
                             ),
                     )
                     .child(inline_toggle(

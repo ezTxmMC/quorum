@@ -10,8 +10,9 @@ use crate::state::context::{
 use crate::state::conversation::{ConversationSession, ConversationStatus, default_participants};
 use crate::state::models::{
     Block, ChatSession, CliUsage, FsEntry, ImportEntry, InlineAttachment, Message, MessageFile,
-    MessageUsage, ModeSetting, PersistedData, ProviderOptions, ProviderStatus, QueuedMessage,
-    RemoteHostStatus, SharedSession, ShellInfo, ThreeDProjectInfo, UsageReport, WorkflowDef,
+    MessageNotice, MessageUsage, ModeSetting, PersistedData, ProviderOptions, ProviderStatus,
+    QueuedMessage, RemoteHostStatus, SharedSession, ShellInfo, ThreeDProjectInfo, UsageReport,
+    WorkflowDef,
 };
 use crate::ui::ansi::AnsiTerminalBuffer;
 use serde_json::{Value, json};
@@ -2004,18 +2005,25 @@ impl AppStore {
                     && !text.trim().is_empty()
                 {
                     let level = event["level"].as_str().unwrap_or("info");
-                    let line = if level == "error" {
-                        text.to_owned()
-                    } else {
-                        format!("⚠ {text}")
-                    };
-                    match &mut message.error {
-                        Some(existing) if !existing.contains(&line) => {
-                            existing.push('\n');
-                            existing.push_str(&line);
+                    let trimmed = text.trim();
+                    if level == "error" {
+                        match &mut message.error {
+                            Some(existing) if !existing.contains(trimmed) => {
+                                existing.push('\n');
+                                existing.push_str(trimmed);
+                            }
+                            None => message.error = Some(trimmed.to_owned()),
+                            _ => {}
                         }
-                        None => message.error = Some(line),
-                        _ => {}
+                    } else if !message
+                        .notices
+                        .iter()
+                        .any(|n| n.level == level && n.text == trimmed)
+                    {
+                        message.notices.push(MessageNotice {
+                            level: level.to_owned(),
+                            text: trimmed.to_owned(),
+                        });
                     }
                 }
             }
@@ -2486,7 +2494,9 @@ fn project_remote_message(msg: &Message) -> Value {
         "blocks": blocks,
         "createdAt": msg.created_at,
         "error": msg.error,
+        "notices": msg.notices,
         "usage": msg.usage,
+        "handoff": msg.handoff,
         "compaction": msg.compaction,
     })
 }
@@ -3450,5 +3460,50 @@ mod tests {
                 .unwrap()
                 .contains("[gekürzt für Remote]")
         );
+    }
+
+    #[test]
+    fn routes_info_and_warn_notices_outside_message_error() {
+        let mut store = AppStore::new();
+        let sid = store.create_session(None, Some("antigravity".to_owned()));
+        let send = store.prepare_send(&sid, "hi".to_owned(), &[]);
+        let (run, _) = store.begin_send(&sid, send).expect("begin_send");
+
+        store.apply_run_event(
+            &run.run_id,
+            &json!({ "type": "notice", "level": "info", "text": "Experimental CodeArt aktiv" }),
+        );
+        store.apply_run_event(
+            &run.run_id,
+            &json!({ "type": "notice", "level": "info", "text": "Experimental CodeArt aktiv" }),
+        );
+        store.apply_run_event(
+            &run.run_id,
+            &json!({ "type": "notice", "level": "warn", "text": "Rundenlimit erreicht" }),
+        );
+        {
+            let sess = store.data.sessions.iter().find(|s| s.id == sid).unwrap();
+            let msg = sess
+                .messages
+                .iter()
+                .find(|m| m.id == run.message_id)
+                .unwrap();
+            assert_eq!(msg.error, None);
+            assert_eq!(msg.notices.len(), 2);
+            assert_eq!(msg.notices[0].level, "info");
+            assert_eq!(msg.notices[1].level, "warn");
+        }
+
+        store.apply_run_event(
+            &run.run_id,
+            &json!({ "type": "notice", "level": "error", "text": "Auth fehlgeschlagen" }),
+        );
+        let sess = store.data.sessions.iter().find(|s| s.id == sid).unwrap();
+        let msg = sess
+            .messages
+            .iter()
+            .find(|m| m.id == run.message_id)
+            .unwrap();
+        assert_eq!(msg.error.as_deref(), Some("Auth fehlgeschlagen"));
     }
 }

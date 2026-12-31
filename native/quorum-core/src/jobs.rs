@@ -594,7 +594,32 @@ fn apply(message: &mut Value, event: &Value) -> io::Result<()> {
                 }
             }
         }
-        "notice" => message["error"] = event["text"].clone(),
+        "notice" => {
+            let text = event["text"].as_str().map_or("", str::trim);
+            if text.is_empty() {
+                return Ok(());
+            }
+            let level = event["level"].as_str().unwrap_or("info");
+            if level == "error" {
+                let existing = message["error"].as_str().unwrap_or("");
+                if existing.is_empty() {
+                    message["error"] = json!(text);
+                } else if !existing.contains(text) {
+                    message["error"] = json!(format!("{existing}\n{text}"));
+                }
+                return Ok(());
+            }
+            if !message["notices"].is_array() {
+                message["notices"] = json!([]);
+            }
+            if let Some(notices) = message["notices"].as_array_mut()
+                && !notices
+                    .iter()
+                    .any(|item| item["level"] == level && item["text"] == text)
+            {
+                notices.push(json!({"level": level, "text": text}));
+            }
+        }
         "done" => {
             message["workerDone"] = json!(true);
             if event["ok"] == false && event["error"].is_string() {
@@ -633,4 +658,44 @@ pub(crate) fn identifier() -> String {
             .unwrap_or_default()
             .as_nanos()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply;
+    use serde_json::json;
+
+    #[test]
+    fn routes_info_and_warn_notices_to_notices_array_without_setting_error() {
+        let mut message = json!({ "id": "m1", "role": "assistant", "blocks": [] });
+
+        apply(
+            &mut message,
+            &json!({ "type": "notice", "level": "info", "text": "Experimental CodeArt aktiv" }),
+        )
+        .expect("apply info");
+        apply(
+            &mut message,
+            &json!({ "type": "notice", "level": "info", "text": "Experimental CodeArt aktiv" }),
+        )
+        .expect("dedupe info");
+        apply(
+            &mut message,
+            &json!({ "type": "notice", "level": "warn", "text": "Rundenlimit erreicht" }),
+        )
+        .expect("apply warn");
+
+        assert!(message.get("error").is_none());
+        let notices = message["notices"].as_array().expect("notices array");
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[0]["level"], "info");
+        assert_eq!(notices[1]["level"], "warn");
+
+        apply(
+            &mut message,
+            &json!({ "type": "notice", "level": "error", "text": "Auth fehlgeschlagen" }),
+        )
+        .expect("apply error");
+        assert_eq!(message["error"], "Auth fehlgeschlagen");
+    }
 }

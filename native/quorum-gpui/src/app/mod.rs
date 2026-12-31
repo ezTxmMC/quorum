@@ -45,7 +45,7 @@ use crate::views::{
     conversation::render_conversation_view,
     fallback_dialog::render_fallback_dialog,
     models::{ModelsUiState, render_models_view},
-    remote::{RemoteSubTab, RemoteUiState, render_pair_banner, render_remote_view},
+    remote::{RemoteSubTab, RemoteUiInputs, RemoteUiState, render_pair_banner, render_remote_view},
     settings::render_settings_modal,
     threed::{ThreeDState, render_threed_view},
     tools::render_tools_view,
@@ -811,11 +811,39 @@ impl QuorumApp {
             cx.new(|cx| TextInput::new(cx, theme, "Host-Passwort").password(true));
         let remote_chat_input = cx.new(|cx| {
             let weak_r = weak.clone();
-            TextInput::new(cx, theme, "Remote-Nachricht schreiben …").on_submit(
-                move |_t, _w, cx| {
+            let weak_rc = weak.clone();
+            let weak_rk = weak.clone();
+            TextInput::new(cx, theme, "Nachricht senden …")
+                .multiline(true)
+                .borderless(true)
+                .font_size(em(theme.chat_font_size))
+                .min_height(em(44.0))
+                .on_change(move |text, _w, cx| {
+                    let trimmed = text.trim();
+                    let has_text = !trimmed.is_empty();
+                    let char_count = trimmed.chars().count();
+                    let _ = weak_rc.update(cx, |app, cx| {
+                        app.remote_ui.composer_has_text = has_text;
+                        app.remote_ui.composer_char_count = char_count;
+                        cx.notify();
+                    });
+                })
+                .on_submit(move |_t, _w, cx| {
                     let _ = weak_r.update(cx, |app, cx| app.send_remote_chat_prompt(cx));
-                },
-            )
+                })
+                .on_key_intercept(move |ev, _val, _cur, _win, cx| {
+                    if ev.keystroke.key.eq_ignore_ascii_case("enter")
+                        && ev.keystroke.modifiers.alt
+                        && !ev.keystroke.modifiers.control
+                        && !ev.keystroke.modifiers.platform
+                    {
+                        let _ = weak_rk.update(cx, |app, cx| {
+                            app.send_remote_chat_prompt_with_mode(true, cx);
+                        });
+                        return true;
+                    }
+                    false
+                })
         });
         let host_port_input = cx.new(|cx| {
             let mut input = TextInput::new(cx, theme, "3847");
@@ -840,17 +868,18 @@ impl QuorumApp {
                     let _ = weak_pw.update(cx, |app, cx| app.save_remote_password(cx));
                 })
         });
-        let remote_ui = RemoteUiState::new(
-            cx.new(|cx| {
+        let remote_ui = RemoteUiState::new(RemoteUiInputs {
+            sidebar_search: cx.new(|cx| {
                 let weak_rs = weak.clone();
-                TextInput::new(cx, theme, "Remote-Chats suchen …")
-                    .font_size(em(12.0))
-                    .min_height(em(24.0))
+                TextInput::new(cx, theme, "Suchen …")
+                    .borderless(true)
+                    .font_size(em(12.5))
+                    .min_height(em(20.0))
                     .on_change(move |_t, _w, cx| {
                         let _ = weak_rs.update(cx, |_app, cx| cx.notify());
                     })
             }),
-            cx.new(|cx| {
+            cwd_input: cx.new(|cx| {
                 let weak_rcwd = weak.clone();
                 TextInput::new(cx, theme, "/pfad/auf/host").on_submit(move |text, _w, cx| {
                     let owned = text.to_owned();
@@ -861,7 +890,60 @@ impl QuorumApp {
                     });
                 })
             }),
-        );
+            model_picker_search: cx.new(|cx| {
+                let weak_mp = weak.clone();
+                let weak_mp_esc = weak.clone();
+                TextInput::new(cx, theme, "Modelle suchen …")
+                    .borderless(true)
+                    .font_size(em(12.5))
+                    .min_height(em(20.0))
+                    .on_change(move |_t, _w, cx| {
+                        let _ = weak_mp.update(cx, |_app, cx| cx.notify());
+                    })
+                    .on_key_intercept(move |ev, _val, _cur, win, cx| {
+                        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                            let _ = weak_mp_esc.update(cx, |app, cx| {
+                                app.close_composer_popovers(cx);
+                                app.focus_composer(win, cx);
+                            });
+                            return true;
+                        }
+                        false
+                    })
+            }),
+            goal_verify_input: cx
+                .new(|cx| TextInput::new(cx, theme, "Optional: z. B. npm test && cargo test")),
+            system_prompt_input: cx.new(|cx| {
+                TextInput::new(
+                    cx,
+                    theme,
+                    "Zusätzlicher System-Prompt nur für diesen Remote-Chat …",
+                )
+                .multiline(true)
+                .min_height(em(72.0))
+            }),
+            rename_input: cx.new(|cx| {
+                let weak_sub = weak.clone();
+                let weak_esc = weak.clone();
+                TextInput::new(cx, theme, "Chat-Titel …")
+                    .borderless(true)
+                    .font_size(em(12.5))
+                    .min_height(em(20.0))
+                    .on_submit(move |text, win, cx| {
+                        let title = text.to_owned();
+                        let _ = weak_sub
+                            .update(cx, |app, cx| app.commit_remote_rename(&title, win, cx));
+                    })
+                    .on_key_intercept(move |ev, _val, _cur, win, cx| {
+                        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                            let _ =
+                                weak_esc.update(cx, |app, cx| app.cancel_remote_rename(win, cx));
+                            return true;
+                        }
+                        false
+                    })
+            }),
+        });
 
         let wf_input = cx.new(|cx| TextInput::new(cx, theme, "Eingabetext für Workflow-Start …"));
         let wf_node_label_input = cx.new(|cx| {
@@ -1986,6 +2068,9 @@ impl QuorumApp {
         if self.store.route == Route::Chat {
             let focus = self.composer.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
+        } else if self.store.route == Route::Remote && self.remote_ui.is_connected_client() {
+            let focus = self.remote_chat_input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
         }
     }
 
@@ -2132,6 +2217,10 @@ impl QuorumApp {
             &self.remote_chat_input,
             &self.remote_ui.sidebar_search,
             &self.remote_ui.cwd_input,
+            &self.remote_ui.model_picker_search,
+            &self.remote_ui.goal_verify_input,
+            &self.remote_ui.system_prompt_input,
+            &self.remote_ui.rename_input,
             &self.host_port_input,
             &self.host_relay_url_input,
             &self.host_relay_code_input,
@@ -2180,6 +2269,10 @@ impl QuorumApp {
             input.set_font_size(em(theme.chat_font_size));
             cx.notify();
         });
+        self.remote_chat_input.update(cx, |input, cx| {
+            input.set_font_size(em(theme.chat_font_size));
+            cx.notify();
+        });
     }
 
     fn handle_global_keys(
@@ -2222,7 +2315,11 @@ impl QuorumApp {
                 }
             }
             "n" if plain_primary => {
-                self.new_chat(None, None, cx);
+                if self.store.route == Route::Remote && self.remote_ui.is_connected_client() {
+                    self.send_remote_new_session();
+                } else {
+                    self.new_chat(None, None, cx);
+                }
                 self.focus_composer(window, cx);
             }
             "t" if plain_primary => {
@@ -2262,6 +2359,14 @@ impl QuorumApp {
                         self.toggle_sidebar(cx);
                     }
                     self.start_chat_rename(&sid, window, cx);
+                } else if self.store.route == Route::Remote
+                    && self.remote_ui.is_connected_client()
+                    && let Some(info) = crate::views::remote::active_remote_session_header(self)
+                {
+                    if !self.sidebar_open {
+                        self.toggle_sidebar(cx);
+                    }
+                    self.start_remote_rename(&info.session_id, &info.title, window, cx);
                 }
             }
             "tab" if primary && !mods.alt => {
@@ -2278,6 +2383,9 @@ impl QuorumApp {
             "m" if plain_primary => {
                 if matches!(self.store.route, Route::Chat | Route::ThreeD) {
                     self.open_model_picker(window, cx);
+                } else if self.store.route == Route::Remote && self.remote_ui.is_connected_client()
+                {
+                    self.toggle_remote_model_picker(window, cx);
                 }
             }
             "l" if plain_primary => {
@@ -2289,7 +2397,12 @@ impl QuorumApp {
                 if !self.sidebar_open {
                     self.toggle_sidebar(cx);
                 }
-                let focus = self.sidebar_search.read(cx).focus_handle(cx);
+                let focus =
+                    if self.store.route == Route::Remote && self.remote_ui.is_connected_client() {
+                        self.remote_ui.sidebar_search.read(cx).focus_handle(cx)
+                    } else {
+                        self.sidebar_search.read(cx).focus_handle(cx)
+                    };
                 window.focus(&focus, cx);
             }
             "f" if primary && mods.shift && !mods.alt => {
@@ -2345,6 +2458,10 @@ impl QuorumApp {
             self.cancel_chat_rename(window, cx);
             return;
         }
+        if self.remote_ui.rename_session_id.is_some() {
+            self.cancel_remote_rename(window, cx);
+            return;
+        }
         if self.chat_search_open {
             self.close_chat_search(window, cx);
             return;
@@ -2366,6 +2483,7 @@ impl QuorumApp {
             || self.sidebar_view_menu_open
             || self.tools_menu_open
             || self.threed_open_menu_open
+            || self.remote_ui.has_any_popover()
             || self.conv_ui.picker_participant_id.is_some()
             || self.conv_ui.editing_role_participant_id.is_some();
         if had_popover {
@@ -2392,6 +2510,7 @@ impl QuorumApp {
         }
         if self.store.settings_tab.is_some()
             || self.store.options_open
+            || self.remote_ui.options_open
             || self.store.import_modal_open
             || self.fallback_dialog_open
             || self.process_modal_open
@@ -2399,6 +2518,7 @@ impl QuorumApp {
         {
             self.store.settings_tab = None;
             self.store.options_open = false;
+            self.remote_ui.options_open = false;
             self.store.import_modal_open = false;
             self.fallback_dialog_open = false;
             self.process_modal_open = false;
@@ -2424,6 +2544,23 @@ impl QuorumApp {
             && let Some(run_id) = self.store.active_run_id(&sid)
         {
             self.stop_run(&run_id, cx);
+            return;
+        }
+        if self.store.route == Route::Remote
+            && self.remote_ui.is_connected_client()
+            && let Some(sid) = self.remote_ui.client_session_id.clone()
+        {
+            let is_running = self
+                .remote_ui
+                .client_state
+                .as_ref()
+                .and_then(|st| st["sessions"].as_array())
+                .and_then(|arr| arr.iter().find(|s| s["id"].as_str() == Some(sid.as_str())))
+                .and_then(|s| s["running"].as_bool())
+                .unwrap_or(false);
+            if is_running {
+                self.send_remote_stop(&sid);
+            }
         }
     }
 
@@ -2515,6 +2652,9 @@ impl Render for QuorumApp {
             }
             Route::ThreeD if self.threed.active.is_some() || self.threed.show_demo_viewport => {
                 self.model_picker_open
+            }
+            Route::Remote if self.remote_ui.is_connected_client() => {
+                self.remote_ui.has_any_popover()
             }
             _ => false,
         };

@@ -12,8 +12,8 @@ use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
 use crate::ui::markdown::{
-    BlockRenderOpts, MarkdownContext, cached_image_exists, render_block, render_compaction,
-    render_markdown_with_context, render_usage_footer,
+    BlockRenderOpts, MarkdownContext, cached_image_dimensions, cached_image_exists, fit_image_box,
+    render_block, render_compaction, render_markdown_with_context, render_usage_footer,
 };
 use crate::ui::motion::{msg_send_in, pulsing_text, spinning_icon};
 use crate::ui::primitives::{
@@ -241,19 +241,26 @@ pub(super) fn render_message(
                             user_images.into_iter().enumerate().map(|(ii, path)| {
                                 let p_open = path.clone();
                                 if cached_image_exists(&path) {
+                                    let (img_w, img_h) =
+                                        fit_image_box(cached_image_dimensions(&path), 220.0, 160.0);
                                     return div()
                                         .id(SharedString::from(format!("uimg-{}-{ii}", msg.id)))
+                                        .w(em(img_w))
+                                        .h(em(img_h))
+                                        .flex_shrink_0()
+                                        .overflow_hidden()
+                                        .rounded(theme.radius_sm)
+                                        .border_1()
+                                        .border_color(theme.border)
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             this.open_lightbox_image(p_open.clone(), None, cx);
                                         }))
                                         .child(
                                             gpui::img(std::path::PathBuf::from(path))
-                                                .max_w(em(220.0))
-                                                .max_h(em(160.0))
-                                                .rounded(theme.radius_sm)
-                                                .border_1()
-                                                .border_color(theme.border),
+                                                .w_full()
+                                                .h_full()
+                                                .object_fit(gpui::ObjectFit::Contain),
                                         )
                                         .into_any_element();
                                 }
@@ -408,6 +415,7 @@ pub(super) fn render_message(
 
     let active_run_id = live.then(|| app.store.active_run_id(session_id)).flatten();
 
+    let (msg_notices, msg_error) = split_message_notices_and_error(msg);
     div()
         .group(msg_group.clone())
         .w_full()
@@ -808,9 +816,18 @@ pub(super) fn render_message(
                             .flex_col()
                             .gap(em(6.0))
                             .when(exists, |d| {
-                                d.child(
+                                d.child({
+                                    let (img_w, img_h) =
+                                        fit_image_box(cached_image_dimensions(path), 440.0, 340.0);
                                     div()
                                         .id(SharedString::from(format!("gen-img-{key}")))
+                                        .w(em(img_w))
+                                        .h(em(img_h))
+                                        .flex_shrink_0()
+                                        .overflow_hidden()
+                                        .rounded(theme.radius)
+                                        .border_1()
+                                        .border_color(theme.border)
                                         .cursor_pointer()
                                         .on_click(move |_ev, _win, cx| {
                                             let _ = ent_open.update(cx, |this, cx| {
@@ -823,13 +840,11 @@ pub(super) fn render_message(
                                         })
                                         .child(
                                             gpui::img(std::path::PathBuf::from(path))
-                                                .max_w(em(440.0))
-                                                .max_h(em(340.0))
-                                                .rounded(theme.radius)
-                                                .border_1()
-                                                .border_color(theme.border),
-                                        ),
-                                )
+                                                .w_full()
+                                                .h_full()
+                                                .object_fit(gpui::ObjectFit::Contain),
+                                        )
+                                })
                             })
                             .when(!exists, |d| {
                                 d.child(
@@ -1068,7 +1083,47 @@ pub(super) fn render_message(
                     ),
             )
         })
-        .when_some(msg.error.clone(), |d, err| {
+        .children(msg_notices.into_iter().map(|(level, text)| {
+            let is_warn = level == "warn";
+            let (bg, border, fg, ico_name, ico_col) = if is_warn {
+                (
+                    theme.warn_soft,
+                    with_alpha(theme.warn, 0.35),
+                    theme.warn,
+                    "triangle-alert",
+                    theme.warn,
+                )
+            } else {
+                (
+                    with_alpha(theme.accent_soft, 0.45),
+                    with_alpha(theme.accent, 0.25),
+                    theme.muted,
+                    "info",
+                    theme.accent,
+                )
+            };
+            div()
+                .w_full()
+                .px(em(11.0))
+                .py(em(7.0))
+                .rounded(theme.radius)
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .gap(em(8.0))
+                .child(icon(ico_name, 13.0, ico_col))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(em(12.0))
+                        .text_color(fg)
+                        .child(SharedString::from(text)),
+                )
+        }))
+        .when_some(msg_error, |d, err| {
             let sid_retry = session_id.to_owned();
             let mid_retry = msg.id.clone();
             let err_copy = err.clone();
@@ -1129,4 +1184,121 @@ pub(super) fn render_message(
             |d, footer| d.child(footer),
         )
         .into_any_element()
+}
+
+/// Trennt Info-/Warn-Hinweise (inkl. Alt-Nachrichten mit `⚠ `-Präfix im Fehlerfeld)
+/// sauber von echten Fehlermeldungen, damit Hinweise nicht als rote Fehlerbox mit „Wiederholen“ erscheinen.
+pub(crate) fn split_message_notices_and_error(
+    msg: &Message,
+) -> (Vec<(String, String)>, Option<String>) {
+    let mut notices: Vec<(String, String)> = msg
+        .notices
+        .iter()
+        .filter(|n| !n.text.trim().is_empty())
+        .map(|n| (n.level.clone(), n.text.clone()))
+        .collect();
+    let mut error_lines: Vec<&str> = Vec::new();
+    if let Some(raw) = msg.error.as_deref() {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(stripped) = trimmed.strip_prefix("⚠").map(str::trim) {
+                let level = if stripped.starts_with("Experimental CodeArt aktiv") {
+                    "info"
+                } else {
+                    "warn"
+                };
+                if !stripped.is_empty() && !notices.iter().any(|(_, t)| t == stripped) {
+                    notices.push((level.to_owned(), stripped.to_owned()));
+                }
+                continue;
+            }
+            let legacy_level = if trimmed.starts_with("Experimental CodeArt aktiv") {
+                Some("info")
+            } else if trimmed.starts_with("CodeArt hat das Limit von ") {
+                Some("warn")
+            } else {
+                None
+            };
+            if let Some(level) = legacy_level {
+                if !notices.iter().any(|(_, t)| t == trimmed) {
+                    notices.push((level.to_owned(), trimmed.to_owned()));
+                }
+                continue;
+            }
+            error_lines.push(trimmed);
+        }
+    }
+    let error = (!error_lines.is_empty()).then(|| error_lines.join("\n"));
+    (notices, error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_message_notices_and_error;
+    use crate::state::models::{Message, MessageNotice};
+
+    #[test]
+    fn splits_structured_and_legacy_notices_from_real_errors() {
+        let mut msg = Message {
+            notices: vec![MessageNotice {
+                level: "info".to_owned(),
+                text: "Experimental CodeArt aktiv (User-Zugriff)".to_owned(),
+            }],
+            error: Some(
+                "⚠ Experimental CodeArt aktiv (User-Zugriff)\n⚠ Rundenlimit erreicht\nAPI 500"
+                    .to_owned(),
+            ),
+            ..Default::default()
+        };
+
+        let (notices, err) = split_message_notices_and_error(&msg);
+        assert_eq!(notices.len(), 2);
+        assert_eq!(
+            notices[0],
+            (
+                "info".to_owned(),
+                "Experimental CodeArt aktiv (User-Zugriff)".to_owned()
+            )
+        );
+        assert_eq!(
+            notices[1],
+            ("warn".to_owned(), "Rundenlimit erreicht".to_owned())
+        );
+        assert_eq!(err.as_deref(), Some("API 500"));
+
+        msg.notices.clear();
+        msg.error = Some("⚠ Experimental CodeArt aktiv (Container)".to_owned());
+        let (legacy_only, no_err) = split_message_notices_and_error(&msg);
+        assert_eq!(
+            legacy_only,
+            vec![(
+                "info".to_owned(),
+                "Experimental CodeArt aktiv (Container)".to_owned()
+            )]
+        );
+        assert_eq!(no_err, None);
+
+        msg.error = Some(
+            "Experimental CodeArt aktiv (User-Zugriff)\nCodeArt hat das Limit von 12 automatischen Tool-Runden erreicht."
+                .to_owned(),
+        );
+        let (unprefixed_notices, unprefixed_err) = split_message_notices_and_error(&msg);
+        assert_eq!(
+            unprefixed_notices,
+            vec![
+                (
+                    "info".to_owned(),
+                    "Experimental CodeArt aktiv (User-Zugriff)".to_owned()
+                ),
+                (
+                    "warn".to_owned(),
+                    "CodeArt hat das Limit von 12 automatischen Tool-Runden erreicht.".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(unprefixed_err, None);
+    }
 }

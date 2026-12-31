@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, statSync, utimesSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AGENT_ACCESS_MODES,
+  CODEART_MAX_STEPS_INFINITE,
+  DEFAULT_CODEART_MAX_STEPS,
+  isInfiniteCodeArtMaxSteps,
   resolveEffectiveExecutionPolicy,
   securityPolicyPrompt,
   validateCommandOrCode,
@@ -19,7 +22,10 @@ import {
   dockerCommand,
   dockerLoginCommand,
   dockerProviderAuthStatus,
+  findDocker,
+  hasAntigravityFileToken,
   sanitizeDockerImage,
+  syncAntigravityDockerToken,
 } from '../electron/providers/docker.ts';
 import { sandboxLaunch, unlimitedHostCommand, userRestrictedHostCommand } from '../electron/providers/sandbox.ts';
 import { parseArgs } from '../cli/args.ts';
@@ -60,6 +66,37 @@ assert.equal(p3.dockerized, false);
 assert.equal(p3.codeArt, true);
 assert.equal(p3.codeArtRuntime, 'node');
 assert.equal(p3.codeArtMaxSteps, 8);
+assert.equal(isInfiniteCodeArtMaxSteps(p3.codeArtMaxSteps), false);
+
+const pInfiniteZero = resolveEffectiveExecutionPolicy(
+  'api',
+  { experimental: { codeArt: true, codeArtMaxSteps: 0 } },
+  {},
+);
+assert.equal(pInfiniteZero.codeArtMaxSteps, CODEART_MAX_STEPS_INFINITE);
+assert.equal(isInfiniteCodeArtMaxSteps(pInfiniteZero.codeArtMaxSteps), true);
+
+const pInfiniteJs = resolveEffectiveExecutionPolicy(
+  'api',
+  { experimental: { codeArt: true, codeArtMaxSteps: Number.POSITIVE_INFINITY } },
+  {},
+);
+assert.equal(pInfiniteJs.codeArtMaxSteps, CODEART_MAX_STEPS_INFINITE);
+assert.equal(isInfiniteCodeArtMaxSteps(pInfiniteJs.codeArtMaxSteps), true);
+
+const pInvalidSteps = resolveEffectiveExecutionPolicy(
+  'api',
+  { experimental: { codeArt: true, codeArtMaxSteps: -3 } },
+  {},
+);
+assert.equal(pInvalidSteps.codeArtMaxSteps, DEFAULT_CODEART_MAX_STEPS);
+
+const pClampedSteps = resolveEffectiveExecutionPolicy(
+  'api',
+  { experimental: { codeArt: true, codeArtMaxSteps: 50 } },
+  {},
+);
+assert.equal(pClampedSteps.codeArtMaxSteps, 30);
 
 // 3. Root exploits are blocked in ALL 4 modes including `unlimited`.
 const rootExploits = [
@@ -109,6 +146,19 @@ const projectDir = join(tempBase, 'project');
 const dataRoot = join(tempBase, 'data');
 mkdirSync(projectDir, { recursive: true });
 mkdirSync(dataRoot, { recursive: true });
+
+// Falls der Test selbst in einem Container/Runner ohne Docker-CLI läuft, genügt ein lokaler Pfad-Stub
+// für die reine Argument-Erzeugung (es wird kein Docker-Daemon ausgeführt).
+const prevPath = process.env.PATH;
+if (!findDocker()) {
+  const fakeBinDir = join(tempBase, 'fake-bin');
+  mkdirSync(fakeBinDir, { recursive: true });
+  const stubName = process.platform === 'win32' ? 'docker.cmd' : 'docker';
+  writeFileSync(join(fakeBinDir, stubName), process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', {
+    mode: 0o755,
+  });
+  process.env.PATH = prevPath ? `${fakeBinDir}${delimiter}${prevPath}` : fakeBinDir;
+}
 
 try {
   // Mode 1: container-only
@@ -419,6 +469,64 @@ try {
   assert(agyHint && agyHint.includes('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1'), 'antigravity Docker hint must explain file-based token login');
   assert.equal(dockerAuthFailureHint('antigravity', 'user-restricted', 'some unrelated network error'), undefined);
 
+  // Antigravity file-token vault sync: survives host keyring refresh deleting ~/.gemini/antigravity-cli/antigravity-oauth-token-unified.
+  const agyHostHome = join(tempBase, 'agy-host-home');
+  const agyDataDir = join(tempBase, 'agy-data');
+  const agyHostCli = join(agyHostHome, '.gemini', 'antigravity-cli');
+  const agyHostToken = join(agyHostCli, 'antigravity-oauth-token-unified');
+  const agyVaultToken = join(agyDataDir, 'docker-homes', 'antigravity', '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
+  mkdirSync(agyHostCli, { recursive: true });
+  assert.equal(hasAntigravityFileToken(agyHostHome), false);
+  writeFileSync(agyHostToken, '{"access_token":"v1"}', 'utf8');
+  assert.equal(hasAntigravityFileToken(agyHostHome), true);
+  // First sync backs up host file token into persistent Quorum vault.
+  syncAntigravityDockerToken('user-restricted', agyDataDir, 'before', agyHostHome);
+  assert.equal(readFileSync(agyVaultToken, 'utf8'), '{"access_token":"v1"}');
+  // Simulate host keyring refresh deleting the host file token; next Docker run restores it automatically.
+  rmSync(agyHostToken, { force: true });
+  assert.equal(hasAntigravityFileToken(agyHostHome), false);
+  syncAntigravityDockerToken('user-restricted', agyDataDir, 'before', agyHostHome);
+  assert.equal(readFileSync(agyHostToken, 'utf8'), '{"access_token":"v1"}');
+  // Repeated before-syncs with identical bytes must not ping-pong timestamps.
+  const stableMtimeBefore = statSync(agyVaultToken).mtimeMs;
+  syncAntigravityDockerToken('user-restricted', agyDataDir, 'before', agyHostHome);
+  assert.equal(statSync(agyVaultToken).mtimeMs, stableMtimeBefore);
+  // Refreshed token written inside Docker is mirrored back to vault after run, even with identical mtime granularity.
+  const vaultStatBeforeRefresh = statSync(agyVaultToken);
+  writeFileSync(agyHostToken, '{"access_token":"v2-refreshed"}', 'utf8');
+  utimesSync(agyHostToken, vaultStatBeforeRefresh.atime, vaultStatBeforeRefresh.mtime);
+  syncAntigravityDockerToken('user-restricted', agyDataDir, 'after', agyHostHome);
+  assert.equal(readFileSync(agyVaultToken, 'utf8'), '{"access_token":"v2-refreshed"}');
+  // Strict container-only mode seeds vault from host file token if vault is empty, and updates when host token is strictly newer.
+  const agyStrictData = join(tempBase, 'agy-strict-data');
+  const agyStrictVaultToken = join(
+    agyStrictData,
+    'docker-homes',
+    'antigravity',
+    '.gemini',
+    'antigravity-cli',
+    'antigravity-oauth-token-unified',
+  );
+  syncAntigravityDockerToken('container-only', agyStrictData, 'before', agyHostHome);
+  assert.equal(readFileSync(agyStrictVaultToken, 'utf8'), '{"access_token":"v2-refreshed"}');
+  const strictVaultStat = statSync(agyStrictVaultToken);
+  writeFileSync(agyHostToken, '{"access_token":"v3-newer"}', 'utf8');
+  utimesSync(agyHostToken, strictVaultStat.atime, new Date(strictVaultStat.mtimeMs + 5_000));
+  syncAntigravityDockerToken('container-only', agyStrictData, 'before', agyHostHome);
+  assert.equal(readFileSync(agyStrictVaultToken, 'utf8'), '{"access_token":"v3-newer"}');
+
+  // dockerCommand explicitly forces file token storage for Antigravity containers.
+  const agyContainerCmd = dockerCommand(['agy', '--version'], {
+    cwd: projectDir,
+    accessMode: 'user-restricted',
+    dataDir: agyDataDir,
+    provider: 'antigravity',
+  });
+  assert(
+    agyContainerCmd.args.includes('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1'),
+    'antigravity dockerCommand must pass AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1',
+  );
+
   // 11. CLI argument parsing for --docker, --access-mode, --codeart.
   const cli = parseArgs(['--docker', '--access-mode', 'container-host-info', '--codeart', '-p', 'Hello', projectDir], projectDir);
   assert.equal(cli.docker, true);
@@ -427,6 +535,11 @@ try {
   assert.equal(cli.print, 'Hello');
   assert.equal(cli.errors.length, 0);
 } finally {
+  if (prevPath === undefined) {
+    delete process.env.PATH;
+  } else {
+    process.env.PATH = prevPath;
+  }
   rmSync(tempBase, { recursive: true, force: true });
 }
 

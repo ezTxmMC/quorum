@@ -637,6 +637,13 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "Funktioniert mit allen Anbietern (auch API, Ollama und lokalen Modellen). Wiederverwendbare Tools landen in .quorum/codeart-tools/." => {
             "Works with all providers (including API, Ollama, and local models). Reusable tools are stored in .quorum/codeart-tools/."
         }
+        "Max. automatische CodeArt-Runden" => "Max automatic CodeArt rounds",
+        "Unbegrenzt (läuft bis zur finalen Antwort oder Abbruch)" => {
+            "Unlimited (runs until final answer or cancellation)"
+        }
+        "Remote-Verbindung trennen" => "Disconnect remote connection",
+        "Ohne Ordner" => "No folder",
+        "Duplizieren" => "Duplicate",
         "Im Docker-Container (durch Modus erzwungen)" => "In Docker container (enforced by mode)",
         "Im Docker-Container ausführen (Dockerize)" => "Run in Docker container (Dockerize)",
         "Experimental: CodeArt (eigene Tools statt MCP)" => {

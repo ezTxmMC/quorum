@@ -6,6 +6,7 @@ import { resolveEffectiveExecutionPolicy } from '../shared/agent-security.ts';
 import { textOptions } from '../shared/chat-modes.ts';
 import {
   buildCodeArtSystemPrompt,
+  cancelCodeArt,
   deleteCodeArtTool,
   listCodeArtTools,
   parseCodeArtBlocks,
@@ -231,6 +232,117 @@ try {
   assert.equal(failRes.ok, false);
   assert.equal(failEvents.at(-1).type, 'done');
   assert.equal(failEvents.at(-1).error, 'Docker-Auth fehlt für Antigravity');
+
+  // 7. Infinite CodeArt max steps (0) runs past the former 30-step cap and states unlimited in system prompt
+  const infinitePolicy = resolveEffectiveExecutionPolicy(
+    'api',
+    {
+      agentSecurity: { defaultAccessMode: 'unlimited', docker: { enabled: false } },
+      experimental: { codeArt: true, codeArtRuntime: 'sh', codeArtMaxSteps: 0 },
+    },
+    {},
+  );
+  const infiniteSysPrompt = buildCodeArtSystemPrompt(workspace, infinitePolicy, []);
+  assert(infiniteSysPrompt.includes('Maximum automatic CodeArt rounds per request: unlimited'));
+
+  let infiniteTurn = 0;
+  const infiniteEvents = [];
+  const infiniteRes = await runCodeArt(
+    {
+      runId: 'ca-test-infinite',
+      provider: 'api',
+      cwd: workspace,
+      prompt: 'Run 32 sequential CodeArt tool rounds',
+      options: { codeArt: true, accessMode: 'unlimited' },
+    },
+    (ev) => infiniteEvents.push(ev),
+    infinitePolicy,
+    async (_turnReq, turnEmit) => {
+      infiniteTurn += 1;
+      if (infiniteTurn <= 32) {
+        const reply = `\`\`\`codeart:sh name=step_${infiniteTurn}\nprintf 'step-${infiniteTurn}'\n\`\`\``;
+        turnEmit({ type: 'text', delta: reply });
+        return { ok: true, text: reply };
+      }
+      const doneText = 'Completed all 32 rounds without hitting a step limit.';
+      turnEmit({ type: 'text', delta: doneText });
+      return { ok: true, text: doneText };
+    },
+  );
+  assert.equal(infiniteRes.ok, true);
+  assert.equal(infiniteTurn, 33);
+  assert.equal(infiniteEvents.filter((e) => e.type === 'tool_end' && !e.isError).length, 32);
+  assert(!infiniteEvents.some((e) => e.type === 'notice' && e.level === 'warn'));
+  assert.equal(infiniteEvents.at(-1).type, 'done');
+  assert.equal(infiniteEvents.at(-1).ok, true);
+
+  // 8. Infinite CodeArt run stops cleanly on user cancellation
+  let cancelTurn = 0;
+  const cancelEvents = [];
+  const cancelRes = await runCodeArt(
+    {
+      runId: 'ca-test-infinite-cancel',
+      provider: 'api',
+      cwd: workspace,
+      prompt: 'Loop until cancelled',
+      options: { codeArt: true, accessMode: 'unlimited' },
+    },
+    (ev) => cancelEvents.push(ev),
+    infinitePolicy,
+    async (_turnReq, turnEmit) => {
+      cancelTurn += 1;
+      if (cancelTurn === 2) {
+        cancelCodeArt('ca-test-infinite-cancel');
+      }
+      const reply = `\`\`\`codeart:sh name=loop_${cancelTurn}\nprintf 'tick'\n\`\`\``;
+      turnEmit({ type: 'text', delta: reply });
+      return { ok: true, text: reply };
+    },
+  );
+  assert.equal(cancelRes.ok, false);
+  assert.equal(cancelTurn, 2);
+  assert.equal(cancelEvents.at(-1).type, 'done');
+  assert.equal(cancelEvents.at(-1).ok, false);
+  assert.equal(cancelEvents.at(-1).error, 'Abgebrochen');
+
+  // 9. Finite CodeArt max steps still stops at the configured limit with a warning notice
+  const finiteLimitPolicy = resolveEffectiveExecutionPolicy(
+    'api',
+    {
+      agentSecurity: { defaultAccessMode: 'unlimited', docker: { enabled: false } },
+      experimental: { codeArt: true, codeArtRuntime: 'sh', codeArtMaxSteps: 2 },
+    },
+    {},
+  );
+  let finiteTurn = 0;
+  const finiteEvents = [];
+  const finiteRes = await runCodeArt(
+    {
+      runId: 'ca-test-finite-limit',
+      provider: 'api',
+      cwd: workspace,
+      prompt: 'Keep running tools',
+      options: { codeArt: true, accessMode: 'unlimited' },
+    },
+    (ev) => finiteEvents.push(ev),
+    finiteLimitPolicy,
+    async (_turnReq, turnEmit) => {
+      finiteTurn += 1;
+      const reply = `\`\`\`codeart:sh name=finite_${finiteTurn}\nprintf 'round-${finiteTurn}'\n\`\`\``;
+      turnEmit({ type: 'text', delta: reply });
+      return { ok: true, text: reply };
+    },
+  );
+  assert.equal(finiteRes.ok, true);
+  assert.equal(finiteTurn, 2);
+  assert(
+    finiteEvents.some(
+      (e) =>
+        e.type === 'notice' &&
+        e.level === 'warn' &&
+        e.text === 'CodeArt hat das Limit von 2 automatischen Tool-Runden erreicht.',
+    ),
+  );
 } finally {
   rmSync(workspace, { recursive: true, force: true });
 }

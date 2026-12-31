@@ -15,7 +15,7 @@ use crate::state::conversation::{
 use crate::theme::{Theme, em, rgb_u32, with_alpha};
 use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::markdown::cached_image_exists;
+use crate::ui::markdown::{cached_image_dimensions, cached_image_exists, fit_image_box};
 use crate::ui::motion::{pop_in, pulsing_text, smooth_scroll_y, spinning_icon, tab_enter};
 use crate::ui::primitives::{
     SegmentedOption, badge, btn, btn_ghost, btn_primary, icon_btn, icon_for_btn, island_float,
@@ -568,22 +568,29 @@ pub(super) fn render_conversation_image_card(
             )
         })
         .when(has_file, |col| {
-            col.child(
+            col.child({
+                let (img_w, img_h) =
+                    fit_image_box(cached_image_dimensions(&img.path), 620.0, 420.0);
                 div()
                     .id(SharedString::from(format!("{key_prefix}-open-{}", img.id)))
+                    .w(em(img_w))
+                    .h(em(img_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.border)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         this.open_lightbox_image(path_open.clone(), engine_open.clone(), cx);
                     }))
                     .child(
                         gpui::img(std::path::PathBuf::from(&img.path))
-                            .max_w(em(620.0))
-                            .max_h(em(420.0))
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.border),
-                    ),
-            )
+                            .w_full()
+                            .h_full()
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+            })
         })
         // Expandable prompt text
         .when(prompt_open && !img.prompt.trim().is_empty(), |col| {

@@ -220,7 +220,7 @@ fn render_pinned_drop_indicator(theme: &Theme, at_bottom: bool) -> AnyElement {
 }
 
 pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement {
-    if app.store.route == Route::Remote {
+    if app.store.route == Route::Remote && !app.remote_ui.is_connected_client() {
         return div().into_any_element();
     }
 
@@ -268,6 +268,10 @@ pub fn render_sidebar(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElemen
     let (route_tag, content) = match app.store.route {
         Route::Conversation => ("conv", render_conversation_sidebar(app, cx)),
         Route::ThreeD => ("3d", render_threed_sidebar(app, cx)),
+        Route::Remote => (
+            "remote",
+            crate::views::remote::render_remote_sidebar(app, cx),
+        ),
         _ => ("chat", render_chat_sidebar(app, cx)),
     };
     let content = tab_enter(

@@ -9,7 +9,9 @@ use crate::ui::file_links::{
     format_line_suffix,
 };
 use crate::ui::icons::icon;
-use crate::ui::markdown::{CodeTokenKind, cached_image_exists, tokenize_code};
+use crate::ui::markdown::{
+    CodeTokenKind, cached_image_dimensions, cached_image_exists, fit_image_box, tokenize_code,
+};
 use crate::ui::motion::{backdrop_in, pop_in, smooth_scroll_y, spinning_icon};
 use crate::ui::primitives::{badge, btn, btn_primary, icon_btn, icon_for_btn, island_float};
 use gpui::{
@@ -98,13 +100,23 @@ pub fn render_lightbox_modal(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                         ),
                 )
                 .when(cached_image_exists(&path), |c| {
+                    let (img_w, img_h) =
+                        fit_image_box(cached_image_dimensions(&path), 840.0, 620.0);
                     c.child(
-                        gpui::img(std::path::PathBuf::from(&path))
-                            .max_w(em(840.0))
-                            .max_h(em(620.0))
+                        div()
+                            .w(em(img_w))
+                            .h(em(img_h))
+                            .flex_shrink_0()
+                            .overflow_hidden()
                             .rounded(theme.radius)
                             .border_1()
-                            .border_color(theme.border),
+                            .border_color(theme.border)
+                            .child(
+                                gpui::img(std::path::PathBuf::from(&path))
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            ),
                     )
                 })
                 .when_some(engine, |c, eng| {

@@ -1,40 +1,195 @@
+use super::composer::{render_remote_composer_block, render_remote_options_panel};
+use super::message::{parse_remote_message, render_remote_message};
 use crate::app::QuorumApp;
 use crate::i18n::tr;
-use crate::state::catalog::provider_meta;
-use crate::state::store::ToastTone;
-use crate::state::usage::fmt_compact_tokens;
+use crate::state::catalog::{mode_label, modes_for_provider, provider_meta};
+use crate::state::context::estimate_tokens;
+use crate::state::models::{Message, SpeedTier};
+use crate::state::store::short_path;
 use crate::theme::{em, with_alpha};
-use crate::ui::brand::provider_mark;
 use crate::ui::icons::icon;
-use crate::ui::markdown::{cached_image_exists, render_markdown};
-use crate::ui::motion::pulsing_dot;
-use crate::ui::primitives::{
-    badge, btn, btn_danger, btn_ghost, btn_primary, icon_btn, icon_btn_danger, icon_for_danger_btn,
-    simple_tooltip, status_dot,
+use crate::ui::motion::{
+    banner_enter, chat_switch_enter, handle_smooth_scroll_event, pop_in, smooth_scroll_container,
+    smooth_scroll_to_y,
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, img, prelude::*};
+use crate::ui::primitives::{
+    btn, btn_primary, icon_btn, icon_btn_danger, icon_for_btn, icon_for_danger_btn, simple_tooltip,
+};
+use gpui::{AnyElement, Context, FontWeight, ScrollEvent, SharedString, div, prelude::*};
+use quorum_core::goal::{GoalState, GoalStatus};
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+
+const DEFAULT_VISIBLE_MESSAGES: usize = 30;
+
+#[derive(Clone, Debug)]
+pub struct RemoteTopbarInfo {
+    pub session_id: String,
+    pub title: String,
+    pub folder: String,
+    pub full_cwd: String,
+    pub has_messages: bool,
+    pub text_only: bool,
+    pub agents_pill: Option<(&'static str, String, bool)>,
+}
+
+pub(super) struct RemoteModeEntry {
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) hint: String,
+}
+
+pub(super) struct RemoteModelEntry {
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) group: Option<String>,
+    pub(super) efforts: Vec<String>,
+    pub(super) speed_tiers: Vec<SpeedTier>,
+    pub(super) image: bool,
+    pub(super) image_engine: Option<String>,
+}
+
+pub(super) struct RemoteProviderEntry {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) vendor: String,
+    pub(super) installed: bool,
+    pub(super) text_only: bool,
+    pub(super) supports_direct: bool,
+    pub(super) supports_ultracode: bool,
+    pub(super) modes: Vec<RemoteModeEntry>,
+    pub(super) models: Vec<RemoteModelEntry>,
+}
+
+pub(super) struct RemoteLimitEntry {
+    pub(super) provider: String,
+    pub(super) label: String,
+    pub(super) percent: f64,
+    pub(super) kind: String,
+    pub(super) reset: Option<String>,
+}
+
+impl RemoteLimitEntry {
+    pub(super) fn used_percent(&self) -> f64 {
+        if self.kind == "remaining" {
+            return (100.0 - self.percent).clamp(0.0, 100.0);
+        }
+        self.percent.clamp(0.0, 100.0)
+    }
+}
+
+pub(super) struct RemoteAgentItem {
+    pub(super) name: String,
+    pub(super) status: String,
+    pub(super) active: bool,
+    pub(super) waiting: bool,
+}
+
+pub(super) struct RemoteAgentsInfo {
+    pub(super) active_count: usize,
+    pub(super) waiting_count: usize,
+    pub(super) is_swarm: bool,
+    pub(super) swarm_title: Option<String>,
+    pub(super) items: Vec<RemoteAgentItem>,
+}
+
+pub(super) struct RemoteComposerMeta {
+    pub(super) session_id: String,
+    pub(super) provider: String,
+    pub(super) model_id: Option<String>,
+    pub(super) model_label: String,
+    pub(super) image_engine: Option<String>,
+    pub(super) mode_id: String,
+    pub(super) mode_label: String,
+    pub(super) modes: Vec<RemoteModeEntry>,
+    pub(super) efforts: Vec<String>,
+    pub(super) current_effort: Option<String>,
+    pub(super) speed_tiers: Vec<SpeedTier>,
+    pub(super) current_speed: Option<String>,
+    pub(super) chat_kind: String,
+    pub(super) ultracode: bool,
+    pub(super) supports_direct: bool,
+    pub(super) supports_ultracode: bool,
+    pub(super) full_cwd: String,
+    pub(super) msg_count: usize,
+    pub(super) chat_tokens: u64,
+    pub(super) running: bool,
+    pub(super) compacting: bool,
+    pub(super) can_send: bool,
+    pub(super) goal: Option<GoalState>,
+    pub(super) banner: Option<(String, String)>,
+    pub(super) agents: Option<RemoteAgentsInfo>,
+    pub(super) providers: Vec<RemoteProviderEntry>,
+    pub(super) limits: Vec<RemoteLimitEntry>,
+    pub(super) projects: Vec<String>,
+}
+
+pub fn active_remote_session_header(app: &QuorumApp) -> Option<RemoteTopbarInfo> {
+    let state = app.remote_ui.client_state.as_ref()?;
+    let sessions = state["sessions"].as_array()?;
+    let selected_id = app.remote_ui.client_session_id.as_deref().or_else(|| {
+        state["selectedSessionId"]
+            .as_str()
+            .or_else(|| sessions.first()?.get("id")?.as_str())
+    })?;
+    let sess = sessions
+        .iter()
+        .find(|s| s["id"].as_str() == Some(selected_id))?;
+
+    let title = sess["title"].as_str().unwrap_or("Chat").to_owned();
+    let full_cwd = sess["cwd"].as_str().unwrap_or_default().trim().to_owned();
+    let folder = short_path(&full_cwd);
+    let prov = sess["provider"].as_str().unwrap_or("claude");
+    let text_only = matches!(prov, "ollama" | "local" | "api");
+    let detail_count = selected_detail_from_state(state, selected_id)
+        .and_then(|d| d["messages"].as_array())
+        .map_or(0, Vec::len);
+    let has_messages = detail_count > 0 || sess["messageCount"].as_u64().unwrap_or(0) > 0;
+    let agents_pill = parse_remote_agents(sess.get("agentsSummary")).and_then(|info| {
+        if info.active_count > 0 {
+            let lbl = if info.is_swarm {
+                format!("Swarm · {}", info.active_count)
+            } else if info.active_count == 1 {
+                "1 Agent".to_owned()
+            } else {
+                format!("{} Agenten", info.active_count)
+            };
+            return Some((if info.is_swarm { "network" } else { "bot" }, lbl, true));
+        }
+        if info.is_swarm && !info.items.is_empty() {
+            return Some(("network", format!("Swarm · {}", info.items.len()), false));
+        }
+        None
+    });
+
+    Some(RemoteTopbarInfo {
+        session_id: selected_id.to_owned(),
+        title,
+        folder,
+        full_cwd,
+        has_messages,
+        text_only,
+        agents_pill,
+    })
+}
 
 pub(super) fn render_connected_remote_chats(
     app: &QuorumApp,
-    host_name: &str,
-    via: &str,
+    _host_name: &str,
+    _via: &str,
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
-    let sessions = app
-        .remote_ui
-        .client_state
-        .as_ref()
+    let lang = app.lang;
+    let state = app.remote_ui.client_state.as_ref();
+    let sessions = state
         .and_then(|s| s["sessions"].as_array())
         .cloned()
         .unwrap_or_default();
     let selected_id = app.remote_ui.client_session_id.clone().or_else(|| {
-        sessions
-            .first()
-            .and_then(|s| s["id"].as_str().map(ToOwned::to_owned))
+        state
+            .and_then(|s| s["selectedSessionId"].as_str())
+            .or_else(|| sessions.first().and_then(|s| s["id"].as_str()))
+            .map(ToOwned::to_owned)
     });
     let selected_session = selected_id.as_deref().and_then(|sid| {
         sessions
@@ -42,1508 +197,829 @@ pub(super) fn render_connected_remote_chats(
             .find(|s| s["id"].as_str() == Some(sid))
             .cloned()
     });
-    let selected_detail = app.remote_ui.client_state.as_ref().and_then(|state| {
-        let projected = state.get("selectedDetail").filter(|d| d.is_object());
-        if let Some(detail) = projected {
-            let matches_selected = selected_id
-                .as_deref()
-                .is_none_or(|sid| detail["id"].as_str() == Some(sid));
-            if matches_selected {
-                return Some(detail);
-            }
-        }
-        selected_id
-            .as_deref()
-            .and_then(|sid| state.get("details")?.get(sid))
-    });
-    let detail_messages = selected_detail
+
+    let Some(sess) = selected_session else {
+        return div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(em(16.0))
+            .pb(em(64.0))
+            .child(
+                div()
+                    .text_size(em(24.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(tr(lang, "Mit Dateien und Werkzeugen am Projekt arbeiten")),
+            )
+            .child(
+                btn_primary(theme)
+                    .id("rc-empty-new-chat")
+                    .gap(em(7.0))
+                    .on_click(cx.listener(|this, _ev, _win, _cx| {
+                        this.send_remote_new_session();
+                    }))
+                    .child(icon("plus", 15.0, theme.accent_fg))
+                    .child(tr(lang, "Neuer Chat")),
+            )
+            .into_any_element();
+    };
+
+    let sid = sess["id"].as_str().unwrap_or_default().to_owned();
+    let selected_detail = state.and_then(|st| selected_detail_from_state(st, &sid));
+    let raw_messages = selected_detail
         .and_then(|d| d["messages"].as_array())
         .cloned()
         .unwrap_or_default();
+    let messages: Vec<Message> = raw_messages
+        .iter()
+        .enumerate()
+        .map(|(idx, raw)| parse_remote_message(raw, idx))
+        .collect();
     let detail_queued = selected_detail
         .and_then(|d| d["queued"].as_array())
         .cloned()
         .unwrap_or_default();
-    let detail_banner = selected_detail
-        .and_then(|d| d.get("banner"))
-        .filter(|b| b.is_object())
-        .cloned();
-    let selected_running = selected_session
-        .as_ref()
-        .and_then(|s| s["running"].as_bool())
-        .unwrap_or(false);
-    let selected_compacting = selected_session
-        .as_ref()
-        .and_then(|s| s["compacting"].as_bool())
-        .unwrap_or(false);
-    let stop_sid = selected_id.clone();
-    let query = app
-        .remote_ui
-        .sidebar_search
-        .read(cx)
-        .text()
-        .trim()
-        .to_lowercase();
-    let filtered: Vec<Value> = sessions
-        .into_iter()
-        .filter(|s| {
-            if query.is_empty() {
-                return true;
-            }
-            let title = s["title"].as_str().unwrap_or_default().to_lowercase();
-            let cwd = s["cwd"].as_str().unwrap_or_default().to_lowercase();
-            let prov = s["provider"].as_str().unwrap_or_default().to_lowercase();
-            title.contains(&query) || cwd.contains(&query) || prov.contains(&query)
-        })
-        .collect();
-    let pinned_list: Vec<Value> = filtered
+    let meta = build_remote_composer_meta(app, state, &sess, selected_detail, &messages);
+    let text_only = meta
+        .providers
         .iter()
-        .filter(|s| s["pinned"].as_bool().unwrap_or(false))
-        .cloned()
-        .collect();
-    let mut grouped_projects: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for s in filtered
-        .iter()
-        .filter(|s| !s["pinned"].as_bool().unwrap_or(false))
-    {
-        let cwd = s["cwd"].as_str().unwrap_or_default().trim();
-        let proj = if cwd.is_empty() {
-            "Ohne Ordner".to_owned()
-        } else {
-            Path::new(cwd)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(cwd)
-                .to_owned()
-        };
-        grouped_projects.entry(proj).or_default().push(s.clone());
-    }
-    let no_sessions = filtered.is_empty();
-    let no_messages = detail_messages.is_empty();
-    let host_limits_text = app
-        .remote_ui
-        .client_state
-        .as_ref()
-        .and_then(|st| st.get("limits").or_else(|| st.get("usage")))
-        .and_then(|lim| {
-            if let Some(arr) = lim["meters"].as_array() {
-                let parts: Vec<String> = arr
-                    .iter()
-                    .take(2)
-                    .filter_map(|m| {
-                        let lbl = m["label"].as_str()?;
-                        let pct = m["percent"].as_f64()?;
-                        Some(format!("{lbl} {pct:.0}%"))
-                    })
-                    .collect();
-                return (!parts.is_empty()).then(|| parts.join(" · "));
-            }
-            None
-        });
+        .find(|p| p.id == meta.provider)
+        .map_or_else(
+            || matches!(meta.provider.as_str(), "ollama" | "local" | "api"),
+            |p| p.text_only,
+        );
 
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .w_full()
-                .px(em(14.0))
-                .py(em(8.0))
-                .bg(theme.ok_soft)
-                .border_b_1()
-                .border_color(with_alpha(theme.ok, 0.28))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(8.0))
-                        .child(status_dot(theme.ok, em(8.0)))
-                        .child(
+    if messages.is_empty() {
+        let headline = match meta.chat_kind.as_str() {
+            "text" => tr(lang, "Fragen, schreiben und besprechen"),
+            "image" => tr(lang, "Bilder erzeugen und bearbeiten"),
+            "model" => tr(lang, "3D-Modelle erstellen und anpassen"),
+            _ => tr(lang, "Mit Dateien und Werkzeugen am Projekt arbeiten"),
+        };
+        let cwd_short = short_path(&meta.full_cwd);
+        return div()
+            .relative()
+            .size_full()
+            .flex()
+            .min_h_0()
+            .child(chat_switch_enter(
+                SharedString::from(format!("rc-chat-empty-in-{sid}")),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(em(16.0))
+                    .pb(em(64.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .mb(em(28.0))
+                            .text_size(em(24.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(headline),
+                    )
+                    .child(render_remote_composer_block(app, &meta, true, cx))
+                    .when(meta.chat_kind == "coding" && !text_only, |d| {
+                        let cwd_label = if cwd_short.is_empty() {
+                            tr(lang, "Ordner wählen").to_owned()
+                        } else {
+                            cwd_short.clone()
+                        };
+                        let cwd_tip = if meta.full_cwd.is_empty() {
+                            tr(lang, "Arbeitsordner wählen").to_owned()
+                        } else {
+                            meta.full_cwd.clone()
+                        };
+                        d.child(
                             div()
-                                .text_size(em(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(SharedString::from(format!(
-                                    "Verbunden mit {host_name} ({via})"
-                                ))),
-                        )
-                        .when_some(host_limits_text, |row, lim_txt| {
-                            row.child(badge(theme, lim_txt, theme.muted, theme.surface))
-                        }),
-                )
-                .child(
-                    btn_danger(theme)
-                        .id("rc-disconnect-btn")
-                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                            this.disconnect_remote_client(cx);
-                        }))
-                        .child(icon("unplug", 13.0, theme.bad))
-                        .child("Trennen"),
-                ),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(
-                    crate::ui::motion::smooth_scroll_y("rc-sessions-col")
-                        .w(em(268.0))
-                        .h_full()
-                        .border_r_1()
-                        .border_color(theme.border)
-                        .p(em(8.0))
-                        .flex()
-                        .flex_col()
-                        .gap(em(6.0))
-                        .child(
-                            btn_primary(theme)
-                                .id("rc-new-remote-chat")
-                                .w_full()
-                                .on_click(cx.listener(|this, _ev, _win, _cx| {
-                                    this.send_remote_new_session();
-                                }))
-                                .child(icon("plus", 14.0, theme.accent_fg))
-                                .child("Neuer Remote-Chat"),
-                        )
-                        .child(app.remote_ui.sidebar_search.clone())
-                        .when(no_sessions, |d| {
-                            d.child(
-                                div()
-                                    .p(em(10.0))
-                                    .text_size(em(12.0))
-                                    .text_color(theme.subtle)
-                                    .child(if query.is_empty() {
-                                        "Noch keine Remote-Chats vorhanden."
-                                    } else {
-                                        "Keine Treffer."
-                                    }),
-                            )
-                        })
-                        .when(!pinned_list.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .px(em(6.0))
-                                    .pt(em(4.0))
-                                    .text_size(em(10.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.subtle)
-                                    .child("ANGEHEFTET"),
-                            )
-                            .children(pinned_list.iter().map(|s| {
-                                render_remote_session_row(app, s, selected_id.as_deref(), cx)
-                            }))
-                        })
-                        .children(grouped_projects.into_iter().map(|(proj, list)| {
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(em(2.0))
-                                .child(
-                                    div()
-                                        .px(em(6.0))
-                                        .pt(em(6.0))
-                                        .text_size(em(10.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.subtle)
-                                        .truncate()
-                                        .child(SharedString::from(proj)),
-                                )
-                                .children(list.iter().map(|s| {
-                                    render_remote_session_row(app, s, selected_id.as_deref(), cx)
-                                }))
-                        })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .when_some(selected_session.clone(), |col, sess| {
-                            col.child(render_remote_chat_header(
-                                app,
-                                &sess,
-                                selected_running,
-                                selected_compacting,
-                                cx,
-                            ))
-                            .when_some(detail_banner.clone(), |col2, banner| {
-                                let b_sid = selected_id.clone().unwrap_or_default();
-                                let b_text = banner["text"]
-                                    .as_str()
-                                    .or_else(|| banner["message"].as_str())
-                                    .unwrap_or_default()
-                                    .to_owned();
-                                let b_tone = banner["tone"].as_str().unwrap_or("info");
-                                let (fg, bg) = match b_tone {
-                                    "bad" | "error" => (theme.bad, theme.bad_soft),
-                                    "warn" | "warning" => (theme.warn, theme.warn_soft),
-                                    "ok" => (theme.ok, theme.ok_soft),
-                                    _ => (theme.accent, theme.accent_soft),
-                                };
-                                col2.child(
-                                    div()
-                                        .w_full()
-                                        .px(em(14.0))
-                                        .py(em(7.0))
-                                        .bg(bg)
-                                        .border_b_1()
-                                        .border_color(with_alpha(fg, 0.3))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(em(8.0))
-                                        .child(
-                                            div()
-                                                .text_size(em(12.0))
-                                                .text_color(fg)
-                                                .child(SharedString::from(b_text)),
-                                        )
-                                        .child(
-                                            icon_btn(theme, 22.0)
-                                                .id("rc-banner-dismiss")
-                                                .on_click(cx.listener(
-                                                    move |this, _ev, _win, _cx| {
-                                                        if !b_sid.is_empty() {
-                                                            this.send_remote_dismiss_banner(&b_sid);
-                                                        }
-                                                    },
-                                                ))
-                                                .child(icon("x", 12.0, fg)),
-                                        ),
-                                )
-                            })
-                            .when(sess["goal"].is_object(), |col2| {
-                                col2.child(render_remote_goal_banner(app, &sess, cx))
-                            })
-                        })
-                        .child(
-                            crate::ui::motion::attach_smooth_scroll_y(
-                                div().id("rc-messages-scroll"),
-                                "rc-messages-scroll",
-                                &app.remote_ui.messages_scroll,
-                            )
-                            .flex_1()
-                            .min_h_0()
-                            .p(em(16.0))
-                            .flex()
-                            .flex_col()
-                            .gap(em(12.0))
-                            .when(no_messages, |d| {
-                                d.child(
-                                    div()
-                                        .flex_1()
-                                        .py(em(48.0))
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(em(6.0))
-                                        .child(icon("message-circle", 22.0, theme.subtle))
-                                        .child(
-                                            div()
-                                                .text_size(em(12.5))
-                                                .text_color(theme.subtle)
-                                                .child(
-                                                    "Noch keine Nachrichten in diesem Remote-Chat.",
-                                                ),
-                                        ),
-                                )
-                            })
-                            .children(
-                                detail_messages
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(mi, msg)| render_remote_message(app, &msg, mi, cx)),
-                            ),
-                        )
-                        .when(!detail_queued.is_empty(), |col| {
-                            let q_sid = selected_id.clone().unwrap_or_default();
-                            col.child(render_remote_queue_strip(app, &q_sid, &detail_queued, cx))
-                        })
-                        .when_some(selected_session.clone(), |col, sess| {
-                            col.child(render_remote_composer_controls(app, &sess, cx))
-                        })
-                        .child(
-                            div()
-                                .w_full()
-                                .p(em(10.0))
-                                .border_t_1()
+                                .id("rc-empty-chat-cwd-pill")
+                                .mt(em(16.0))
+                                .px(em(12.0))
+                                .py(em(5.0))
+                                .rounded_full()
+                                .border_1()
                                 .border_color(theme.border)
+                                .bg(with_alpha(theme.surface, 0.60))
                                 .flex()
                                 .items_center()
-                                .gap(em(8.0))
-                                .child(div().flex_1().child(app.remote_chat_input.clone()))
-                                .when(selected_running, |row| {
-                                    let stop_target = stop_sid.clone().unwrap_or_default();
-                                    row.child(
-                                        div()
-                                            .id("rc-stop-msg")
-                                            .h(em(32.0))
-                                            .w(em(40.0))
-                                            .rounded_full()
-                                            .bg(theme.bad_soft)
-                                            .border_1()
-                                            .border_color(with_alpha(theme.bad, 0.35))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                                                if !stop_target.is_empty() {
-                                                    this.send_remote_stop(&stop_target);
-                                                }
-                                            }))
-                                            .child(icon("square", 12.5, theme.bad)),
-                                    )
+                                .gap(em(7.0))
+                                .text_size(em(12.5))
+                                .text_color(theme.muted)
+                                .cursor_pointer()
+                                .hover(|s| {
+                                    s.border_color(theme.border_strong)
+                                        .bg(theme.hover)
+                                        .text_color(theme.text)
                                 })
-                                .child(
-                                    div()
-                                        .id("rc-send-msg")
-                                        .h(em(32.0))
-                                        .w(em(44.0))
-                                        .rounded_full()
-                                        .bg(theme.accent)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _ev, _win, cx| {
-                                            this.send_remote_chat_prompt(cx);
-                                        }))
-                                        .child(icon("arrow-up", 16.0, theme.accent_fg)),
-                                ),
-                        ),
-                ),
-        )
-        .into_any_element()
-}
-
-fn render_remote_session_row(
-    app: &QuorumApp,
-    s: &Value,
-    selected_id: Option<&str>,
-    cx: &mut Context<QuorumApp>,
-) -> AnyElement {
-    let theme = &app.theme;
-    let id = s["id"].as_str().unwrap_or_default().to_owned();
-    let title = s["title"].as_str().unwrap_or("Chat").to_owned();
-    let prov = s["provider"].as_str().unwrap_or("claude").to_owned();
-    let pinned = s["pinned"].as_bool().unwrap_or(false);
-    let running = s["running"].as_bool().unwrap_or(false);
-    let goal_active = s["goal"]["status"].as_str() == Some("active");
-    let active = selected_id == Some(id.as_str());
-    let click_id = id.clone();
-    let pin_id = id.clone();
-    let del_id = id.clone();
-    let group_name = SharedString::from(format!("rc-row-{id}"));
-    div()
-        .id(SharedString::from(format!("rc-sess-{id}")))
-        .group(group_name.clone())
-        .w_full()
-        .px(em(8.0))
-        .py(em(6.0))
-        .rounded(theme.radius_sm)
-        .bg(if active {
-            theme.active
-        } else {
-            gpui::transparent_black()
-        })
-        .hover(|st| st.bg(theme.hover))
-        .flex()
-        .items_center()
-        .gap(em(6.0))
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _ev, _win, cx| {
-            this.remote_ui.client_session_id = Some(click_id.clone());
-            this.remote_ui.cwd_editing = false;
-            this.remote_client.send_select_session(&click_id);
-            cx.notify();
-        }))
-        .child(provider_mark(&prov, 12.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(em(12.0))
-                .text_color(theme.text)
-                .truncate()
-                .child(SharedString::from(title)),
-        )
-        .when(goal_active, |row| {
-            row.child(icon("flag", 11.0, theme.accent))
-        })
-        .when(running, |row| {
-            row.child(pulsing_dot(
-                SharedString::from(format!("rc-run-{id}")),
-                theme.accent,
-                em(6.5),
+                                .tooltip(simple_tooltip(*theme, cwd_tip, None))
+                                .on_click(cx.listener(|this, _ev, win, cx| {
+                                    this.open_remote_cwd_editor(win, cx);
+                                }))
+                                .child(icon("folder", 14.0, theme.subtle))
+                                .child(SharedString::from(cwd_label)),
+                        )
+                    }),
             ))
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(em(2.0))
-                .opacity(if pinned { 1.0 } else { 0.0 })
-                .group_hover(group_name, |st| st.opacity(1.0))
-                .child(
-                    icon_btn(theme, 20.0)
-                        .id(SharedString::from(format!("rc-pin-{id}")))
-                        .tooltip(simple_tooltip(
-                            *theme,
-                            if pinned {
-                                tr(app.lang, "Lösen")
-                            } else {
-                                tr(app.lang, "Anheften")
-                            },
-                            None,
-                        ))
-                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            cx.stop_propagation();
-                            this.send_remote_pin(&pin_id, !pinned);
-                        }))
-                        .child(icon(
-                            if pinned { "pin-off" } else { "pin" },
-                            11.0,
-                            if pinned { theme.accent } else { theme.subtle },
-                        )),
-                )
-                .child(
-                    icon_btn_danger(theme, 20.0)
-                        .id(SharedString::from(format!("rc-del-{id}")))
-                        .tooltip(simple_tooltip(*theme, tr(app.lang, "Löschen"), None))
-                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            cx.stop_propagation();
-                            this.send_remote_delete(&del_id);
-                            cx.notify();
-                        }))
-                        .child(icon_for_danger_btn("trash-2", 11.0, theme)),
-                ),
-        )
-        .into_any_element()
-}
-
-fn render_remote_composer_controls(
-    app: &QuorumApp,
-    sess: &Value,
-    cx: &mut Context<QuorumApp>,
-) -> AnyElement {
-    let theme = &app.theme;
-    let sid = sess["id"].as_str().unwrap_or_default().to_owned();
-    let cur_prov = sess["provider"].as_str().unwrap_or("claude").to_owned();
-    let cur_chat_mode = sess["chatMode"]
-        .as_str()
-        .or_else(|| sess["options"]["chatMode"].as_str())
-        .unwrap_or("coding");
-    let cur_perm = sess["permissionMode"]
-        .as_str()
-        .or_else(|| sess["mode"].as_str())
-        .unwrap_or("default");
-    let cur_effort = sess["effort"]
-        .as_str()
-        .or_else(|| sess["options"]["effort"].as_str())
-        .unwrap_or("medium");
-    let cur_speed = sess["speed"]
-        .as_str()
-        .or_else(|| sess["options"]["speed"].as_str())
-        .unwrap_or("normal");
-    let cur_ultra = sess["ultracode"]
-        .as_bool()
-        .or_else(|| sess["options"]["ultracode"].as_bool())
-        .unwrap_or(false);
-
-    let provs = [
-        "claude",
-        "codex",
-        "antigravity",
-        "kimi",
-        "opencode",
-        "ollama",
-    ];
-    let next_prov = provs
-        .iter()
-        .position(|p| *p == cur_prov.as_str())
-        .map_or("claude", |i| provs[(i + 1) % provs.len()]);
-    let modes = ["coding", "text", "image", "model"];
-    let next_mode = modes
-        .iter()
-        .position(|m| *m == cur_chat_mode)
-        .map_or("coding", |i| modes[(i + 1) % modes.len()]);
-    let perms = ["default", "plan", "auto", "yolo"];
-    let next_perm = perms
-        .iter()
-        .position(|p| *p == cur_perm)
-        .map_or("default", |i| perms[(i + 1) % perms.len()]);
-    let efforts = ["low", "medium", "high", "max"];
-    let next_effort = efforts
-        .iter()
-        .position(|e| *e == cur_effort)
-        .map_or("medium", |i| efforts[(i + 1) % efforts.len()]);
-    let next_speed = if cur_speed == "fast" {
-        "normal"
-    } else {
-        "fast"
-    };
-
-    let sid_p = sid.clone();
-    let sid_m = sid.clone();
-    let sid_pm = sid.clone();
-    let sid_e = sid.clone();
-    let sid_s = sid.clone();
-    let sid_u = sid;
-
-    div()
-        .w_full()
-        .px(em(10.0))
-        .py(em(5.0))
-        .border_t_1()
-        .border_color(with_alpha(theme.border, 0.7))
-        .bg(with_alpha(theme.surface, 0.6))
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(em(5.0))
-        .child(
-            btn(theme)
-                .id("rc-ctl-prov")
-                .px(em(7.0))
-                .py(em(2.0))
-                .text_size(em(11.0))
-                .tooltip(simple_tooltip(*theme, "Anbieter auf Host wechseln", None))
-                .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                    this.send_remote_set_model(&sid_p, next_prov, "");
-                }))
-                .child(provider_mark(&cur_prov, 11.0))
-                .child(provider_meta(&cur_prov).name),
-        )
-        .child(
-            btn(theme)
-                .id("rc-ctl-mode")
-                .px(em(7.0))
-                .py(em(2.0))
-                .text_size(em(11.0))
-                .tooltip(simple_tooltip(*theme, "Chat-Modus umschalten", None))
-                .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                    this.send_remote_set_chat_mode(&sid_m, next_mode);
-                }))
-                .child(SharedString::from(format!("Modus: {cur_chat_mode}"))),
-        )
-        .child(
-            btn(theme)
-                .id("rc-ctl-perm")
-                .px(em(7.0))
-                .py(em(2.0))
-                .text_size(em(11.0))
-                .tooltip(simple_tooltip(
-                    *theme,
-                    "Berechtigungsmodus umschalten",
-                    None,
-                ))
-                .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                    this.send_remote_set_permission_mode(&sid_pm, next_perm);
-                }))
-                .child(SharedString::from(format!("Rechte: {cur_perm}"))),
-        )
-        .child(
-            btn(theme)
-                .id("rc-ctl-effort")
-                .px(em(7.0))
-                .py(em(2.0))
-                .text_size(em(11.0))
-                .tooltip(simple_tooltip(*theme, "Denktiefe umschalten", None))
-                .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                    this.send_remote_set_effort(&sid_e, next_effort);
-                }))
-                .child(SharedString::from(format!("Effort: {cur_effort}"))),
-        )
-        .child(
-            btn(theme)
-                .id("rc-ctl-speed")
-                .px(em(7.0))
-                .py(em(2.0))
-                .text_size(em(11.0))
-                .bg(if cur_speed == "fast" {
-                    theme.accent_soft
-                } else {
-                    theme.surface
-                })
-                .text_color(if cur_speed == "fast" {
-                    theme.accent
-                } else {
-                    theme.muted
-                })
-                .tooltip(simple_tooltip(*theme, "Tempo umschalten", None))
-                .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                    this.send_remote_set_speed(&sid_s, next_speed);
-                }))
-                .child(if cur_speed == "fast" {
-                    "Fast ⚡"
-                } else {
-                    "Normal"
-                }),
-        )
-        .child(
-            btn(theme)
-                .id("rc-ctl-ultra")
-                .px(em(7.0))
-                .py(em(2.0))
-                .text_size(em(11.0))
-                .bg(if cur_ultra {
-                    theme.accent_soft
-                } else {
-                    theme.surface
-                })
-                .text_color(if cur_ultra { theme.accent } else { theme.muted })
-                .tooltip(simple_tooltip(*theme, "Ultracode umschalten", None))
-                .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                    this.send_remote_set_ultracode(&sid_u, !cur_ultra);
-                }))
-                .child("Ultracode"),
-        )
-        .into_any_element()
-}
-
-fn render_remote_chat_header(
-    app: &QuorumApp,
-    sess: &serde_json::Value,
-    running: bool,
-    compacting: bool,
-    cx: &mut Context<QuorumApp>,
-) -> AnyElement {
-    let theme = &app.theme;
-    let sid = sess["id"].as_str().unwrap_or_default().to_owned();
-    let title = sess["title"].as_str().unwrap_or("Chat").to_owned();
-    let prov = sess["provider"].as_str().unwrap_or("claude").to_owned();
-    let model_label = sess["modelLabel"]
-        .as_str()
-        .or_else(|| sess["model"].as_str())
-        .unwrap_or(&prov)
-        .to_owned();
-    let effort = sess["effort"]
-        .as_str()
-        .filter(|e| !e.is_empty())
-        .map(ToOwned::to_owned);
-    let cwd = sess["cwd"].as_str().unwrap_or_default().trim().to_owned();
-    let has_cwd = !cwd.is_empty();
-    let cwd_short = if cwd.is_empty() {
-        "Ordner setzen".to_owned()
-    } else {
-        Path::new(&cwd)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&cwd)
-            .to_owned()
-    };
-    let cwd_for_edit = cwd.clone();
-    let cwd_sid = sid.clone();
-    let fork_id = sid.clone();
-    let zip_id = sid.clone();
-    let compact_id = sid;
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .border_b_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .child(
-            div()
-                .w_full()
-                .px(em(14.0))
-                .py(em(8.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(em(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(8.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(provider_mark(&prov, 14.0))
-                        .child(
-                            div()
-                                .text_size(em(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .truncate()
-                                .child(SharedString::from(title)),
-                        )
-                        .child(badge(theme, model_label, theme.muted, theme.overlay))
-                        .when_some(effort, |row, eff| {
-                            row.child(badge(theme, eff, theme.accent, theme.accent_soft))
-                        })
-                        .when(running, |row| {
-                            row.child(badge(theme, "Läuft", theme.accent, theme.accent_soft))
-                        })
-                        .when(compacting, |row| {
-                            row.child(badge(theme, "Kompaktiert …", theme.warn, theme.warn_soft))
-                        })
-                        .child(
-                            btn_ghost(theme)
-                                .id("rc-hdr-cwd-btn")
-                                .px(em(7.0))
-                                .py(em(2.0))
-                                .text_size(em(11.0))
-                                .tooltip(simple_tooltip(
-                                    *theme,
-                                    if cwd.is_empty() {
-                                        "Arbeitsordner auf Host festlegen".to_owned()
-                                    } else {
-                                        format!("{cwd} (klicken zum Ändern)")
-                                    },
-                                    None,
-                                ))
-                                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                    this.remote_ui.cwd_editing = !this.remote_ui.cwd_editing;
-                                    if this.remote_ui.cwd_editing {
-                                        this.remote_ui.cwd_input.update(cx, |i, cx| {
-                                            i.set_text(cwd_for_edit.clone(), cx);
-                                        });
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(icon("folder", 11.5, theme.subtle))
-                                .child(SharedString::from(cwd_short)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(4.0))
-                        .child(
-                            icon_btn(theme, 26.0)
-                                .id("rc-hdr-fork")
-                                .tooltip(simple_tooltip(*theme, "Chat duplizieren (Fork)", None))
-                                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                    this.send_remote_duplicate(&fork_id);
-                                    this.set_toast_tone(
-                                        "Remote-Chat dupliziert.",
-                                        ToastTone::Ok,
-                                        cx,
-                                    );
-                                }))
-                                .child(icon("git-branch", 13.0, theme.muted)),
-                        )
-                        .when(has_cwd, |row| {
-                            row.child(
-                                icon_btn(theme, 26.0)
-                                    .id("rc-hdr-zip")
-                                    .tooltip(simple_tooltip(
-                                        *theme,
-                                        "Workspace als Sandbox-ZIP auf Host erstellen",
-                                        None,
-                                    ))
-                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                        this.send_remote_export_zip(&zip_id);
-                                        this.set_toast_tone(
-                                            "Sandbox-ZIP auf Host gestartet.",
-                                            ToastTone::Info,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(icon("folder-archive", 13.0, theme.muted)),
-                            )
-                        })
-                        .child(
-                            icon_btn(theme, 26.0)
-                                .id("rc-hdr-compact")
-                                .tooltip(simple_tooltip(*theme, "Verlauf kompaktieren", None))
-                                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                    this.send_remote_compact(&compact_id);
-                                    this.set_toast_tone(
-                                        "Kompaktierung auf Host gestartet.",
-                                        ToastTone::Info,
-                                        cx,
-                                    );
-                                }))
-                                .child(icon("minimize-2", 13.0, theme.muted)),
-                        ),
-                ),
-        )
-        .when(app.remote_ui.cwd_editing, |wrap| {
-            wrap.child(
-                div()
-                    .px(em(14.0))
-                    .pb(em(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(em(6.0))
-                    .child(div().flex_1().child(app.remote_ui.cwd_input.clone()))
-                    .child(
-                        btn_primary(theme)
-                            .id("rc-cwd-save")
-                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                let val = this.remote_ui.cwd_input.read(cx).text().to_owned();
-                                this.send_remote_set_cwd(&cwd_sid, &val, cx);
-                            }))
-                            .child("Übernehmen"),
-                    )
-                    .child(
-                        btn_ghost(theme)
-                            .id("rc-cwd-cancel")
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.remote_ui.cwd_editing = false;
-                                cx.notify();
-                            }))
-                            .child("Abbrechen"),
-                    ),
-            )
-        })
-        .into_any_element()
-}
-
-fn render_remote_goal_banner(
-    app: &QuorumApp,
-    sess: &serde_json::Value,
-    cx: &mut Context<QuorumApp>,
-) -> AnyElement {
-    let theme = &app.theme;
-    let sid = sess["id"].as_str().unwrap_or_default().to_owned();
-    let goal = &sess["goal"];
-    let status = goal["status"].as_str().unwrap_or("active");
-    let objective = goal["objective"].as_str().unwrap_or_default().to_owned();
-    let last_note = goal["lastNote"]
-        .as_str()
-        .filter(|n| !n.is_empty())
-        .map(ToOwned::to_owned);
-    let iter = goal["iteration"].as_u64().unwrap_or(1);
-    let max_iter = goal["maxIterations"].as_u64().unwrap_or(0);
-    let round_text = if max_iter > 0 {
-        format!("Runde {iter}/{max_iter}")
-    } else {
-        format!("Runde {iter} · ∞")
-    };
-    let (status_label, tone_fg, tone_bg) = match status {
-        "achieved" => ("Ziel erreicht", theme.ok, theme.ok_soft),
-        "stopped" => ("Gestoppt", theme.warn, theme.warn_soft),
-        "blocked" => ("Blockiert", theme.warn, theme.warn_soft),
-        "max-reached" | "max_reached" => ("Rundenlimit", theme.warn, theme.warn_soft),
-        "failed" => ("Fehlgeschlagen", theme.bad, theme.bad_soft),
-        _ => ("Ziel aktiv", theme.accent, theme.accent_soft),
-    };
-    let is_active = status == "active";
-    let can_resume = !is_active && status != "achieved";
-    let stop_sid = sid.clone();
-    let resume_sid = sid.clone();
-    let clear_sid = sid;
-
-    div()
-        .w_full()
-        .px(em(14.0))
-        .py(em(8.0))
-        .bg(theme.overlay)
-        .border_b_1()
-        .border_color(with_alpha(tone_fg, 0.3))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(em(10.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(em(3.0))
-                .min_w_0()
-                .flex_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(6.0))
-                        .child(icon("flag", 12.0, tone_fg))
-                        .child(badge(theme, status_label, tone_fg, tone_bg))
-                        .child(
-                            div()
-                                .text_size(em(11.0))
-                                .text_color(theme.subtle)
-                                .child(SharedString::from(round_text)),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(em(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(SharedString::from(objective)),
-                )
-                .when_some(last_note, |col, note| {
-                    col.child(
-                        div()
-                            .text_size(em(11.5))
-                            .text_color(theme.muted)
-                            .child(SharedString::from(note)),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(em(6.0))
-                .when(is_active, |row| {
-                    row.child(
-                        btn_danger(theme)
-                            .id("rc-goal-stop")
-                            .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                                this.send_remote_goal_action(&stop_sid, "stop_goal");
-                            }))
-                            .child(icon("square", 11.0, theme.bad))
-                            .child("Stopp"),
-                    )
-                })
-                .when(can_resume, |row| {
-                    row.child(
-                        btn_primary(theme)
-                            .id("rc-goal-resume")
-                            .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                                this.send_remote_goal_action(&resume_sid, "resume_goal");
-                            }))
-                            .child(icon("play", 11.0, theme.accent_fg))
-                            .child("Weiter"),
-                    )
-                })
-                .child(
-                    icon_btn(theme, 24.0)
-                        .id("rc-goal-clear")
-                        .tooltip(simple_tooltip(*theme, "Ziel entfernen", None))
-                        .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                            this.send_remote_goal_action(&clear_sid, "clear_goal");
-                        }))
-                        .child(icon("x", 12.0, theme.muted)),
-                ),
-        )
-        .into_any_element()
-}
-
-fn render_remote_message(
-    app: &QuorumApp,
-    msg: &serde_json::Value,
-    mi: usize,
-    cx: &mut Context<QuorumApp>,
-) -> AnyElement {
-    let theme = &app.theme;
-    let role = msg["role"].as_str().unwrap_or("assistant");
-    let msg_id = msg["id"].as_str().unwrap_or("");
-    let blocks = msg["blocks"].as_array();
-
-    if role == "system" {
-        let key = format!("rc-sys-{msg_id}-{mi}");
-        let expanded = app.remote_ui.expanded_blocks.contains(&key);
-        let toggle_key = key.clone();
-        let text = blocks.map_or_default(|arr| {
-            arr.iter()
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
-        let comp = msg.get("compaction");
-        let title = if let Some(c) = comp.filter(|v| v.is_object()) {
-            let n = c["messages"].as_u64().unwrap_or(0);
-            format!("Kompaktierte Zusammenfassung ({n} Nachrichten)")
-        } else {
-            "System-Zusammenfassung".to_owned()
-        };
-        return div()
-            .w_full()
-            .px(em(12.0))
-            .py(em(8.0))
-            .rounded(theme.radius_sm)
-            .bg(theme.overlay)
-            .border_1()
-            .border_color(theme.border)
-            .flex()
-            .flex_col()
-            .gap(em(6.0))
-            .child(
-                div()
-                    .id(SharedString::from(key))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                        if !this.remote_ui.expanded_blocks.remove(&toggle_key) {
-                            this.remote_ui.expanded_blocks.insert(toggle_key.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(em(6.0))
-                            .child(icon("minimize-2", 12.0, theme.accent))
-                            .child(
-                                div()
-                                    .text_size(em(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.muted)
-                                    .child(SharedString::from(title)),
-                            ),
-                    )
-                    .child(icon(
-                        if expanded {
-                            "chevron-up"
-                        } else {
-                            "chevron-down"
-                        },
-                        12.0,
-                        theme.subtle,
-                    )),
-            )
-            .when(expanded && !text.is_empty(), |col| {
-                col.child(render_markdown(
-                    theme,
-                    app.lang,
-                    &text,
-                    &format!("rc-sys-md-{msg_id}-{mi}"),
-                    false,
-                ))
+            .when(app.remote_ui.options_open, |d| {
+                d.child(render_remote_options_panel(app, &meta, cx))
             })
             .into_any_element();
     }
 
-    if role == "user" {
-        let text = blocks.map_or_default(|arr| {
-            arr.iter()
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
-        return div()
-            .w_full()
-            .flex()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(em(680.0))
-                    .px(em(14.0))
-                    .py(em(10.0))
-                    .rounded(theme.radius_lg)
-                    .bg(theme.overlay)
-                    .border_1()
-                    .border_color(theme.border_strong)
-                    .text_size(em(13.5))
-                    .text_color(theme.text)
-                    .child(SharedString::from(text)),
-            )
-            .into_any_element();
-    }
+    let total_msgs = messages.len();
+    let visible_limit = app
+        .remote_ui
+        .visible_limit
+        .get(&sid)
+        .copied()
+        .unwrap_or(DEFAULT_VISIBLE_MESSAGES);
+    let start_idx = total_msgs.saturating_sub(visible_limit);
+    let hidden_msgs = start_idx;
+    let sid_load_more = sid.clone();
+    let last_assistant_idx = if meta.running {
+        messages.iter().rposition(|m| m.role == "assistant")
+    } else {
+        None
+    };
 
-    let mut children: Vec<AnyElement> = Vec::new();
-    if let Some(arr) = blocks {
-        for (bi, block) in arr.iter().enumerate() {
-            let kind = block["kind"].as_str().unwrap_or("text");
-            let bkey = format!("rc-blk-{msg_id}-{mi}-{bi}");
-            let is_open = app.remote_ui.expanded_blocks.contains(&bkey);
-            match kind {
-                "text" => {
-                    if let Some(text) = block["text"].as_str()
-                        && !text.is_empty()
-                    {
-                        children.push(render_markdown(
-                            theme,
-                            app.lang,
-                            text,
-                            &format!("rc-{msg_id}-{mi}-{bi}"),
-                            false,
-                        ));
-                    }
-                }
-                "inject" => {
-                    if let Some(text) = block["text"].as_str()
-                        && !text.trim().is_empty()
-                    {
-                        children.push(
-                            div()
-                                .w_full()
-                                .flex()
-                                .justify_end()
-                                .child(
-                                    div()
-                                        .max_w(em(560.0))
-                                        .px(em(10.0))
-                                        .py(em(6.0))
-                                        .rounded(theme.radius_sm)
-                                        .bg(theme.accent_soft)
-                                        .border_1()
-                                        .border_color(with_alpha(theme.accent, 0.35))
-                                        .flex()
-                                        .items_center()
-                                        .gap(em(6.0))
-                                        .child(badge(theme, "Direkt", theme.accent, theme.surface))
-                                        .child(
-                                            div()
-                                                .text_size(em(12.0))
-                                                .text_color(theme.text)
-                                                .child(SharedString::from(text.to_owned())),
-                                        ),
-                                )
-                                .into_any_element(),
-                        );
-                    }
-                }
-                "image" => {
-                    let path = block["path"]
-                        .as_str()
-                        .filter(|p| cached_image_exists(p))
-                        .map(ToOwned::to_owned);
-                    let alt = block["alt"]
-                        .as_str()
-                        .or_else(|| block["prompt"].as_str())
-                        .unwrap_or("Bild")
-                        .to_owned();
-                    children.push(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(em(4.0))
-                            .when_some(path, |col, p| {
-                                col.child(
-                                    img(PathBuf::from(p))
-                                        .max_w(em(380.0))
-                                        .max_h(em(380.0))
-                                        .rounded(theme.radius_sm),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_size(em(11.0))
-                                    .text_color(theme.subtle)
-                                    .child(SharedString::from(format!("🖼 {alt}"))),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                "thinking" => {
-                    if let Some(text) = block["text"].as_str()
-                        && !text.trim().is_empty()
-                    {
-                        let preview: String = text.trim().chars().take(160).collect();
-                        let toggle_k = bkey.clone();
-                        children.push(
-                            div()
-                                .rounded(theme.radius_sm)
-                                .bg(theme.overlay)
-                                .border_1()
-                                .border_color(theme.border)
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .id(SharedString::from(bkey))
-                                        .px(em(10.0))
-                                        .py(em(7.0))
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .gap(em(6.0))
-                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                            if !this.remote_ui.expanded_blocks.remove(&toggle_k) {
-                                                this.remote_ui
-                                                    .expanded_blocks
-                                                    .insert(toggle_k.clone());
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(icon("sparkles", 12.0, theme.subtle))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(em(11.5))
-                                                .text_color(theme.subtle)
-                                                .truncate()
-                                                .child(SharedString::from(if is_open {
-                                                    "Gedankengang".to_owned()
-                                                } else {
-                                                    preview
-                                                })),
-                                        )
-                                        .child(icon(
-                                            if is_open {
-                                                "chevron-up"
-                                            } else {
-                                                "chevron-down"
-                                            },
-                                            11.5,
-                                            theme.subtle,
-                                        )),
-                                )
-                                .when(is_open, |col| {
-                                    col.child(
-                                        div()
-                                            .px(em(10.0))
-                                            .pb(em(8.0))
-                                            .text_size(em(11.5))
-                                            .text_color(theme.muted)
-                                            .child(SharedString::from(text.to_owned())),
-                                    )
-                                })
-                                .into_any_element(),
-                        );
-                    }
-                }
-                "tool" => {
-                    let name = block["name"].as_str().unwrap_or("Werkzeug");
-                    let status = block["status"].as_str().unwrap_or_else(|| {
-                        if block["running"].as_bool().unwrap_or(false) {
-                            "running"
-                        } else if block["isError"].as_bool().unwrap_or(false) {
-                            "error"
-                        } else {
-                            "done"
-                        }
-                    });
-                    let (icon_name, icon_color) = match status {
-                        "running" => ("wrench", theme.accent),
-                        "error" => ("x", theme.bad),
-                        _ => ("check", theme.ok),
-                    };
-                    let input_str = block
-                        .get("input")
-                        .filter(|v| !v.is_null())
-                        .map_or_default(|v| serde_json::to_string_pretty(v).unwrap_or_default());
-                    let output_str = block["output"].as_str().unwrap_or_default().to_owned();
-                    let has_body = !input_str.is_empty() || !output_str.is_empty();
-                    let toggle_k = bkey.clone();
-                    children.push(
-                        div()
-                            .rounded(theme.radius_sm)
-                            .bg(theme.overlay)
-                            .border_1()
-                            .border_color(theme.border)
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .id(SharedString::from(bkey))
-                                    .px(em(10.0))
-                                    .py(em(6.0))
-                                    .when(has_body, |d| d.cursor_pointer())
-                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                        if has_body {
-                                            if !this.remote_ui.expanded_blocks.remove(&toggle_k) {
-                                                this.remote_ui
-                                                    .expanded_blocks
-                                                    .insert(toggle_k.clone());
-                                            }
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(em(7.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(em(7.0))
-                                            .child(icon(icon_name, 12.0, icon_color))
-                                            .child(
-                                                div()
-                                                    .text_size(em(12.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(theme.muted)
-                                                    .child(SharedString::from(name.to_owned())),
-                                            ),
-                                    )
-                                    .when(has_body, |r| {
-                                        r.child(icon(
-                                            if is_open {
-                                                "chevron-up"
-                                            } else {
-                                                "chevron-down"
-                                            },
-                                            11.5,
-                                            theme.subtle,
-                                        ))
-                                    }),
-                            )
-                            .when(is_open && has_body, |col| {
-                                col.child(
-                                    div()
-                                        .px(em(10.0))
-                                        .pb(em(8.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(em(4.0))
-                                        .font_family("JetBrains Mono")
-                                        .text_size(em(11.0))
-                                        .text_color(theme.subtle)
-                                        .when(!input_str.is_empty(), |c| {
-                                            c.child(SharedString::from(input_str))
-                                        })
-                                        .when(!output_str.is_empty(), |c| {
-                                            let cut: String =
-                                                output_str.chars().take(1200).collect();
-                                            c.child(
-                                                div()
-                                                    .text_color(theme.muted)
-                                                    .child(SharedString::from(cut)),
-                                            )
-                                        }),
-                                )
-                            })
-                            .into_any_element(),
-                    );
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if let Some(usage) = msg.get("usage").filter(|u| u.is_object()) {
-        let inp = usage["inputTokens"].as_u64().unwrap_or(0);
-        let out = usage["outputTokens"].as_u64().unwrap_or(0);
-        let dur_ms = usage["durationMs"].as_u64().unwrap_or(0);
-        let cost = usage["costUsd"].as_f64().unwrap_or(0.0);
-        let mut parts = Vec::new();
-        if inp > 0 || out > 0 {
-            parts.push(format!(
-                "{} in · {} out",
-                fmt_compact_tokens(inp),
-                fmt_compact_tokens(out)
-            ));
-        }
-        if dur_ms > 0 {
-            parts.push(format!("{:.1}s", dur_ms as f64 / 1000.0));
-        }
-        if cost > 0.0 {
-            parts.push(format!("${cost:.4}"));
-        }
-        if !parts.is_empty() {
-            children.push(
-                div()
-                    .pt(em(2.0))
-                    .text_size(em(10.5))
-                    .text_color(theme.subtle)
-                    .child(SharedString::from(parts.join(" · ")))
-                    .into_any_element(),
-            );
-        }
-    }
-
-    if let Some(err) = msg["error"].as_str().filter(|e| !e.is_empty()) {
-        children.push(
-            div()
-                .px(em(10.0))
-                .py(em(7.0))
-                .rounded(theme.radius_sm)
-                .bg(theme.bad_soft)
-                .border_1()
-                .border_color(with_alpha(theme.bad, 0.3))
-                .text_size(em(12.0))
-                .text_color(theme.bad)
-                .child(SharedString::from(err.to_owned()))
-                .into_any_element(),
-        );
-    }
+    let max_y: f32 = app.remote_ui.messages_scroll.max_offset().y.into();
+    let cur_y: f32 = app.remote_ui.messages_scroll.offset().y.into();
+    let show_jump_bottom = !app.remote_ui.follow_bottom && max_y > 80.0 && (max_y + cur_y) > 96.0;
 
     div()
-        .w_full()
+        .relative()
+        .size_full()
         .flex()
+        .min_h_0()
         .child(
             div()
-                .max_w(em(720.0))
-                .px(em(14.0))
-                .py(em(10.0))
-                .rounded(theme.radius_lg)
-                .bg(theme.surface)
-                .border_1()
-                .border_color(theme.border)
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
                 .flex()
                 .flex_col()
-                .gap(em(8.0))
-                .children(children),
+                .min_h_0()
+                .child({
+                    let weak_app = cx.entity().downgrade();
+                    smooth_scroll_container(
+                        div().id("rc-messages-scroll"),
+                        "rc-messages-scroll",
+                        &app.remote_ui.messages_scroll,
+                    )
+                    .on_scrollbar_change(move |handle, _win, cx| {
+                        let max_off: f32 = handle.max_offset().y.into();
+                        let cur_off: f32 = handle.offset().y.into();
+                        let next_follow = max_off <= 4.0 || (max_off + cur_off) <= 64.0;
+                        let next_scrolled_up = !next_follow && max_off > 80.0;
+                        let _ = weak_app.update(cx, |this, cx| {
+                            if this.remote_ui.follow_bottom != next_follow
+                                || this.remote_ui.scrolled_up != next_scrolled_up
+                            {
+                                this.remote_ui.follow_bottom = next_follow;
+                                this.remote_ui.scrolled_up = next_scrolled_up;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, win, cx| {
+                        let outcome = handle_smooth_scroll_event(
+                            "rc-messages-scroll",
+                            &this.remote_ui.messages_scroll,
+                            ev,
+                            win,
+                            cx,
+                        );
+                        let next_follow = if outcome.dy > 0.5 && outcome.max_y > 20.0 {
+                            false
+                        } else {
+                            outcome.max_y <= 4.0 || (outcome.max_y + outcome.target_y) <= 64.0
+                        };
+                        let next_scrolled_up = !next_follow && outcome.max_y > 80.0;
+                        if this.remote_ui.follow_bottom != next_follow
+                            || this.remote_ui.scrolled_up != next_scrolled_up
+                        {
+                            this.remote_ui.follow_bottom = next_follow;
+                            this.remote_ui.scrolled_up = next_scrolled_up;
+                            cx.notify();
+                        }
+                    }))
+                    .px(em(16.0))
+                    .py(em(24.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(chat_switch_enter(
+                        SharedString::from(format!("rc-chat-body-in-{sid}")),
+                        div()
+                            .w_full()
+                            .when_some(theme.chat_width.max_width_em(), |d, mw| d.max_w(em(mw)))
+                            .flex()
+                            .flex_col()
+                            .gap(em(theme.density.msg_gap_em()))
+                            .when(hidden_msgs > 0, |col| {
+                                col.child(
+                                    div().w_full().flex().justify_center().child(
+                                        btn(theme)
+                                            .id("rc-chat-load-older")
+                                            .rounded_full()
+                                            .px(em(14.0))
+                                            .py(em(5.0))
+                                            .text_size(em(11.5))
+                                            .text_color(theme.muted)
+                                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                                let entry = this
+                                                    .remote_ui
+                                                    .visible_limit
+                                                    .entry(sid_load_more.clone())
+                                                    .or_insert(DEFAULT_VISIBLE_MESSAGES);
+                                                *entry = entry.saturating_add(50);
+                                                cx.notify();
+                                            }))
+                                            .child(icon("history", 12.5, theme.subtle))
+                                            .child(SharedString::from(format!(
+                                                "Ältere Nachrichten laden (+{hidden_msgs})"
+                                            ))),
+                                    ),
+                                )
+                            })
+                            .children(messages[start_idx..].iter().enumerate().map(
+                                |(offset, msg)| {
+                                    let idx = start_idx + offset;
+                                    let is_live = last_assistant_idx == Some(idx);
+                                    render_remote_message(app, &sid, msg, is_live, cx)
+                                },
+                            )),
+                    ))
+                })
+                .when(show_jump_bottom || app.remote_ui.scrolled_up, |col| {
+                    col.child(
+                        div()
+                            .w_full()
+                            .pb(em(4.0))
+                            .flex()
+                            .justify_center()
+                            .child(pop_in(
+                                "rc-chat-jump-bottom-pop",
+                                btn(theme)
+                                    .id("rc-chat-jump-bottom-btn")
+                                    .rounded_full()
+                                    .px(em(12.0))
+                                    .py(em(4.5))
+                                    .bg(theme.overlay)
+                                    .border_color(theme.border_strong)
+                                    .text_size(em(11.5))
+                                    .text_color(theme.text)
+                                    .on_click(cx.listener(|this, _ev, win, cx| {
+                                        let max_off: f32 =
+                                            this.remote_ui.messages_scroll.max_offset().y.into();
+                                        this.remote_ui.follow_bottom = true;
+                                        this.remote_ui.scrolled_up = false;
+                                        smooth_scroll_to_y(
+                                            "rc-messages-scroll",
+                                            &this.remote_ui.messages_scroll,
+                                            -max_off,
+                                            win,
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .child(icon("arrow-down", 12.5, theme.accent))
+                                    .child(tr(lang, "Zum Ende scrollen")),
+                            )),
+                    )
+                })
+                .when(!detail_queued.is_empty(), |col| {
+                    col.child(render_remote_queued_bar(app, &sid, &detail_queued, cx))
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .px(em(16.0))
+                        .pb(em(14.0))
+                        .pt(em(4.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .flex_shrink_0()
+                        .child(render_remote_composer_block(app, &meta, false, cx)),
+                ),
         )
+        .when(app.remote_ui.options_open, |d| {
+            d.child(render_remote_options_panel(app, &meta, cx))
+        })
         .into_any_element()
 }
 
-fn render_remote_queue_strip(
+fn render_remote_queued_bar(
     app: &QuorumApp,
-    sid: &str,
-    queued: &[serde_json::Value],
+    session_id: &str,
+    queued: &[Value],
     cx: &mut Context<QuorumApp>,
 ) -> AnyElement {
     let theme = &app.theme;
-    div()
-        .w_full()
-        .px(em(12.0))
-        .py(em(8.0))
-        .border_t_1()
-        .border_color(theme.border)
-        .bg(theme.overlay)
-        .flex()
-        .flex_col()
-        .gap(em(4.0))
-        .child(
-            div()
-                .text_size(em(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.subtle)
-                .child(SharedString::from(format!(
-                    "IN DER WARTESCHLANGE ({})",
-                    queued.len()
-                ))),
-        )
-        .children(queued.iter().map(|q| {
-            let qid = q["id"].as_str().unwrap_or_default().to_owned();
-            let qtext = q["text"].as_str().unwrap_or_default().to_owned();
-            let send_sid = sid.to_owned();
-            let send_qid = qid.clone();
-            let drop_sid = sid.to_owned();
-            let drop_qid = qid.clone();
-            div()
-                .w_full()
-                .px(em(8.0))
-                .py(em(4.0))
-                .rounded(theme.radius_sm)
-                .bg(theme.surface)
-                .flex()
-                .items_center()
-                .gap(em(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(em(12.0))
-                        .text_color(theme.text)
-                        .truncate()
-                        .child(SharedString::from(qtext)),
-                )
-                .child(
-                    icon_btn(theme, 22.0)
-                        .id(SharedString::from(format!("rc-q-send-{qid}")))
-                        .tooltip(simple_tooltip(*theme, "Jetzt senden", None))
-                        .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                            this.send_remote_send_queued_now(&send_sid, &send_qid);
-                        }))
-                        .child(icon("send", 11.5, theme.accent)),
-                )
-                .child(
-                    icon_btn(theme, 22.0)
-                        .id(SharedString::from(format!("rc-q-rm-{qid}")))
-                        .tooltip(simple_tooltip(*theme, "Entfernen", None))
-                        .on_click(cx.listener(move |this, _ev, _win, _cx| {
-                            this.send_remote_unqueue(&drop_sid, &drop_qid);
-                        }))
-                        .child(icon("x", 11.5, theme.muted)),
-                )
-        }))
-        .into_any_element()
+    let lang = app.lang;
+
+    banner_enter(
+        "rc-chat-queued-bar-in",
+        div()
+            .w_full()
+            .px(em(16.0))
+            .pb(em(6.0))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w_full()
+                    .when_some(theme.chat_width.max_width_em(), |d, mw| d.max_w(em(mw)))
+                    .p(em(8.0))
+                    .rounded(theme.radius)
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .flex_col()
+                    .gap(em(5.0))
+                    .child(
+                        div()
+                            .text_size(em(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.subtle)
+                            .child(SharedString::from(format!(
+                                "{} ({})",
+                                tr(lang, "Warteschlange"),
+                                queued.len()
+                            ))),
+                    )
+                    .children(queued.iter().map(|q| {
+                        let qid = q["id"].as_str().unwrap_or_default().to_owned();
+                        let qtext = q["text"].as_str().unwrap_or_default().to_owned();
+                        let send_sid = session_id.to_owned();
+                        let send_qid = qid.clone();
+                        let drop_sid = session_id.to_owned();
+                        let drop_qid = qid.clone();
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(em(6.0))
+                            .px(em(8.0))
+                            .py(em(4.0))
+                            .rounded(theme.radius_sm)
+                            .bg(theme.overlay)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(em(12.0))
+                                    .text_color(theme.text)
+                                    .truncate()
+                                    .child(SharedString::from(qtext)),
+                            )
+                            .child(
+                                icon_btn(theme, 22.0)
+                                    .id(SharedString::from(format!("rc-q-now-{qid}")))
+                                    .tooltip(simple_tooltip(*theme, tr(lang, "Jetzt senden"), None))
+                                    .on_click(cx.listener(move |this, _ev, _win, _cx| {
+                                        this.send_remote_send_queued_now(&send_sid, &send_qid);
+                                    }))
+                                    .child(icon_for_btn("send", 11.5, theme)),
+                            )
+                            .child(
+                                icon_btn_danger(theme, 22.0)
+                                    .id(SharedString::from(format!("rc-q-rm-{qid}")))
+                                    .tooltip(simple_tooltip(
+                                        *theme,
+                                        tr(lang, "Aus Warteschlange entfernen"),
+                                        None,
+                                    ))
+                                    .on_click(cx.listener(move |this, _ev, _win, _cx| {
+                                        this.send_remote_unqueue(&drop_sid, &drop_qid);
+                                    }))
+                                    .child(icon_for_danger_btn("x", 12.0, theme)),
+                            )
+                    })),
+            ),
+    )
+    .into_any_element()
+}
+
+fn selected_detail_from_state<'a>(state: &'a Value, selected_id: &str) -> Option<&'a Value> {
+    if let Some(detail) = state.get("selectedDetail").filter(|d| d.is_object())
+        && detail["id"].as_str() == Some(selected_id)
+    {
+        return Some(detail);
+    }
+    state.get("details")?.get(selected_id)
+}
+
+fn parse_remote_providers(state: Option<&Value>) -> Vec<RemoteProviderEntry> {
+    let Some(arr) = state.and_then(|s| s["providers"].as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|p| {
+            let id = p["id"].as_str()?.to_owned();
+            let fallback = provider_meta(&id);
+            let name = p["name"].as_str().unwrap_or(fallback.name).to_owned();
+            let vendor = p["vendor"].as_str().unwrap_or(fallback.vendor).to_owned();
+            let installed = p["installed"].as_bool().unwrap_or(true);
+            let text_only = p["textOnly"]
+                .as_bool()
+                .unwrap_or_else(|| matches!(id.as_str(), "ollama" | "local" | "api"));
+            let supports_direct = p["supportsDirect"]
+                .as_bool()
+                .unwrap_or(fallback.supports_direct);
+            let supports_ultracode = p["supportsUltracode"]
+                .as_bool()
+                .unwrap_or(fallback.supports_ultracode);
+            let modes = p["modes"].as_array().map_or_else(Vec::new, |m_arr| {
+                m_arr
+                    .iter()
+                    .filter_map(|m| {
+                        Some(RemoteModeEntry {
+                            id: m["id"].as_str()?.to_owned(),
+                            label: m["label"].as_str().unwrap_or_default().to_owned(),
+                            hint: m["hint"].as_str().unwrap_or_default().to_owned(),
+                        })
+                    })
+                    .collect()
+            });
+            let models = p["models"].as_array().map_or_else(Vec::new, |m_arr| {
+                m_arr
+                    .iter()
+                    .filter_map(|m| {
+                        let mid = m["id"].as_str()?.to_owned();
+                        let label = m["label"].as_str().unwrap_or(&mid).to_owned();
+                        let group = m["group"]
+                            .as_str()
+                            .filter(|g| !g.is_empty())
+                            .map(ToOwned::to_owned);
+                        let efforts = m["efforts"].as_array().map_or_else(Vec::new, |ea| {
+                            ea.iter()
+                                .filter_map(|e| e.as_str().map(ToOwned::to_owned))
+                                .collect()
+                        });
+                        let speed_tiers = m["speedTiers"].as_array().map_or_else(Vec::new, |sa| {
+                            sa.iter()
+                                .filter_map(|s| serde_json::from_value::<SpeedTier>(s.clone()).ok())
+                                .collect()
+                        });
+                        Some(RemoteModelEntry {
+                            id: mid,
+                            label,
+                            group,
+                            efforts,
+                            speed_tiers,
+                            image: m["image"].as_bool().unwrap_or(false),
+                            image_engine: m["imageEngine"]
+                                .as_str()
+                                .filter(|e| !e.is_empty())
+                                .map(ToOwned::to_owned),
+                        })
+                    })
+                    .collect()
+            });
+            Some(RemoteProviderEntry {
+                id,
+                name,
+                vendor,
+                installed,
+                text_only,
+                supports_direct,
+                supports_ultracode,
+                modes,
+                models,
+            })
+        })
+        .collect()
+}
+
+fn parse_remote_limits(state: Option<&Value>) -> Vec<RemoteLimitEntry> {
+    let Some(arr) = state.and_then(|s| s["limits"].as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|entry| {
+            Some(RemoteLimitEntry {
+                provider: entry["provider"].as_str()?.to_owned(),
+                label: entry["label"].as_str()?.to_owned(),
+                percent: entry["percent"].as_f64()?,
+                kind: entry["kind"].as_str().unwrap_or("used").to_owned(),
+                reset: entry["reset"]
+                    .as_str()
+                    .filter(|r| !r.is_empty())
+                    .map(ToOwned::to_owned),
+            })
+        })
+        .collect()
+}
+
+fn parse_remote_goal(val: Option<&Value>) -> Option<GoalState> {
+    let obj = val?.as_object()?;
+    let objective = obj.get("objective")?.as_str()?.to_owned();
+    let status = match obj
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("active")
+    {
+        "achieved" => GoalStatus::Achieved,
+        "stopped" => GoalStatus::Stopped,
+        "blocked" => GoalStatus::Blocked,
+        "max-reached" | "max_reached" => GoalStatus::MaxReached,
+        "failed" => GoalStatus::Failed,
+        _ => GoalStatus::Active,
+    };
+    Some(GoalState {
+        objective,
+        verify_cmd: obj
+            .get("verifyCmd")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned),
+        status,
+        iteration: obj
+            .get("iteration")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .min(u32::MAX as u64) as u32,
+        max_iterations: obj
+            .get("maxIterations")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32,
+        consecutive_errors: 0,
+        last_note: obj
+            .get("lastNote")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned),
+        started_at: 0,
+        updated_at: 0,
+    })
+}
+
+fn parse_remote_agents(val: Option<&Value>) -> Option<RemoteAgentsInfo> {
+    let obj = val?.as_object()?;
+    let items: Vec<RemoteAgentItem> =
+        obj.get("items")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let status = item["status"].as_str().unwrap_or_default().to_owned();
+                        let active = item["active"].as_bool().unwrap_or_else(|| {
+                            let low = status.to_lowercase();
+                            low.contains("aktiv")
+                                || low.contains("läuft")
+                                || low.contains("working")
+                        });
+                        let waiting = item["waiting"].as_bool().unwrap_or_else(|| {
+                            let low = status.to_lowercase();
+                            low.contains("wart") || low.contains("waiting")
+                        });
+                        Some(RemoteAgentItem {
+                            name: item["name"].as_str()?.to_owned(),
+                            status,
+                            active,
+                            waiting,
+                        })
+                    })
+                    .collect()
+            });
+    let swarm_title = obj
+        .get("swarmTitle")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let is_swarm = swarm_title.is_some()
+        || obj
+            .get("items")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|i| i["kind"].as_str() == Some("swarm")));
+    Some(RemoteAgentsInfo {
+        active_count: obj.get("activeCount").and_then(Value::as_u64).unwrap_or(0) as usize,
+        waiting_count: obj.get("waitingCount").and_then(Value::as_u64).unwrap_or(0) as usize,
+        is_swarm,
+        swarm_title,
+        items,
+    })
+}
+
+fn build_remote_composer_meta(
+    app: &QuorumApp,
+    state: Option<&Value>,
+    sess: &Value,
+    detail: Option<&Value>,
+    messages: &[Message],
+) -> RemoteComposerMeta {
+    let session_id = sess["id"].as_str().unwrap_or_default().to_owned();
+    let provider = sess["provider"].as_str().unwrap_or("claude").to_owned();
+    let providers = parse_remote_providers(state);
+    let prov_entry = providers.iter().find(|p| p.id == provider);
+    let prov_fallback = provider_meta(&provider);
+
+    let model_id = sess["model"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let image_engine = sess["imageGen"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let model_entry = prov_entry.and_then(|p| {
+        model_id
+            .as_deref()
+            .and_then(|mid| p.models.iter().find(|m| m.id == mid))
+            .or_else(|| {
+                image_engine.as_deref().and_then(|eng| {
+                    p.models
+                        .iter()
+                        .find(|m| m.image_engine.as_deref() == Some(eng))
+                })
+            })
+            .or_else(|| p.models.first())
+    });
+    let model_label = sess["modelLabel"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| model_entry.map(|m| m.label.clone()))
+        .unwrap_or_else(|| prov_fallback.name.to_owned());
+
+    let mode_id = sess["permissionMode"]
+        .as_str()
+        .or_else(|| sess["mode"].as_str())
+        .unwrap_or("default")
+        .to_owned();
+    let modes: Vec<RemoteModeEntry> = prov_entry.filter(|p| !p.modes.is_empty()).map_or_else(
+        || {
+            modes_for_provider(&provider)
+                .iter()
+                .map(|m| RemoteModeEntry {
+                    id: m.id.to_owned(),
+                    label: m.label.to_owned(),
+                    hint: m.hint.to_owned(),
+                })
+                .collect()
+        },
+        |p| {
+            p.modes
+                .iter()
+                .map(|m| RemoteModeEntry {
+                    id: m.id.clone(),
+                    label: m.label.clone(),
+                    hint: m.hint.clone(),
+                })
+                .collect()
+        },
+    );
+    let mode_label_str = modes.iter().find(|m| m.id == mode_id).map_or_else(
+        || mode_label(&provider, &mode_id).to_owned(),
+        |m| m.label.clone(),
+    );
+
+    let efforts = model_entry.map_or_else(Vec::new, |m| m.efforts.clone());
+    let speed_tiers = model_entry.map_or_else(Vec::new, |m| m.speed_tiers.clone());
+    let current_effort = sess["effort"]
+        .as_str()
+        .or_else(|| sess["options"]["effort"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let current_speed = sess["speed"]
+        .as_str()
+        .or_else(|| sess["options"]["speed"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let chat_kind = sess["chatMode"]
+        .as_str()
+        .or_else(|| sess["options"]["chatMode"].as_str())
+        .unwrap_or("coding")
+        .to_owned();
+    let ultracode = sess["ultracode"]
+        .as_bool()
+        .or_else(|| sess["options"]["ultracode"].as_bool())
+        .unwrap_or(false);
+    let supports_direct = prov_entry.map_or(prov_fallback.supports_direct, |p| p.supports_direct);
+    let supports_ultracode =
+        prov_entry.map_or(prov_fallback.supports_ultracode, |p| p.supports_ultracode);
+    let full_cwd = sess["cwd"].as_str().unwrap_or_default().trim().to_owned();
+    let msg_count = messages
+        .len()
+        .max(sess["messageCount"].as_u64().unwrap_or(0) as usize);
+    let chat_tokens = estimate_tokens(messages);
+    let banner = detail
+        .and_then(|d| d.get("banner"))
+        .filter(|b| b.is_object())
+        .and_then(|b| {
+            let txt = b["text"]
+                .as_str()
+                .or_else(|| b["message"].as_str())
+                .filter(|s| !s.trim().is_empty())?;
+            let kind = b["kind"]
+                .as_str()
+                .or_else(|| b["tone"].as_str())
+                .unwrap_or("info");
+            Some((kind.to_owned(), txt.to_owned()))
+        });
+    let projects = state
+        .and_then(|s| s["projects"].as_array())
+        .map_or_else(Vec::new, |arr| {
+            arr.iter()
+                .filter_map(|p| {
+                    p.as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(ToOwned::to_owned)
+                })
+                .collect()
+        });
+
+    RemoteComposerMeta {
+        session_id,
+        provider,
+        model_id,
+        model_label,
+        image_engine,
+        mode_id,
+        mode_label: mode_label_str,
+        modes,
+        efforts,
+        current_effort,
+        speed_tiers,
+        current_speed,
+        chat_kind,
+        ultracode,
+        supports_direct,
+        supports_ultracode,
+        full_cwd,
+        msg_count,
+        chat_tokens,
+        running: sess["running"].as_bool().unwrap_or(false),
+        compacting: sess["compacting"].as_bool().unwrap_or(false),
+        can_send: app.remote_ui.composer_has_text,
+        goal: parse_remote_goal(sess.get("goal")),
+        banner,
+        agents: parse_remote_agents(sess.get("agentsSummary")),
+        providers,
+        limits: parse_remote_limits(state),
+        projects,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RemoteLimitEntry, parse_remote_goal};
+    use quorum_core::goal::GoalStatus;
+    use serde_json::json;
+
+    #[test]
+    fn parses_remote_goal_variants_and_infinite_max_iterations() {
+        let g = parse_remote_goal(Some(&json!({
+            "objective": "Make tests pass",
+            "status": "max_reached",
+            "iteration": 4,
+            "maxIterations": 0,
+            "verifyCmd": "cargo test",
+            "lastNote": "Checking"
+        })))
+        .expect("goal should parse");
+
+        assert_eq!(g.objective, "Make tests pass");
+        assert_eq!(g.status, GoalStatus::MaxReached);
+        assert_eq!(g.iteration, 4);
+        assert_eq!(g.max_iterations, 0);
+        assert_eq!(g.format_progress(), "Runde 4/∞");
+        assert_eq!(g.verify_cmd.as_deref(), Some("cargo test"));
+    }
+
+    #[test]
+    fn normalizes_remaining_and_used_remote_limit_percentages() {
+        let used = RemoteLimitEntry {
+            provider: "claude".to_owned(),
+            label: "5h".to_owned(),
+            percent: 42.0,
+            kind: "used".to_owned(),
+            reset: None,
+        };
+        assert_eq!(used.used_percent(), 42.0);
+
+        let rem = RemoteLimitEntry {
+            provider: "antigravity".to_owned(),
+            label: "Gemini".to_owned(),
+            percent: 75.0,
+            kind: "remaining".to_owned(),
+            reset: None,
+        };
+        assert_eq!(rem.used_percent(), 25.0);
+    }
 }

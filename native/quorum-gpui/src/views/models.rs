@@ -2,7 +2,7 @@ use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::theme::{em, with_alpha};
 use crate::ui::icons::icon;
-use crate::ui::markdown::cached_image_exists;
+use crate::ui::markdown::{cached_image_dimensions, cached_image_exists, fit_image_box};
 use crate::ui::motion::spinning_icon;
 use crate::ui::primitives::{
     badge, btn, btn_danger, btn_ghost, btn_primary, section_card, view_header,
@@ -1143,11 +1143,21 @@ fn render_local_model_card(app: &QuorumApp, m: &Value, cx: &mut Context<QuorumAp
                             .clone()
                             .filter(|p| cached_image_exists(p)),
                         |col, p| {
+                            let (img_w, img_h) =
+                                fit_image_box(cached_image_dimensions(&p), 320.0, 320.0);
                             col.child(
-                                img(PathBuf::from(p))
-                                    .max_w(em(320.0))
-                                    .max_h(em(320.0))
-                                    .rounded(theme.radius_sm),
+                                div()
+                                    .w(em(img_w))
+                                    .h(em(img_h))
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .rounded(theme.radius_sm)
+                                    .child(
+                                        img(PathBuf::from(p))
+                                            .w_full()
+                                            .h_full()
+                                            .object_fit(gpui::ObjectFit::Contain),
+                                    ),
                             )
                         },
                     ),

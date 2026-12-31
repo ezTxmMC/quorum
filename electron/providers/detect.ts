@@ -8,6 +8,7 @@ import { PROVIDERS, CLAUDE_MODELS, KIMI_MODELS, modelLabel, isChatModel } from '
 import { ollamaStatus } from './ollama.ts';
 import { parseAgyModels } from '../../shared/antigravity-models.ts';
 import { parseKimiModels } from '../../shared/kimi-models.ts';
+import { hasAntigravityFileToken } from './docker.ts';
 import { sandboxHome, sandboxLaunch } from './sandbox.ts';
 import { listModels } from '../models/registry.ts';
 import { resolveRuntime } from '../runtimes/scheduler.ts';
@@ -34,11 +35,17 @@ export function resolveBinary(id: ProviderId, overrides: Partial<Record<Provider
   return undefined;
 }
 
-export function execCli(bin: string, args: string[], cwd?: string, timeout = 60000): Promise<CliCommandResult> {
+export function execCli(
+  bin: string,
+  args: string[],
+  cwd?: string,
+  timeout = 60000,
+  extraEnv?: Record<string, string>,
+): Promise<CliCommandResult> {
   return new Promise((resolve) => {
     let launch: ReturnType<typeof sandboxLaunch>;
     try {
-      launch = sandboxLaunch(bin, args, { cwd, env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' } });
+      launch = sandboxLaunch(bin, args, { cwd, env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', ...(extraEnv ?? {}) } });
     } catch (error) {
       resolve({ ok: false, code: 1, stdout: '', stderr: (error as Error).message });
       return;
@@ -64,7 +71,10 @@ async function codexModels(bin: string): Promise<ModelInfo[]> {
 }
 
 async function agyModels(bin: string): Promise<ModelInfo[]> {
-  const r = await execCli(bin, ['models'], undefined, 40000);
+  // Wenn ein dateibasiertes Docker-Token existiert, verhindert AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1,
+  // dass ein Host-Keyring-Refresh diese Datei aus ~/.gemini/antigravity-cli löscht.
+  const extraEnv = hasAntigravityFileToken() ? { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' } : undefined;
+  const r = await execCli(bin, ['models'], undefined, 40000, extraEnv);
   return parseAgyModels(r.stdout);
 }
 

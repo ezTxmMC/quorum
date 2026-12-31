@@ -448,6 +448,7 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
         .gap(em(6.0))
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -494,6 +495,7 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
             col.child(
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .rounded(theme.radius_sm)
                     .border_1()
                     .border_color(theme.border_strong)
@@ -575,6 +577,7 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
         .when_some(app.dock_files_error.clone(), |d, err| {
             d.child(
                 div()
+                    .flex_shrink_0()
                     .p(em(8.0))
                     .rounded(theme.radius_sm)
                     .bg(theme.bad_soft)
@@ -586,6 +589,7 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
         .when(rows.is_empty() && app.dock_files_error.is_none(), |d| {
             d.child(
                 div()
+                    .flex_shrink_0()
                     .p(em(8.0))
                     .text_size(em(12.0))
                     .text_color(theme.subtle)
@@ -600,6 +604,7 @@ fn render_files_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyElement
                 div()
                     .id(SharedString::from(format!("fs-entry-{idx}-{name}")))
                     .w_full()
+                    .flex_shrink_0()
                     .pl(indent)
                     .pr(em(6.0))
                     .py(em(4.5))
@@ -702,6 +707,7 @@ fn render_swarm_section(
 
     div()
         .w_full()
+        .flex_shrink_0()
         .flex()
         .flex_col()
         .gap(em(6.0))
@@ -1236,63 +1242,72 @@ fn render_agents_dock(
             }
         }
     }
+    const DOCK_TOOLS_LIMIT: usize = 60;
     let owned_ref = &owned_tool_ids;
     let live_ref = &active_live_msg_ids;
-    let tools: Vec<DockToolRow> = active_session.map_or_default(|s| {
+    let raw_tools: Vec<(usize, usize, bool, &Block)> = active_session.map_or_default(|s| {
         s.messages
             .iter()
             .enumerate()
             .flat_map(|(mi, m)| {
                 let msg_live = live_ref.contains(m.id.as_str());
                 m.blocks.iter().enumerate().filter_map(move |(bi, b)| {
-                    if let Block::Tool {
-                        id,
-                        name,
-                        input,
-                        output,
-                        running,
-                        is_error,
-                        parent_id,
-                        ..
-                    } = b
-                    {
-                        if parent_id.is_some()
-                            || (!id.is_empty() && owned_ref.contains(id.as_str()))
-                        {
-                            return None;
-                        }
-                        let key = if id.is_empty() {
-                            format!("{mi}-{bi}")
-                        } else {
-                            id.clone()
-                        };
-                        let arg_preview = tool_arg_preview(name, input);
-                        let input_str = if input.is_null() {
-                            String::new()
-                        } else {
-                            serde_json::to_string_pretty(input)
-                                .unwrap_or_default()
-                                .chars()
-                                .take(1200)
-                                .collect()
-                        };
-                        Some(DockToolRow {
-                            key,
-                            name: name.clone(),
-                            icon_name: tool_kind_icon(name),
-                            arg_preview,
-                            running: msg_live && running.unwrap_or(false),
-                            err: is_error.unwrap_or(false),
-                            input_str,
-                            output_opt: output.as_ref().map(|o| o.chars().take(1500).collect()),
-                        })
-                    } else {
-                        None
+                    let Block::Tool { id, parent_id, .. } = b else {
+                        return None;
+                    };
+                    if parent_id.is_some() || (!id.is_empty() && owned_ref.contains(id.as_str())) {
+                        return None;
                     }
+                    Some((mi, bi, msg_live, b))
                 })
             })
             .collect()
     });
+    let tool_count = raw_tools.len();
+    let tools: Vec<DockToolRow> = raw_tools
+        .into_iter()
+        .rev()
+        .take(DOCK_TOOLS_LIMIT)
+        .filter_map(|(mi, bi, msg_live, b)| {
+            let Block::Tool {
+                id,
+                name,
+                input,
+                output,
+                running,
+                is_error,
+                ..
+            } = b
+            else {
+                return None;
+            };
+            let key = if id.is_empty() {
+                format!("{mi}-{bi}")
+            } else {
+                id.clone()
+            };
+            let arg_preview = tool_arg_preview(name, input);
+            let input_str = if input.is_null() {
+                String::new()
+            } else {
+                serde_json::to_string_pretty(input)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(1200)
+                    .collect()
+            };
+            Some(DockToolRow {
+                key,
+                name: name.clone(),
+                icon_name: tool_kind_icon(name),
+                arg_preview,
+                running: msg_live && running.unwrap_or(false),
+                err: is_error.unwrap_or(false),
+                input_str,
+                output_opt: output.as_ref().map(|o| o.chars().take(1500).collect()),
+            })
+        })
+        .collect();
 
     let has_structured = summary.has_agents_or_swarm();
     let filter = app.agent_dock_filter;
@@ -1302,7 +1317,6 @@ fn render_agents_dock(
         .filter(|a| filter.matches(a))
         .collect();
     let tools_expanded = !app.expanded_dock_tools.contains("__dock_tools_closed");
-    let tool_count = tools.len();
     let filter_choices: Vec<(AgentDockFilter, &'static str)> = {
         let mut list = vec![
             (AgentDockFilter::All, "Alle"),
@@ -1348,6 +1362,7 @@ fn render_agents_dock(
             d.child(
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .p(em(9.0))
                     .rounded(theme.radius_sm)
                     .bg(theme.accent_soft)
@@ -1419,6 +1434,7 @@ fn render_agents_dock(
             d.child(
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .p(em(9.0))
                     .rounded(theme.radius_sm)
                     .bg(theme.surface)
@@ -1488,6 +1504,7 @@ fn render_agents_dock(
             d.child(
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(em(3.0))
@@ -1536,6 +1553,7 @@ fn render_agents_dock(
             d.child(
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap(em(6.0))
@@ -1569,6 +1587,7 @@ fn render_agents_dock(
         .when(!has_structured && tools.is_empty(), |d| {
             d.child(
                 div()
+                    .flex_shrink_0()
                     .p(em(8.0))
                     .text_size(em(12.0))
                     .text_color(theme.subtle)
@@ -1576,15 +1595,22 @@ fn render_agents_dock(
             )
         })
         .when(!tools.is_empty(), |d| {
-            let section_title = if en {
-                format!("BACKGROUND TASKS ({tool_count})")
+            let shown = tools.len();
+            let count_text = if tool_count > shown {
+                format!("{shown} / {tool_count}")
             } else {
-                format!("HINTERGRUNDAUFGABEN ({tool_count})")
+                format!("{tool_count}")
+            };
+            let section_title = if en {
+                format!("BACKGROUND TASKS ({count_text})")
+            } else {
+                format!("HINTERGRUNDAUFGABEN ({count_text})")
             };
             d.child(
                 div()
                     .id("dock-tools-toggle")
                     .w_full()
+                    .flex_shrink_0()
                     .px(em(4.0))
                     .py(em(4.0))
                     .rounded(theme.radius_sm)
@@ -1622,7 +1648,7 @@ fn render_agents_dock(
                     ),
             )
             .when(tools_expanded, |list| {
-                list.children(tools.into_iter().rev().take(60).map(|row| {
+                list.children(tools.into_iter().map(|row| {
                     let DockToolRow {
                         key,
                         name,
@@ -1653,6 +1679,7 @@ fn render_agents_dock(
                     let has_details = !input_str.is_empty() || output_opt.is_some();
                     div()
                         .w_full()
+                        .flex_shrink_0()
                         .rounded(theme.radius_sm)
                         .bg(theme.surface)
                         .border_1()
@@ -1805,6 +1832,7 @@ fn render_changes_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
         .when(!git.branch.is_empty(), |d| {
             d.child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1842,6 +1870,7 @@ fn render_changes_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
         .when_some(git.error.clone(), |d, err| {
             d.child(
                 div()
+                    .flex_shrink_0()
                     .text_size(em(12.0))
                     .text_color(theme.bad)
                     .child(SharedString::from(err)),
@@ -1850,6 +1879,7 @@ fn render_changes_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
         .when(git.files.is_empty() && git.error.is_none(), |d| {
             d.child(
                 div()
+                    .flex_shrink_0()
                     .text_size(em(12.0))
                     .text_color(theme.subtle)
                     .child(tr(app.lang, "Arbeitsverzeichnis ist sauber.")),
@@ -1866,6 +1896,7 @@ fn render_changes_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
             div()
                 .id(SharedString::from(format!("dock-git-file-{idx}")))
                 .w_full()
+                .flex_shrink_0()
                 .px(em(8.0))
                 .py(em(4.5))
                 .rounded(theme.radius_sm)
@@ -1918,6 +1949,7 @@ fn render_changes_dock(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> AnyEleme
                 div()
                     .id("dock-diff-scroll")
                     .w_full()
+                    .flex_shrink_0()
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
                     .p(em(8.0))

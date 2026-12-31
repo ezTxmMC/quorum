@@ -188,7 +188,7 @@ export function createTerminal(
   cols: number,
   rows: number,
   dataDir: string,
-  command?: { bin: string; args: string[]; env?: NodeJS.ProcessEnv },
+  command?: { bin: string; args: string[]; env?: NodeJS.ProcessEnv; onExit?: (code: number | null) => void },
   shellPath?: string,
 ): { mode: 'pty' | 'pipe' } {
   killTerminal(id);
@@ -224,6 +224,11 @@ export function createTerminal(
       }
     }
     if (terms.get(id)?.proc === proc) terms.delete(id);
+    try {
+      command?.onExit?.(code);
+    } catch {
+      /* Post-Exit-Sync darf Terminal-Abschluss nicht unterbrechen */
+    }
     if (!wc.isDestroyed()) wc.send('term:exit', { id, code });
   });
   proc.on('error', (e) => { if (!wc.isDestroyed()) wc.send('term:data', { id, data: `\r\n[Terminal konnte nicht gestartet werden: ${e.message}]\r\n` }); });

@@ -1,4 +1,6 @@
-use crate::state::models::{Block, ChatSession, Message, PersistedData, SharedSession};
+use crate::state::models::{
+    Block, ChatSession, Message, MessageNotice, PersistedData, SharedSession,
+};
 use crate::state::queue::{EventReceiver, EventSender, event_channel};
 use quorum_core::{
     archive::data_directory,
@@ -859,6 +861,21 @@ fn salvage_message(val: &Value) -> Message {
         .or_else(|| val["createdAt"].as_f64().map(|f| f.max(0.0).round() as u64))
         .unwrap_or(0);
     let error = val["error"].as_str().map(ToOwned::to_owned);
+    let notices = val["notices"].as_array().map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|item| {
+                let text = item["text"].as_str()?.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let level = item["level"].as_str().unwrap_or("info").to_owned();
+                Some(MessageNotice {
+                    level,
+                    text: text.to_owned(),
+                })
+            })
+            .collect()
+    });
     Message {
         id,
         role,
@@ -867,6 +884,7 @@ fn salvage_message(val: &Value) -> Message {
         blocks,
         created_at,
         error,
+        notices,
         ..Default::default()
     }
 }

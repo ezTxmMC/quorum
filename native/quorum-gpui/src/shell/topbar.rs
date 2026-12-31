@@ -1,14 +1,14 @@
 use crate::app::QuorumApp;
 use crate::i18n::tr;
 use crate::state::remote_client::RemoteClientStatus;
-use crate::state::store::{DockPanel, Route, SettingsTab, short_path};
+use crate::state::store::{DockPanel, Route, SettingsTab, ToastTone, short_path};
 use crate::theme::{em, rgb_u32, with_alpha};
 use crate::ui::brand::quorum_logo;
 use crate::ui::icons::{icon, icon_hover};
 use crate::ui::motion::{SPRING_SNAPPY, backdrop_in, pop_in, spring_scalar};
 use crate::ui::primitives::{
-    btn_ghost, h_divider, icon_btn, icon_for_btn, island_float, kbd_chip, simple_tooltip,
-    status_dot,
+    btn_ghost, h_divider, icon_btn, icon_btn_danger, icon_for_btn, icon_for_danger_btn,
+    island_float, kbd_chip, simple_tooltip, status_dot,
 };
 use gpui::{
     AnimationExt, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString,
@@ -40,6 +40,12 @@ pub fn render_topbar(
     let lang = app.lang;
     let is_chat = app.store.route == Route::Chat;
     let is_remote = app.store.route == Route::Remote;
+    let is_remote_chat = is_remote && app.remote_ui.is_connected_client();
+    let remote_header = if is_remote_chat {
+        crate::views::remote::active_remote_session_header(app)
+    } else {
+        None
+    };
     let is_maximized = window.is_maximized();
 
     let active_mode = match app.store.route {
@@ -170,7 +176,7 @@ pub fn render_topbar(
                 .h_full()
                 .on_mouse_down(MouseButton::Left, |_ev, _win, cx| cx.stop_propagation())
                 .when(cfg!(target_os = "macos"), |d| d.child(div().w(em(72.0))))
-                .when(!is_remote, |d| {
+                .when(!is_remote || is_remote_chat, |d| {
                     d.child(
                         div().pl(em(8.0)).child(
                             icon_btn(theme, 32.0)
@@ -204,7 +210,11 @@ pub fn render_topbar(
                         .flex()
                         .items_center()
                         .gap(em(9.0))
-                        .pl(if is_remote { em(14.0) } else { em(8.0) })
+                        .pl(if is_remote && !is_remote_chat {
+                            em(14.0)
+                        } else {
+                            em(8.0)
+                        })
                         .pr(em(14.0))
                         .child(quorum_logo(20.0))
                         .child(render_brand_wordmark(theme)),
@@ -312,6 +322,112 @@ pub fn render_topbar(
                                                 .truncate()
                                                 .max_w(em(300.0))
                                                 .child(SharedString::from(folder)),
+                                        ),
+                                ),
+                        );
+                    }
+                    d
+                })
+                .when(is_remote_chat, |d| {
+                    let Some(info) = remote_header.clone() else {
+                        return d;
+                    };
+                    if info.has_messages {
+                        let sid_ren = info.session_id.clone();
+                        let title_ren = info.title.clone();
+                        return d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(em(8.0))
+                                .min_w_0()
+                                .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    div()
+                                        .id("topbar-remote-title")
+                                        .px(em(6.0))
+                                        .py(em(2.0))
+                                        .rounded(theme.radius_sm)
+                                        .text_size(em(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .max_w(em(340.0))
+                                        .cursor_pointer()
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            tr(lang, "Klicken zum Umbenennen"),
+                                            None,
+                                        ))
+                                        .hover(|s| s.bg(theme.hover))
+                                        .on_click(cx.listener(move |this, _ev, win, cx| {
+                                            if !this.sidebar_open {
+                                                this.toggle_sidebar(cx);
+                                            }
+                                            this.start_remote_rename(&sid_ren, &title_ren, win, cx);
+                                        }))
+                                        .child(SharedString::from(info.title)),
+                                )
+                                .when(!info.text_only && !info.folder.is_empty(), |row| {
+                                    let tip = if info.full_cwd.is_empty() {
+                                        tr(lang, "Arbeitsordner wechseln").to_owned()
+                                    } else {
+                                        info.full_cwd.clone()
+                                    };
+                                    row.child(
+                                        btn_ghost(theme)
+                                            .id("topbar-remote-cwd")
+                                            .px(em(7.0))
+                                            .py(em(2.5))
+                                            .gap(em(5.0))
+                                            .text_size(em(11.5))
+                                            .text_color(theme.subtle)
+                                            .tooltip(simple_tooltip(*theme, tip, None))
+                                            .on_click(cx.listener(|this, _ev, win, cx| {
+                                                this.open_remote_cwd_editor(win, cx);
+                                            }))
+                                            .child(icon("folder", 12.0, theme.subtle))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .max_w(em(180.0))
+                                                    .child(SharedString::from(info.folder)),
+                                            ),
+                                    )
+                                }),
+                        );
+                    }
+                    if !info.text_only && !info.folder.is_empty() {
+                        let tip = if info.full_cwd.is_empty() {
+                            tr(lang, "Arbeitsordner wechseln").to_owned()
+                        } else {
+                            info.full_cwd
+                        };
+                        return d.child(
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    btn_ghost(theme)
+                                        .id("topbar-remote-empty-cwd")
+                                        .px(em(8.0))
+                                        .py(em(3.0))
+                                        .gap(em(6.0))
+                                        .text_size(em(12.0))
+                                        .text_color(theme.muted)
+                                        .tooltip(simple_tooltip(*theme, tip, None))
+                                        .on_click(cx.listener(|this, _ev, win, cx| {
+                                            this.open_remote_cwd_editor(win, cx);
+                                        }))
+                                        .child(icon("folder", 13.0, theme.subtle))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .max_w(em(300.0))
+                                                .child(SharedString::from(info.folder)),
                                         ),
                                 ),
                         );
@@ -574,6 +690,141 @@ pub fn render_topbar(
                                             theme.muted
                                         },
                                     )),
+                            )
+                        })
+                        .when(is_remote_chat, |row| {
+                            let host_info = app.remote_ui.connected_host_info();
+                            let host_label = host_info
+                                .map_or_else(|| "Remote".to_owned(), |(h, _)| h.to_owned());
+                            let host_tip = host_info.map_or_else(
+                                || "Verbunden".to_owned(),
+                                |(h, v)| format!("Verbunden mit {h} ({v})"),
+                            );
+                            let info_opt = remote_header.clone();
+                            let remote_agents =
+                                info_opt.as_ref().and_then(|i| i.agents_pill.clone());
+                            let fork_sid = info_opt.as_ref().map(|i| i.session_id.clone());
+                            let zip_sid = info_opt
+                                .as_ref()
+                                .filter(|i| !i.full_cwd.is_empty())
+                                .map(|i| i.session_id.clone());
+
+                            row.when_some(remote_agents, |r, (ico, lbl, active_now)| {
+                                r.child(
+                                    div()
+                                        .id("topbar-remote-agents-pill")
+                                        .px(em(9.0))
+                                        .py(em(4.0))
+                                        .rounded_full()
+                                        .bg(if active_now {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.overlay
+                                        })
+                                        .border_1()
+                                        .border_color(if active_now {
+                                            with_alpha(theme.accent, 0.35)
+                                        } else {
+                                            theme.border
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .gap(em(5.0))
+                                        .text_size(em(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if active_now {
+                                            theme.accent
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .child(icon(
+                                            ico,
+                                            12.0,
+                                            if active_now {
+                                                theme.accent
+                                            } else {
+                                                theme.subtle
+                                            },
+                                        ))
+                                        .child(SharedString::from(lbl)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("topbar-remote-host-pill")
+                                    .px(em(9.0))
+                                    .py(em(4.0))
+                                    .rounded_full()
+                                    .bg(with_alpha(theme.ok_soft, 0.72))
+                                    .border_1()
+                                    .border_color(with_alpha(theme.ok, 0.30))
+                                    .flex()
+                                    .items_center()
+                                    .gap(em(5.0))
+                                    .text_size(em(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .tooltip(simple_tooltip(*theme, host_tip, None))
+                                    .child(status_dot(theme.ok, em(6.5)))
+                                    .child(
+                                        div()
+                                            .max_w(em(140.0))
+                                            .truncate()
+                                            .child(SharedString::from(host_label)),
+                                    ),
+                            )
+                            .when_some(fork_sid, |r, sid| {
+                                r.child(
+                                    icon_btn(theme, 30.0)
+                                        .id("topbar-remote-fork")
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            "Chat duplizieren (Fork)",
+                                            None,
+                                        ))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.send_remote_duplicate(&sid);
+                                            this.set_toast_tone(
+                                                "Remote-Chat dupliziert.",
+                                                ToastTone::Ok,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(icon_for_btn("git-branch", 14.0, theme)),
+                                )
+                            })
+                            .when_some(zip_sid, |r, sid| {
+                                r.child(
+                                    icon_btn(theme, 30.0)
+                                        .id("topbar-remote-zip")
+                                        .tooltip(simple_tooltip(
+                                            *theme,
+                                            "Workspace als Sandbox-ZIP auf Host erstellen",
+                                            None,
+                                        ))
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            this.send_remote_export_zip(&sid);
+                                            this.set_toast_tone(
+                                                "Sandbox-ZIP auf Host gestartet.",
+                                                ToastTone::Info,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(icon_for_btn("folder-archive", 14.0, theme)),
+                                )
+                            })
+                            .child(
+                                icon_btn_danger(theme, 30.0)
+                                    .id("topbar-remote-disconnect")
+                                    .tooltip(simple_tooltip(
+                                        *theme,
+                                        tr(lang, "Remote-Verbindung trennen"),
+                                        None,
+                                    ))
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.disconnect_remote_client(cx);
+                                    }))
+                                    .child(icon_for_danger_btn("unplug", 14.0, theme)),
                             )
                         })
                         .child(

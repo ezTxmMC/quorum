@@ -5,7 +5,7 @@ use crate::state::models::WorkflowNode;
 use crate::theme::{em, with_alpha};
 use crate::ui::brand::provider_dot;
 use crate::ui::icons::icon;
-use crate::ui::markdown::cached_image_exists;
+use crate::ui::markdown::{cached_image_dimensions, cached_image_exists, fit_image_box};
 use crate::ui::motion::spinning_icon;
 use crate::ui::primitives::{
     badge, btn, btn_danger, btn_ghost, btn_primary, empty_state, icon_btn, icon_btn_danger,
@@ -958,11 +958,26 @@ pub fn render_workflows_view(app: &QuorumApp, cx: &mut Context<QuorumApp>) -> An
                                                     )
                                                 })
                                                 .when_some(img_path, |col, p| {
+                                                    let (img_w, img_h) = fit_image_box(
+                                                        cached_image_dimensions(&p),
+                                                        360.0,
+                                                        360.0,
+                                                    );
                                                     col.child(
-                                                        img(PathBuf::from(p))
-                                                            .max_w(em(360.0))
-                                                            .max_h(em(360.0))
-                                                            .rounded(theme.radius_sm),
+                                                        div()
+                                                            .w(em(img_w))
+                                                            .h(em(img_h))
+                                                            .flex_shrink_0()
+                                                            .overflow_hidden()
+                                                            .rounded(theme.radius_sm)
+                                                            .child(
+                                                                img(PathBuf::from(p))
+                                                                    .w_full()
+                                                                    .h_full()
+                                                                    .object_fit(
+                                                                        gpui::ObjectFit::Contain,
+                                                                    ),
+                                                            ),
                                                     )
                                                 })
                                         })),
