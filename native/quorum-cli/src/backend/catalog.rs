@@ -251,12 +251,38 @@ pub fn active_mode_id(provider: &str, opts: &ProviderOptions) -> &'static str {
 }
 
 pub fn fallback_models(provider: &str) -> Vec<ModelInfo> {
+    if provider == "claude" {
+        const CLAUDE_FALLBACKS: &[(&str, &str, bool)] = &[
+            ("claude-opus-5-6", "Claude Opus 5.6", false),
+            ("claude-fable-5-2", "Claude Fable 5.2", false),
+            ("claude-sonnet-5-6", "Claude Sonnet 5.6", false),
+            ("claude-haiku-5-5", "Claude Haiku 5.5", false),
+            ("claude-opus-5-5", "Claude Opus 5.5", true),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5", true),
+            ("claude-fable-5-1", "Claude Fable 5.1", true),
+            ("claude-fable-5", "Claude Fable 5", true),
+            ("claude-opus-5", "Claude Opus 5", true),
+            ("claude-sonnet-5", "Claude Sonnet 5", true),
+            ("claude-opus-4-8", "Claude Opus 4.8", true),
+            ("claude-opus-4-7", "Claude Opus 4.7", true),
+            ("claude-opus-4-6", "Claude Opus 4.6", true),
+            ("claude-sonnet-4-6", "Claude Sonnet 4.6", true),
+            ("claude-opus-4-5", "Claude Opus 4.5", true),
+            ("claude-sonnet-4-5", "Claude Sonnet 4.5", true),
+            ("claude-haiku-4-5-20251001", "Claude Haiku 4.5", true),
+        ];
+        return CLAUDE_FALLBACKS
+            .iter()
+            .map(|(id, label, legacy)| ModelInfo {
+                id: (*id).to_owned(),
+                label: (*label).to_owned(),
+                hint: None,
+                efforts: None,
+                legacy: Some(*legacy),
+            })
+            .collect();
+    }
     let pairs: &[(&str, &str)] = match provider {
-        "claude" => &[
-            ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
-            ("claude-opus-4-6", "Claude Opus 4.6"),
-            ("claude-haiku-4-5", "Claude Haiku 4.5"),
-        ],
         "codex" => &[
             ("gpt-5.4", "GPT-5.4"),
             ("gpt-5.3-codex", "GPT-5.3 Codex"),
@@ -265,7 +291,7 @@ pub fn fallback_models(provider: &str) -> Vec<ModelInfo> {
         "antigravity" => &[
             ("gemini-3-pro", "Gemini 3 Pro"),
             ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-            ("claude-sonnet-4-6", "Claude Sonnet 4.6 (AGY)"),
+            ("claude-sonnet-5-6", "Claude Sonnet 5.6 (AGY)"),
         ],
         "kimi" => &[
             ("kimi-k3.1-pro", "Kimi K3.1 Pro"),
@@ -332,6 +358,23 @@ pub fn models_for_provider(
             m.label = normalize_gemini_4_label(&m.id, &m.label);
             m
         }));
+    }
+    if provider == "claude" {
+        let mut current = Vec::new();
+        let mut legacy = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for model in out.into_iter().chain(fallback_models("claude")) {
+            if !seen.insert(model.id.clone()) {
+                continue;
+            }
+            if model.legacy.unwrap_or(false) {
+                legacy.push(model);
+                continue;
+            }
+            current.push(model);
+        }
+        current.extend(legacy);
+        out = current;
     }
     if out.is_empty() {
         out.extend(fallback_models(provider));
@@ -421,5 +464,37 @@ mod tests {
         apply_mode_patch("kimi", "yolo", &mut opts);
         assert_eq!(opts.permission.as_deref(), Some("yolo"));
         assert_eq!(active_mode_id("kimi", &opts), "yolo");
+    }
+
+    #[test]
+    fn claude_models_merge_dynamic_entries_with_fallbacks() {
+        let mut statuses = HashMap::new();
+        statuses.insert(
+            "claude".to_owned(),
+            ProviderStatus {
+                installed: true,
+                models: vec![
+                    ModelInfo {
+                        id: "claude-opus-5-7".to_owned(),
+                        label: "Claude Opus 5.7".to_owned(),
+                        legacy: Some(false),
+                        ..Default::default()
+                    },
+                    ModelInfo {
+                        id: "claude-opus-5-6".to_owned(),
+                        label: "Claude Opus 5.6".to_owned(),
+                        legacy: Some(true),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let merged = models_for_provider("claude", &statuses, None);
+        assert_eq!(merged[0].id, "claude-opus-5-7");
+        assert!(merged.iter().any(|m| m.id == "claude-sonnet-5-6"));
+        assert!(merged.iter().any(|m| m.id == "claude-opus-5-5"));
+        let opus_56 = merged.iter().find(|m| m.id == "claude-opus-5-6").unwrap();
+        assert_eq!(opus_56.legacy, Some(true));
     }
 }

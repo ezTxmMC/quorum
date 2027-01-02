@@ -1,5 +1,5 @@
 use crate::state::models::{ModelInfo, ProviderOptions, ProviderStatus};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ProviderMeta {
@@ -437,7 +437,7 @@ pub fn default_options_for_provider(provider: &str) -> ProviderOptions {
         },
         "claude" => ProviderOptions {
             permission: Some("acceptEdits".to_owned()),
-            model: Some("claude-sonnet-5-5".to_owned()),
+            model: Some("claude-sonnet-5-6".to_owned()),
             ..Default::default()
         },
         "codex" => ProviderOptions {
@@ -698,8 +698,8 @@ pub fn canonical_model(provider: &str, id: &str) -> String {
     if provider == "claude" {
         return match id {
             "fable" => "claude-fable-5-2",
-            "opus" => "claude-opus-5-5",
-            "sonnet" => "claude-sonnet-5-5",
+            "opus" => "claude-opus-5-6",
+            "sonnet" => "claude-sonnet-5-6",
             "haiku" => "claude-haiku-5-5",
             "claude-haiku-4-5" => "claude-haiku-4-5-20251001",
             other => other,
@@ -884,19 +884,32 @@ pub fn select_model_options(
 }
 
 fn known_claude_models() -> Vec<ModelInfo> {
+    const EFFORTS_4_6: &[&str] = &["low", "medium", "high", "max"];
     let entries: &[(&str, &str, bool, Option<&[&str]>)] = &[
+        ("claude-opus-5-6", "Claude Opus 5.6", false, None),
         ("claude-fable-5-2", "Claude Fable 5.2", false, None),
-        ("claude-fable-5-1", "Claude Fable 5.1", false, None),
-        ("claude-opus-5-5", "Claude Opus 5.5", false, None),
-        ("claude-sonnet-5-5", "Claude Sonnet 5.5", false, None),
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6", false, None),
         ("claude-haiku-5-5", "Claude Haiku 5.5", false, None),
+        ("claude-opus-5-5", "Claude Opus 5.5", true, None),
+        ("claude-sonnet-5-5", "Claude Sonnet 5.5", true, None),
+        ("claude-fable-5-1", "Claude Fable 5.1", true, None),
         ("claude-fable-5", "Claude Fable 5", true, None),
         ("claude-opus-5", "Claude Opus 5", true, None),
         ("claude-sonnet-5", "Claude Sonnet 5", true, None),
         ("claude-opus-4-8", "Claude Opus 4.8", true, None),
         ("claude-opus-4-7", "Claude Opus 4.7", true, None),
-        ("claude-opus-4-6", "Claude Opus 4.6", true, None),
-        ("claude-sonnet-4-6", "Claude Sonnet 4.6", true, None),
+        (
+            "claude-opus-4-6",
+            "Claude Opus 4.6",
+            true,
+            Some(EFFORTS_4_6),
+        ),
+        (
+            "claude-sonnet-4-6",
+            "Claude Sonnet 4.6",
+            true,
+            Some(EFFORTS_4_6),
+        ),
         ("claude-opus-4-5", "Claude Opus 4.5", true, None),
         ("claude-sonnet-4-5", "Claude Sonnet 4.5", true, None),
         (
@@ -920,6 +933,116 @@ fn known_claude_models() -> Vec<ModelInfo> {
             image_engine: None,
         })
         .collect()
+}
+
+fn merge_claude_models(detected: &[ModelInfo], fallback: Vec<ModelInfo>) -> Vec<ModelInfo> {
+    let mut fallback_order: Vec<String> = Vec::new();
+    let mut fallback_by_id: HashMap<String, ModelInfo> = HashMap::new();
+    for mut item in fallback {
+        let id = canonical_model("claude", &item.id);
+        if !is_chat_model(&id) || fallback_by_id.contains_key(&id) {
+            continue;
+        }
+        item.id = id.clone();
+        fallback_order.push(id.clone());
+        fallback_by_id.insert(id, item);
+    }
+
+    let mut detected_order: Vec<String> = Vec::new();
+    let mut by_id: HashMap<String, ModelInfo> = HashMap::new();
+    for raw in detected {
+        if raw.image.unwrap_or(false) {
+            continue;
+        }
+        let id = canonical_model("claude", &raw.id);
+        if !is_chat_model(&id) || by_id.contains_key(&id) {
+            continue;
+        }
+        if raw.id != id
+            && let Some(known) = fallback_by_id.get(&id)
+        {
+            detected_order.push(id.clone());
+            by_id.insert(id, known.clone());
+            continue;
+        }
+        let known = fallback_by_id.get(&id);
+        let mut entry = raw.clone();
+        entry.id = id.clone();
+        if entry.label.trim().is_empty()
+            && let Some(fallback_item) = known
+        {
+            entry.label = fallback_item.label.clone();
+        }
+        if entry.efforts.is_none()
+            && let Some(fallback_item) = known
+        {
+            entry.efforts = fallback_item.efforts.clone();
+        }
+        entry.legacy = Some(raw.legacy.unwrap_or(false));
+        detected_order.push(id.clone());
+        by_id.insert(id, entry);
+    }
+
+    let mut current: Vec<ModelInfo> = Vec::new();
+    let mut legacy: Vec<ModelInfo> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for id in detected_order {
+        let Some(model) = by_id.remove(&id) else {
+            continue;
+        };
+        if !seen.insert(model.id.clone()) {
+            continue;
+        }
+        if model.legacy.unwrap_or(false) {
+            legacy.push(model);
+            continue;
+        }
+        current.push(model);
+    }
+    for id in fallback_order {
+        let Some(model) = fallback_by_id.remove(&id) else {
+            continue;
+        };
+        if !seen.insert(model.id.clone()) {
+            continue;
+        }
+        if model.legacy.unwrap_or(false) {
+            legacy.push(model);
+            continue;
+        }
+        current.push(model);
+    }
+    current.extend(legacy);
+    current
+}
+
+fn is_claude_sonnet_id(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    lower == "sonnet"
+        || lower.starts_with("sonnet-")
+        || lower.contains("-sonnet-")
+        || lower.ends_with("-sonnet")
+}
+
+fn preferred_claude_model(statuses: &HashMap<String, ProviderStatus>) -> String {
+    let detected = statuses
+        .get("claude")
+        .map_or(&[][..], |st| st.models.as_slice());
+    let mut first_active: Option<String> = None;
+    for model in detected {
+        if model.image.unwrap_or(false) || model.legacy.unwrap_or(false) {
+            continue;
+        }
+        let id = canonical_model("claude", &model.id);
+        if is_claude_sonnet_id(&id) {
+            return id;
+        }
+        if first_active.is_none() {
+            first_active = Some(id);
+        }
+    }
+    first_active.unwrap_or_else(|| "claude-sonnet-5-6".to_owned())
 }
 
 fn known_kimi_models() -> Vec<ModelInfo> {
@@ -1020,28 +1143,19 @@ pub fn all_models_for_provider(
     all_models_for_provider_with_images(provider, statuses, custom_models, false)
 }
 
-pub fn all_models_for_provider_with_images(
-    provider: &str,
-    statuses: &HashMap<String, ProviderStatus>,
-    custom_models: Option<&[String]>,
-    include_images: bool,
-) -> Vec<ModelInfo> {
-    let detected = statuses
-        .get(provider)
-        .map_or(&[][..], |st| st.models.as_slice());
-
+fn collect_regular_models(provider: &str, detected: &[ModelInfo]) -> Vec<ModelInfo> {
+    if provider == "claude" {
+        return merge_claude_models(detected, known_claude_models());
+    }
     // Matches shared/catalog.ts `modelChoices`:
-    // Claude merges known list + detected; Kimi uses known list only if CLI returned none.
+    // Kimi uses known list only if CLI returned none.
     let known = match provider {
-        "claude" => known_claude_models(),
         "kimi" if detected.is_empty() => known_kimi_models(),
         _ if detected.is_empty() => fallback_models(provider),
         _ => Vec::new(),
     };
-
     let mut ordered_ids: Vec<String> = Vec::new();
     let mut by_id: HashMap<String, ModelInfo> = HashMap::new();
-
     for mut item in known {
         let id = canonical_model(provider, &item.id);
         if !is_chat_model(&id) {
@@ -1053,7 +1167,6 @@ pub fn all_models_for_provider_with_images(
         }
         by_id.insert(id, item);
     }
-
     for raw in detected {
         if raw.image.unwrap_or(false) {
             continue;
@@ -1078,6 +1191,31 @@ pub fn all_models_for_provider_with_images(
         entry.id = id.clone();
         ordered_ids.push(id.clone());
         by_id.insert(id, entry);
+    }
+    ordered_ids
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect()
+}
+
+pub fn all_models_for_provider_with_images(
+    provider: &str,
+    statuses: &HashMap<String, ProviderStatus>,
+    custom_models: Option<&[String]>,
+    include_images: bool,
+) -> Vec<ModelInfo> {
+    let detected = statuses
+        .get(provider)
+        .map_or(&[][..], |st| st.models.as_slice());
+
+    let mut ordered_ids: Vec<String> = Vec::new();
+    let mut by_id: HashMap<String, ModelInfo> = HashMap::new();
+
+    for model in collect_regular_models(provider, detected) {
+        if !by_id.contains_key(&model.id) {
+            ordered_ids.push(model.id.clone());
+        }
+        by_id.insert(model.id.clone(), model);
     }
 
     if let Some(custom_list) = custom_models {
@@ -1163,7 +1301,7 @@ pub fn default_visible_model(
     show_older: bool,
 ) -> Option<String> {
     let preferred = match provider {
-        "claude" => Some("claude-sonnet-5-5".to_owned()),
+        "claude" => Some(preferred_claude_model(statuses)),
         "kimi" => statuses
             .get("kimi")
             .and_then(|st| st.models.first().map(|m| canonical_model("kimi", &m.id)))
@@ -1514,5 +1652,87 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(model_display_label(&helium), "Gemini Helium");
+    }
+
+    #[test]
+    fn merges_dynamic_claude_models_before_fallbacks_and_preserves_older() {
+        let empty = HashMap::new();
+        let fallback_only = all_models_for_provider("claude", &empty, None);
+        let fallback_active: Vec<&str> = fallback_only
+            .iter()
+            .filter(|m| !m.legacy.unwrap_or(false))
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(
+            fallback_active,
+            vec![
+                "claude-opus-5-6",
+                "claude-fable-5-2",
+                "claude-sonnet-5-6",
+                "claude-haiku-5-5",
+            ]
+        );
+        assert_eq!(
+            default_visible_model("claude", &empty, None, &HashMap::new(), false).as_deref(),
+            Some("claude-sonnet-5-6")
+        );
+
+        let mut statuses = HashMap::new();
+        statuses.insert(
+            "claude".to_owned(),
+            ProviderStatus {
+                installed: true,
+                models: vec![
+                    ModelInfo {
+                        id: "claude-opus-5-7".to_owned(),
+                        label: "Claude Opus 5.7".to_owned(),
+                        legacy: Some(false),
+                        ..Default::default()
+                    },
+                    ModelInfo {
+                        id: "claude-sonnet-5-7".to_owned(),
+                        label: "Claude Sonnet 5.7".to_owned(),
+                        legacy: Some(false),
+                        ..Default::default()
+                    },
+                    ModelInfo {
+                        id: "claude-opus-5-6".to_owned(),
+                        label: "Claude Opus 5.6".to_owned(),
+                        legacy: Some(true),
+                        ..Default::default()
+                    },
+                    ModelInfo {
+                        id: "sonnet".to_owned(),
+                        label: "Old alias".to_owned(),
+                        legacy: Some(false),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let merged = all_models_for_provider("claude", &statuses, None);
+        assert_eq!(merged[0].id, "claude-opus-5-7");
+        assert_eq!(merged[1].id, "claude-sonnet-5-7");
+        assert_eq!(
+            merged
+                .iter()
+                .find(|m| m.id == "claude-opus-5-6")
+                .and_then(|m| m.legacy),
+            Some(true)
+        );
+        assert_eq!(
+            merged
+                .iter()
+                .find(|m| m.id == "claude-sonnet-5-6")
+                .map(|m| m.label.as_str()),
+            Some("Claude Sonnet 5.6")
+        );
+        assert!(merged.iter().any(|m| m.id == "claude-opus-4-5"));
+        assert!(merged.iter().any(|m| m.id == "claude-haiku-4-5-20251001"));
+        assert_eq!(
+            default_visible_model("claude", &statuses, None, &HashMap::new(), false).as_deref(),
+            Some("claude-sonnet-5-7")
+        );
     }
 }

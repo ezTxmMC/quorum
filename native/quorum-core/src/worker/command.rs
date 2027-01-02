@@ -126,9 +126,10 @@ pub fn build(bootstrap: &Value) -> io::Result<Command> {
                 "--model",
                 match model {
                     "fable" => "claude-fable-5-2",
-                    "opus" => "claude-opus-5-5",
-                    "sonnet" => "claude-sonnet-5-5",
+                    "opus" => "claude-opus-5-6",
+                    "sonnet" => "claude-sonnet-5-6",
                     "haiku" => "claude-haiku-5-5",
+                    "claude-haiku-4-5" => "claude-haiku-4-5-20251001",
                     model => model,
                 },
             ]);

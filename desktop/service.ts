@@ -460,7 +460,10 @@ const routes = {
       await host.acknowledge(next as Persisted);
     }
   },
-  'provider:status': (id: ProviderId, force?: boolean) => providerStatus(id, effectiveBinaries(data.settings), force),
+  'provider:status': (id: ProviderId, force?: boolean) =>
+    providerStatus(id, effectiveBinaries(data.settings), force, {
+      extraClaudeConfigDirs: [join(dataDir(), 'docker-homes', 'claude', '.claude')],
+    }),
   'api:has-key': async (id: string) => !!(await apiKey(id)),
   'api:key': (id: string, key: string) => setApiKey(id, key),
   'api:inspect': inspectApi,

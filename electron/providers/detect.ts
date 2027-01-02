@@ -8,6 +8,7 @@ import { PROVIDERS, CLAUDE_MODELS, KIMI_MODELS, modelLabel, isChatModel } from '
 import { ollamaStatus } from './ollama.ts';
 import { parseAgyModels } from '../../shared/antigravity-models.ts';
 import { parseKimiModels } from '../../shared/kimi-models.ts';
+import { discoverClaudeModels } from './claude-catalog.ts';
 import { hasAntigravityFileToken } from './docker.ts';
 import { sandboxHome, sandboxLaunch } from './sandbox.ts';
 import { listModels } from '../models/registry.ts';
@@ -127,7 +128,16 @@ function localStatus(): ProviderStatus {
   return { id: 'local', installed: models.length > 0, models };
 }
 
-export async function providerStatus(id: ProviderId, overrides: Partial<Record<ProviderId, string>>, refresh = false): Promise<ProviderStatus> {
+export interface ProviderStatusOptions {
+  extraClaudeConfigDirs?: string[];
+}
+
+export async function providerStatus(
+  id: ProviderId,
+  overrides: Partial<Record<ProviderId, string>>,
+  refresh = false,
+  options?: ProviderStatusOptions,
+): Promise<ProviderStatus> {
   if (id === 'ollama') {
     const s = await ollamaStatus();
     return { id, installed: s.up, version: s.up ? `Ollama ${s.version ?? ''}`.trim() : undefined, models: s.models };
@@ -138,11 +148,18 @@ export async function providerStatus(id: ProviderId, overrides: Partial<Record<P
   const hit = cache.get(id);
   if (hit && !refresh) return hit;
   const bin = resolveBinary(id, overrides);
-  if (!bin) return { id, installed: false, models: id === 'claude' ? CLAUDE_MODELS : id === 'kimi' ? KIMI_MODELS : [] };
+  if (!bin) {
+    if (id === 'claude') {
+      const isolatedOverride = overrides.claude ? sandboxHome(overrides.claude) : undefined;
+      const models = isolatedOverride ? CLAUDE_MODELS : discoverClaudeModels('', options?.extraClaudeConfigDirs);
+      return { id, installed: false, models };
+    }
+    return { id, installed: false, models: id === 'kimi' ? KIMI_MODELS : [] };
+  }
   const v = await execCli(bin, ['--version'], undefined, 15000);
   const version = (v.stdout || v.stderr).trim().split('\n')[0];
   let models: ModelInfo[] = [];
-  if (id === 'claude') models = CLAUDE_MODELS;
+  if (id === 'claude') models = discoverClaudeModels(bin, options?.extraClaudeConfigDirs);
   else if (id === 'kimi') { const listed = await kimiModels(bin); models = listed.length ? listed : KIMI_MODELS; }
   else if (id === 'codex') models = await codexModels(bin);
   else if (id === 'opencode') models = await opencodeModels(bin);

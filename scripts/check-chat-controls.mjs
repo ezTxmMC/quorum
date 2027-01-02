@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   CLAUDE_MODELS,
   IMAGE_ENGINES,
@@ -27,7 +30,9 @@ import { buildCodex, CodexParser } from '../electron/providers/codex.ts';
 import { buildOpenCode } from '../electron/providers/opencode.ts';
 import { runOllama, ollamaStatus } from '../electron/providers/ollama.ts';
 import { buildAntigravity } from '../electron/providers/antigravity.ts';
+import { readClaudeCatalogModels } from '../electron/providers/claude-catalog.ts';
 import { parseAgyModels } from '../shared/antigravity-models.ts';
+import { mergeClaudeModels, parseClaudeModelCatalog } from '../shared/claude-models.ts';
 import { compareSemverBase, isNewerVersion, parseReleaseTag } from '../shared/updater-version.ts';
 
 const req = (provider, options) => ({ runId: 'check', provider, cwd: '/tmp', prompt: 'Hello', options });
@@ -78,22 +83,23 @@ assert(agy.includes('low'));
 assert(buildAntigravity(req('antigravity', { model: 'a-model-high' })).args.includes('a-model-high'));
 assert.equal(IMAGE_ENGINES.find((e) => e.id === 'nano-banana-2').model, 'gemini-3.1-flash-image');
 assert.equal(IMAGE_ENGINES.find((e) => e.id === 'gpt-image-2.5-sunburst').model, 'gpt-image-2.5-sunburst');
-assert.deepEqual(CLAUDE_MODELS.filter((m) => !m.legacy).map((m) => m.label), ['Claude Fable 5.2', 'Claude Fable 5.1', 'Claude Opus 5.5', 'Claude Sonnet 5.5', 'Claude Haiku 5.5']);
-for (const id of ['claude-fable-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5-20251001']) {
+assert.deepEqual(CLAUDE_MODELS.filter((m) => !m.legacy).map((m) => m.label), ['Claude Opus 5.6', 'Claude Fable 5.2', 'Claude Sonnet 5.6', 'Claude Haiku 5.5']);
+for (const id of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5-20251001']) {
   assert(CLAUDE_MODELS.find((m) => m.id === id)?.legacy);
   assert(buildClaude(req('claude', { model: id })).args.includes(id));
 }
 assert.equal(canonicalModel('claude', 'fable'), 'claude-fable-5-2');
 assert.equal(canonicalModel('claude', 'claude-fable-5-1'), 'claude-fable-5-1');
 assert(buildClaude(req('claude', { model: 'fable' })).args.includes('claude-fable-5-2'));
-assert.equal(canonicalModel('claude', 'sonnet'), 'claude-sonnet-5-5');
+assert.equal(canonicalModel('claude', 'opus'), 'claude-opus-5-6');
+assert.equal(canonicalModel('claude', 'sonnet'), 'claude-sonnet-5-6');
 assert.equal(canonicalModel('ollama', 'llama:latest'), 'llama:latest');
-assert(buildClaude(req('claude', { model: 'sonnet' })).args.includes('claude-sonnet-5-5'));
+assert(buildClaude(req('claude', { model: 'sonnet' })).args.includes('claude-sonnet-5-6'));
 assert(CLAUDE_MODELS.every((m) => !m.label.includes('Latest')));
 const modelStatus = { claude: { installed: true, models: [{ id: 'sonnet', label: 'Old alias label' }] }, codex: { installed: true, models: [{ id: 'gpt-text', label: 'GPT Text' }] }, antigravity: { installed: true, models: [] }, ollama: { installed: true, models: [{ id: 'flux:latest', label: 'Flux', image: true }] } };
 const claudeChoices = modelChoices('claude', modelStatus);
-assert.equal(claudeChoices.filter((m) => m.id === 'claude-sonnet-5-5').length, 1);
-assert.equal(claudeChoices.find((m) => m.id === 'claude-sonnet-5-5').label, 'Claude Sonnet 5.5');
+assert.equal(claudeChoices.filter((m) => m.id === 'claude-sonnet-5-6').length, 1);
+assert.equal(claudeChoices.find((m) => m.id === 'claude-sonnet-5-6').label, 'Claude Sonnet 5.6');
 const choices = modelChoices('codex', modelStatus, [], true);
 const imageChoice = choices.find((m) => m.imageEngine === 'gpt-image-2.5-sunburst');
 assert(imageChoice?.image);
@@ -209,14 +215,74 @@ try {
 
   // Ausgeblendete Modelle werden kanonisch gespeichert (Alias -> kanonische ID).
   const hidden = toggleHiddenModel(undefined, 'claude', 'sonnet');
-  assert.deepEqual(hidden, { claude: ['claude-sonnet-5-5'] });
-  assert.equal(isModelHidden('claude', 'claude-sonnet-5-5', hidden), true);
+  assert.deepEqual(hidden, { claude: ['claude-sonnet-5-6'] });
+  assert.equal(isModelHidden('claude', 'claude-sonnet-5-6', hidden), true);
   assert.equal(isModelHidden('claude', 'sonnet', hidden), true);
-  assert.equal(isModelHidden('claude', 'claude-opus-5-5', hidden), false);
-  assert.equal(defaultVisibleModel('claude', { installed: true, models: [] }, { hiddenModels: hidden }), 'claude-fable-5-2');
-  const unhidden = toggleHiddenModel(hidden, 'claude', 'claude-sonnet-5-5');
+  assert.equal(isModelHidden('claude', 'claude-opus-5-6', hidden), false);
+  assert.equal(defaultVisibleModel('claude', { installed: true, models: [] }, { hiddenModels: hidden }), 'claude-opus-5-6');
+  const unhidden = toggleHiddenModel(hidden, 'claude', 'claude-sonnet-5-6');
   assert.deepEqual(unhidden, {});
-  assert.equal(defaultVisibleModel('claude', { installed: true, models: [] }, { hiddenModels: unhidden }), 'claude-sonnet-5-5');
+  assert.equal(defaultVisibleModel('claude', { installed: true, models: [] }, { hiddenModels: unhidden }), 'claude-sonnet-5-6');
+}
+// Claude Code: dynamisches Einlesen des lokalen Katalog-Caches + Fallback-Merge.
+{
+  const parsed = parseClaudeModelCatalog(JSON.stringify({
+    version: 2,
+    fetchedAt: 1798891766971,
+    catalog: {
+      config: {
+        provider_alias_targets: {
+          opus: { default: 'claude-opus-5-7' },
+          sonnet: { default: 'claude-sonnet-5-7' },
+        },
+        models: [
+          { id: 'claude-opus-5-7', name: 'Opus 5.7', section: 'main', runtime: { effort_levels: ['low', 'medium', 'high', 'xhigh', 'max'] } },
+          { id: 'claude-sonnet-5-7', name: 'Sonnet 5.7', section: 'main', runtime: { effort_levels: ['low', 'medium', 'high', 'xhigh', 'max'] } },
+          { id: 'claude-opus-5-6', name: 'Opus 5.6', section: 'overflow', runtime: { effort_levels: ['low', 'medium', 'high', 'xhigh', 'max'] } },
+          { id: 'claude-haiku-4-5-20251001', name: 'Haiku 4.5', section: 'overflow', thinking: { type: 'none' } },
+          { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', section: 'deprecated', disabled: true, runtime: { effort_levels: ['low', 'medium', 'high', 'max'] } },
+        ],
+      },
+    },
+  }));
+  assert.equal(parsed.fetchedAt, 1798891766971);
+  assert.deepEqual(parsed.aliases, { opus: 'claude-opus-5-7', sonnet: 'claude-sonnet-5-7' });
+  assert.equal(parsed.models[0].id, 'claude-opus-5-7');
+  assert.equal(parsed.models[0].label, 'Claude Opus 5.7');
+  assert.equal(parsed.models[0].legacy, undefined);
+  assert.deepEqual(parsed.models.find((m) => m.id === 'claude-haiku-4-5-20251001')?.efforts, []);
+  assert.equal(parsed.models.find((m) => m.id === 'claude-sonnet-4-6')?.legacy, true);
+  assert.deepEqual(parseClaudeModelCatalog('{broken').models, []);
+
+  const merged = mergeClaudeModels(parsed.models, CLAUDE_MODELS, (id) => canonicalModel('claude', id) ?? id);
+  assert.equal(merged[0].id, 'claude-opus-5-7');
+  assert.equal(merged[1].id, 'claude-sonnet-5-7');
+  assert.equal(merged.find((m) => m.id === 'claude-opus-5-6')?.legacy, true);
+  assert(merged.some((m) => m.id === 'claude-opus-4-5'), 'older fallback models remain available');
+  assert.equal(defaultVisibleModel('claude', { installed: true, models: merged }), 'claude-sonnet-5-7');
+
+  const tmp = mkdtempSync(join(tmpdir(), 'quorum-claude-catalog-'));
+  try {
+    const dir = join(tmp, 'cache', 'model-catalog');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'published-floor.json'), '{"version":1}');
+    writeFileSync(join(dir, 'acc-cc.badges.json'), '{"version":2,"catalog":{"config":{"models":[]}}}');
+    writeFileSync(join(dir, 'broken-cc.json'), '{not-json');
+    writeFileSync(join(dir, 'older-cc.json'), JSON.stringify({
+      fetchedAt: 1000,
+      catalog: { config: { models: [{ id: 'claude-opus-5-5', name: 'Opus 5.5', section: 'main' }] } },
+    }));
+    writeFileSync(join(dir, 'newer-cc.json'), JSON.stringify({
+      fetchedAt: 2000,
+      catalog: { config: { models: [{ id: 'claude-opus-5-6', name: 'Opus 5.6', section: 'main' }] } },
+    }));
+    const read = readClaudeCatalogModels([tmp]);
+    assert.equal(read.fetchedAt, 2000);
+    assert.deepEqual(read.models.map((m) => m.id), ['claude-opus-5-6']);
+    assert.deepEqual(readClaudeCatalogModels([join(tmp, 'does-not-exist')]).models, []);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 // Antigravity: xhigh-Varianten werden mit den übrigen Effort-Stufen gruppiert und aufsteigend sortiert;
 // Gemini-4-Modelle zeigen konsistent `Gemini 4 <Modell>` statt `Gemini <Modell>`.

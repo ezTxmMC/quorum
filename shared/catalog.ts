@@ -1,5 +1,6 @@
 // Statischer Katalog: Welche Funktionen bietet welche CLI – die UI generiert daraus Formulare & Matrix.
 import { normalizeGemini4Label } from './antigravity-models.ts';
+import { mergeClaudeModels } from './claude-models.ts';
 import { kimiAlias } from './kimi-models.ts';
 import type { DockState, ModelInfo, TerminalStyle, ProviderId, ProviderOptions } from './types';
 
@@ -298,6 +299,19 @@ export function toggleHiddenModel(
   return next;
 }
 
+function preferredClaudeModel(models: readonly ModelInfo[] | undefined): string {
+  const active = (models ?? []).filter((model) => !model.image && !model.legacy);
+  const sonnet = active.find((model) => /(?:^|-)sonnet(?:[-.]|$)/i.test(model.id));
+  if (sonnet) {
+    return canonicalModel('claude', sonnet.id) ?? sonnet.id;
+  }
+  const first = active[0];
+  if (first) {
+    return canonicalModel('claude', first.id) ?? first.id;
+  }
+  return 'claude-sonnet-5-6';
+}
+
 /** Standardmodell eines Anbieters, das nicht ausgeblendet ist (Rückfall auf das erste sichtbare Modell). */
 export function defaultVisibleModel(
   provider: ProviderId,
@@ -305,7 +319,7 @@ export function defaultVisibleModel(
   options?: { customModels?: string[]; hiddenModels?: Partial<Record<ProviderId, string[]>>; showOlderModels?: boolean },
 ): string | undefined {
   const preferred = provider === 'claude'
-    ? 'claude-sonnet-5-5'
+    ? preferredClaudeModel(status?.models)
     : provider === 'kimi'
       ? (status?.models[0]?.id ?? 'kimi-code/k3.1-pro')
       : status?.models[0]?.id;
@@ -334,27 +348,29 @@ export const KIMI_MODELS: ModelInfo[] = [
 ];
 
 // Versioned IDs keep an explicit selection stable when CLI aliases move to a newer release.
-// Sources: https://platform.claude.com/docs/en/models/overview and its legacy model pages.
+// Fallback list used alongside dynamic discovery from Claude Code's local model-catalog cache.
 export const CLAUDE_MODELS: ModelInfo[] = [
+  { id: 'claude-opus-5-6', label: 'Claude Opus 5.6' },
   { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' },
-  { id: 'claude-fable-5-1', label: 'Claude Fable 5.1' },
-  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
-  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
+  { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
+  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', legacy: true },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', legacy: true },
+  { id: 'claude-fable-5-1', label: 'Claude Fable 5.1', legacy: true },
   { id: 'claude-fable-5', label: 'Claude Fable 5', legacy: true },
   { id: 'claude-opus-5', label: 'Claude Opus 5', legacy: true },
   { id: 'claude-sonnet-5', label: 'Claude Sonnet 5', legacy: true },
   { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', legacy: true },
   { id: 'claude-opus-4-7', label: 'Claude Opus 4.7', legacy: true },
-  { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', legacy: true },
-  { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', legacy: true },
+  { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', legacy: true, efforts: ['low', 'medium', 'high', 'max'] },
+  { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', legacy: true, efforts: ['low', 'medium', 'high', 'max'] },
   { id: 'claude-opus-4-5', label: 'Claude Opus 4.5', legacy: true },
   { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5', legacy: true },
   { id: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5', legacy: true, efforts: [] },
 ];
 
 const CLAUDE_ALIASES: Record<string, string> = {
-  fable: 'claude-fable-5-2', opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5',
+  fable: 'claude-fable-5-2', opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5',
   'claude-haiku-4-5': 'claude-haiku-4-5-20251001',
 };
 
@@ -371,7 +387,7 @@ export const EFFORT_LABELS: Record<string, string> = {
 
 export const DEFAULT_OPTIONS: Record<ProviderId, ProviderOptions> = {
   acp: { permission: 'readonly' },
-  claude: { permission: 'acceptEdits', model: 'claude-sonnet-5-5' },
+  claude: { permission: 'acceptEdits', model: 'claude-sonnet-5-6' },
   codex: { sandbox: 'workspace-write' },
   antigravity: { permission: 'allow-commands' },
   kimi: { permission: 'auto', model: 'kimi-code/k3.1-pro' },
@@ -620,14 +636,18 @@ export function modelChoices(
   includeImages = false,
 ): ModelInfo[] {
   // Kimi: die feste Liste gilt nur, solange die CLI keine eigene liefert – sonst erschienen Modelle, die das Konto gar nicht hat.
-  const kimiKnown = statuses.kimi?.models.length ? [] : KIMI_MODELS;
-  const known = provider === 'claude' ? CLAUDE_MODELS : provider === 'kimi' ? kimiKnown : [];
-  const regular = [...known, ...(statuses[provider]?.models ?? [])]
-    .filter((m) => !m.image)
-    .map((m) => {
-      const id = canonicalModel(provider, m.id)!;
-      return { ...m, ...known.find((entry) => entry.id === id), id };
-    });
+  const detected = statuses[provider]?.models ?? [];
+  const regular = provider === 'claude'
+    ? mergeClaudeModels(detected, CLAUDE_MODELS, (id) => canonicalModel('claude', id) ?? id)
+    : (() => {
+        const known = provider === 'kimi' && !detected.length ? KIMI_MODELS : [];
+        return [...known, ...detected]
+          .filter((m) => !m.image)
+          .map((m) => {
+            const id = canonicalModel(provider, m.id)!;
+            return { ...m, ...known.find((entry) => entry.id === id), id };
+          });
+      })();
   const custom = customIds.map((raw) => {
     const id = canonicalModel(provider, raw)!;
     return { id, label: id, group: 'Custom' };
